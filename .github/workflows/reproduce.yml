@@ -3,12 +3,14 @@ name: Reproduce
 # Rebuilds each published release from its tag and checks it in public: that
 # denyfirst's release key signed SHA256SUMS, that the release holds exactly
 # the files on that list with those hashes, and that the list is byte for byte
-# what the tag builds. Releases are built and signed on the maintainer's
-# machine, and GitHub holds no signing key; this shows anyone the two agree.
+# what the tag builds. build-release.yml builds each release into a draft;
+# the maintainer's scripts/release.ps1 rebuilds it and signs it only when the
+# bytes are the same; GitHub holds no signing key. This checks the published
+# result once more, as anyone could.
 #
-# The build is the tag's own scripts/release-build.ps1, the same command the
-# maintainer runs, so a mismatch means different bytes, not a different
-# procedure. CI builds with it on Linux and Windows on every change.
+# The build is the tag's own scripts/release-build.ps1, the one the other two
+# use, so a mismatch means different bytes, not a different procedure. CI
+# builds with it on Linux and Windows on every change.
 
 on:
   release:

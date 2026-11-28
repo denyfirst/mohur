@@ -2,13 +2,16 @@
 # same source gets the same bytes, and the install script as it is in the
 # source. It writes SHA256SUMS over all three for denyfirst's release key to
 # sign. Nothing is signed or published here; docs/RELEASING.md has the steps.
-# It runs in Windows PowerShell and in PowerShell on Linux: CI builds with it
-# on both on every change, and the Reproduce workflow rebuilds each release.
+# It runs in Windows PowerShell and in PowerShell on Linux. CI builds with it
+# on both on every change; build-release.yml builds each tag with it, and
+# release.ps1 and the Reproduce workflow rebuild each release with it.
 #
 #   ./scripts/release-build.ps1 -Version v0.1.0           # from the tagged commit
 #   ./scripts/release-build.ps1 -Version v0.1.0 -DryRun   # any clean commit
+# A -rcN version is the dry run of the procedure: its files are named so that
+# no server takes them for a release.
 param(
-  [Parameter(Mandatory)][ValidatePattern('^v\d{1,4}\.\d{1,4}\.\d{1,4}$')][string]$Version,
+  [Parameter(Mandatory)][ValidatePattern('^v\d{1,4}\.\d{1,4}\.\d{1,4}(-rc\d{1,3})?$')][string]$Version,
   [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -61,8 +64,6 @@ try {
   Get-Content (Join-Path $out 'SHA256SUMS')
   Write-Host ''
   Write-Host "Built with $go from $(git rev-parse HEAD) in $out."
-  Write-Host 'Sign SHA256SUMS on the release machine:'
-  Write-Host "  ssh-keygen -Y sign -f `$HOME\.ssh\id_ed25519_denyfirst_release -n file $out\SHA256SUMS"
 } finally {
   foreach ($k in $vars) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
   Pop-Location

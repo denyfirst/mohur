@@ -107,7 +107,14 @@
   no signature or a missing file prints STOP, removes the download and
   installs nothing; and the key in them must be the one in `.allowed_signers`.
   The install lab runs on x86-64 and on arm64, and `install.sh` refuses a
-  program built for the other processor.
+  program built for the other processor. Signing: `release.ps1`, run against a
+  stand-in for GitHub with a test key, signs a draft that is what the tag
+  builds, even one that carries a signature already. It refuses, and leaves no
+  signature from this or an earlier run, for:
+  a draft built from other source; a file changed after its list was written;
+  a file too many or missing; a list line that is not a hash; a published
+  release; a checkout that is not the tag; and a signature `.allowed_signers`
+  does not accept. It runs in Windows PowerShell and on Linux.
 - **Sabotage**: each of those checks was switched off in turn and a test
   failed every time, except the sender-domain check on delivery, which the
   device-certificate check already covers. The 17 partner-access and
@@ -115,8 +122,9 @@
   the 9 refresh-limit and read-mark checks, the 21 blocking and report checks,
   the 16 checks behind the privacy page's promises, the 27 update checks, the
   20 app-version checks, the 8 release-build and release-check checks, the
-  16 automatic-certificate checks and the 8 install-line checks were switched
-  off the same way; each was caught. For a newer Go than `go.mod` names, `go.mod` was lowered in a
+  16 automatic-certificate checks, the 8 install-line checks and the 8
+  release-signing checks were switched off the same way; each was caught.
+  For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
   A sabotage that no longer builds is not counted.
 
@@ -132,9 +140,10 @@
   from the Store. Still needed: the privacy page and terms on denyfirst's
   website, a test organization for Microsoft's testers, and published hashes
   of each release's files, so the Store build can be compared with a rebuild.
-- The first release. The server's update check, `mohurd upgrade` and the
-  public Reproduce workflow, which rebuilds each release from its tag and
-  checks it, are built; see [RELEASING.md](RELEASING.md).
+- The first release, and the dry run of its procedure before it. The public
+  build of each tag into a draft, its check and signing on the maintainer's
+  machine, the Reproduce workflow, the server's update check and
+  `mohurd upgrade` are built; see [RELEASING.md](RELEASING.md).
 - New signed prekeys over time (the first ones are kept), and a server-side
   retry queue for an unreachable partner (the app retries today).
 - More than one device per person, mobile apps, groups.

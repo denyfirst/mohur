@@ -2,9 +2,27 @@
 
 A release is the server for Linux (`mohurd`, amd64 and arm64), its
 `install.sh`, the list of their SHA-256 hashes, and denyfirst's signature of
-that list, published on GitHub. The desktop app reaches people through the Microsoft Store, built from
-the same tag. Nothing is released without the maintainers' agreement, and the
-tag is never moved.
+that list, published on GitHub. The desktop app reaches people through the
+Microsoft Store, built from the same tag. Nothing is released without the
+maintainers' agreement.
+
+Two parties make a release and neither can make one alone, as in Porch:
+
+- **`build-release.yml`** builds it from the signed tag on a GitHub runner, in
+  a log anyone can read. It runs the tests and `govulncheck` against it and
+  leaves a draft that only maintainers can see. It cannot sign: GitHub holds
+  no release key.
+- **`scripts/release.ps1`** runs on the maintainer's machine, which holds the
+  key. It downloads the draft and requires exactly the release's files with
+  their listed hashes. It then rebuilds the tag there and requires the same
+  bytes, and only then signs `SHA256SUMS` and checks the signature with
+  `.allowed_signers`.
+
+A signature says who made a release, not that its files come from the source.
+With a build that cannot sign and a signer that signs only what it rebuilt
+itself, a compromise of either alone yields nothing. After publication,
+**Reproduce** rebuilds the release once more in public and checks the
+signature as anyone would.
 
 ## What a server trusts
 
@@ -17,59 +35,162 @@ GitHub: whoever takes the GitHub account cannot sign a release.
 `sudo mohurd upgrade` installs a file only if its hash is on a verified list,
 and only a version newer than the one running.
 
-## Steps
+## Before the first time
 
-1. Everything for the release is merged and `main` is green.
-2. Tag the merge commit, signed, and push the tag:
+- **The release key**, `%USERPROFILE%\.ssh\id_ed25519_denyfirst_release`, the
+  one Porch's releases are signed with. Its public half is in
+  `.allowed_signers`. It is never a GitHub secret.
+- **`gh`**, signed in as someone who can edit releases.
+- **Go** on `PATH`. The rebuild fetches the Go that `go.mod` names.
+- **A way to run the script.** Windows refuses script files by default. Run it
+  in a child process, as below, instead of changing the machine's policy.
 
-   ```powershell
-   git tag -s v0.1.0 -m "Mohur v0.1.0"
-   git push origin v0.1.0
-   ```
+## The dry run
 
-3. Build from the tag. The script uses the Go that `go.mod` names and none
-   of the machine's own Go settings, so building twice, or on another
-   machine, gives the same hashes. CI builds on Linux and on Windows on every
-   change and requires the same bytes:
+Once before the first release, and after any change to `release.ps1`,
+`release-build.ps1` or `build-release.yml`, on a tag that is not a release:
 
-   ```powershell
-   git checkout v0.1.0
-   ./scripts/release-build.ps1 -Version v0.1.0
-   ```
+```powershell
+git checkout main
+git pull
+git tag -s v0.1.0-rc1 -m "Dry run of the release procedure. Not a release."
+git push origin v0.1.0-rc1
+do { Start-Sleep 5; $id = gh run list --workflow=build-release.yml --limit 1 --branch v0.1.0-rc1 --json databaseId --jq '.[].databaseId' } until ($id)
+gh run watch $id
+git checkout v0.1.0-rc1
+powershell.exe -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Tag v0.1.0-rc1
+git checkout main
+```
 
-4. Sign the list on the release machine and check the signature:
+Stop there: do not upload or publish. Delete the draft, which keeps the tag:
 
-   ```powershell
-   ssh-keygen -Y sign -f $HOME\.ssh\id_ed25519_denyfirst_release -n file .work\release\v0.1.0\SHA256SUMS
-   cmd /c "ssh-keygen -Y verify -f .allowed_signers -I releases@denyfirst.dev -n file -s .work\release\v0.1.0\SHA256SUMS.sig < .work\release\v0.1.0\SHA256SUMS"
-   ```
+```powershell
+gh release delete v0.1.0-rc1 --yes
+```
 
-5. Publish the five files with notes that say what changed and what an admin
-   has to do, if anything:
+Tags cannot be deleted or moved here, so the `-rc1` tag stays; that is the rule
+working. No server takes its files for a release: their names are not a
+release's.
 
-   ```powershell
-   gh release create v0.1.0 --title "Mohur v0.1.0" --notes-file notes.md `
-     .work\release\v0.1.0\mohurd_v0.1.0_linux_amd64 .work\release\v0.1.0\mohurd_v0.1.0_linux_arm64 `
-     .work\release\v0.1.0\install.sh .work\release\v0.1.0\SHA256SUMS .work\release\v0.1.0\SHA256SUMS.sig
-   ```
+## The release
 
-6. Publishing starts the **Reproduce** workflow. It builds the tag on a
-   GitHub runner and checks the release with `scripts/release-verify.sh`:
-   denyfirst's key signed the list, the release holds exactly the listed
-   files, and they are the bytes the tag builds. It must pass before anyone is
-   told about the release. To run it again:
+```powershell
+git checkout main
+git pull
 
-   ```powershell
-   gh workflow run reproduce.yml --repo denyfirst/mohur -f tag=v0.1.0
-   ```
+# Nothing may be waiting: any output here is a stop. build-release.yml refuses
+# such a tag too, but by then the tag exists for ever and the cure is the next
+# number.
+gh pr list --state open
 
-7. On test servers: the install lines in [INSTALL.md](INSTALL.md), with `V`
+git log --oneline -1              # the commit this will release
+git tag -s v0.1.0 -m "Mohur v0.1.0"
+
+# The tag has to be new and on the commit just read. Quoted, or PowerShell
+# eats {commit}.
+git rev-parse "v0.1.0^{commit}"
+git rev-parse main
+
+git push origin v0.1.0
+do { Start-Sleep 5; $id = gh run list --workflow=build-release.yml --limit 1 --branch v0.1.0 --json databaseId --jq '.[].databaseId' } until ($id)
+gh run watch $id
+```
+
+The workflow builds only a tag that `main` holds, and only while no pull
+request waits on `main`. To build a tag again after a failure:
+
+```powershell
+gh workflow run build-release.yml -f tag=v0.1.0
+```
+
+### Sign
+
+```powershell
+git checkout v0.1.0
+powershell.exe -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Tag v0.1.0
+```
+
+It asks for the key's passphrase only after every check has passed. It must
+end with `Good "file" signature for releases@denyfirst.dev` and `Signed`.
+Anything else stops it with the reason and signs nothing. Do not work around
+it. The signature is at `.work\signed\v0.1.0\SHA256SUMS.sig`. Only
+`release.ps1` writes there, and it empties the directory before it starts, so
+a signature made for another tag or run cannot be uploaded.
+
+### Publish
+
+Write the notes to `.work\NOTES.md` first: what changed, and what an admin
+has to do, if anything. Then paste this block as one:
+
+```powershell
+$sig = '.work\signed\v0.1.0\SHA256SUMS.sig'; $notes = '.work\NOTES.md'; $got = Join-Path $env:TEMP ('sig-' + [guid]::NewGuid())
+if (-not (Test-Path $notes)) { Write-Host 'STOP: .work\NOTES.md does not exist; nothing was uploaded' } elseif (Test-Path $sig) {
+gh release upload v0.1.0 $sig --clobber
+gh release edit v0.1.0 --notes-file $notes
+$body = (gh release view v0.1.0 --json body --jq .body) -join "`n"
+$noted = ($body.Length -gt 0) -and ($body -notmatch 'no signature yet')
+gh release download v0.1.0 --pattern SHA256SUMS.sig --dir $got
+$ok = (Test-Path "$got\SHA256SUMS.sig") -and ((Get-FileHash "$got\SHA256SUMS.sig").Hash -eq (Get-FileHash $sig).Hash)
+Remove-Item -Recurse -Force $got -ErrorAction SilentlyContinue
+if ($ok -and $noted) {
+gh release edit v0.1.0 --draft=false
+Remove-Item $notes
+} elseif (-not $noted) { Write-Host 'STOP: the notes are not on the release; it stays a draft' } else { Write-Host 'STOP: the release does not carry the signature release.ps1 made; it stays a draft' }
+} else { Write-Host "STOP: $sig does not exist, so release.ps1 signed nothing; nothing was uploaded" }
+```
+
+The block is one statement. PowerShell reads it to the last brace before it
+runs any of it, so a step that fails cannot be followed by the publish. The
+release is published only once the signature read back from it is the one
+`release.ps1` made, and the notes read back are not the draft's. That holds
+only while every `elseif` and `else` sits on the line its brace closes, as
+here: pasted into PowerShell, an `if` runs as soon as its brace closes at the
+end of a line. Porch learned each of these on a real release.
+
+### Reproduce
+
+Publishing starts the **Reproduce** workflow. It must pass before anyone is
+told about the release:
+
+```powershell
+do { Start-Sleep 5; $id = gh run list --workflow=reproduce.yml --limit 1 --branch v0.1.0 --json databaseId --jq '.[].databaseId' } until ($id)
+gh run watch $id
+```
+
+To run it again: `gh workflow run reproduce.yml -f tag=v0.1.0`.
+
+### Afterwards
+
+```powershell
+git checkout main
+```
+
+1. On test servers: the install lines in [INSTALL.md](INSTALL.md), with `V`
    set, install it on a new server. On one that runs the release before, the
    Server page's **Check now** shows it, and `sudo mohurd upgrade` installs it
    and restarts the service.
-8. Build the Store package from the same tag with
+2. Build the Store package from the same tag with
    [packaging/windows](../packaging/windows/README.md), version `0.1.0.0`, and
    submit it in Partner Center.
+
+## What each step is for
+
+| Step | What it establishes |
+|---|---|
+| Signed tag | Which commit is released, and by whom |
+| `build-release.yml` | The files come from that commit, built in a log anyone can read; the commit is on `main`, nothing waited to be merged, the tests pass and no vulnerability is known |
+| `release.ps1` | The draft holds exactly the release's files, and the maintainer's machine builds the same bytes from the tag |
+| The signature | The list of hashes came from the key in `.allowed_signers` |
+| Reproduce | Someone other than the maintainer rebuilds the same bytes, and the published release is signed |
+
+No one of these is enough alone.
+
+## Repository settings this depends on
+
+- **Merge commits only.** A rebase cannot keep a commit signature.
+- **Tags cannot be deleted or moved:** the ruleset "Immutable release tags"
+  covers `refs/tags/v*`. Otherwise a signature over a tag says nothing about
+  what was released.
 
 ## The app and the server together
 

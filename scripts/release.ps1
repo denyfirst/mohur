@@ -1,0 +1,143 @@
+<#
+.SYNOPSIS
+  Checks the draft release that build-release.yml built, rebuilds it here, and
+  signs it.
+
+.DESCRIPTION
+  A release is made by two parties, as Porch's is. build-release.yml builds it
+  from the signed tag on a GitHub runner, in a public log, and leaves a draft;
+  it cannot sign. This script runs on the maintainer's machine, which holds
+  the release key, from a checkout of the tag:
+
+    1. it downloads the draft and requires exactly the release's files, each
+       with the hash SHA256SUMS gives;
+    2. it rebuilds the tag here with scripts/release-build.ps1 and requires the
+       same SHA256SUMS, byte for byte;
+    3. only then it signs SHA256SUMS, which asks for the key's passphrase, and
+       checks the signature with .allowed_signers as a server would.
+
+  Anything else stops it with the reason, and nothing is signed. It uploads
+  and publishes nothing; docs/RELEASING.md has the block that does.
+
+  The signature is written to .work\signed\<tag>\SHA256SUMS.sig, and that
+  directory is emptied before anything can stop this script, so the only
+  signature the upload can find there is one this run made for this tag.
+
+.EXAMPLE
+  git checkout v0.1.0
+  powershell.exe -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Tag v0.1.0
+
+  Windows refuses to run a script file by default; the child process above may,
+  and changes nothing outside itself.
+#>
+param(
+  [Parameter(Mandatory)][ValidatePattern('^v\d{1,4}\.\d{1,4}\.\d{1,4}(-rc\d{1,3})?$')][string]$Tag,
+  [string]$SigningKey = "$env:USERPROFILE\.ssh\id_ed25519_denyfirst_release",
+  # The signers the signature is checked against; this checkout's by default.
+  [string]$AllowedSigners = ''
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$root = Split-Path -Parent $PSScriptRoot
+Push-Location $root
+
+# Runs a program whose messages on stderr are not failures; its exit code is.
+# Windows PowerShell would otherwise stop on the first such line.
+function Invoke-Program([scriptblock]$Run) {
+  $saved = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & $Run } finally { $ErrorActionPreference = $saved }
+}
+
+try {
+  $signed = Join-Path $root '.work/signed'
+  if (Test-Path $signed) { Remove-Item -Recurse -Force $signed }
+  $dist = Join-Path $signed $Tag
+  $sums = Join-Path $dist 'SHA256SUMS'
+  if (-not $AllowedSigners) { $AllowedSigners = Join-Path $root '.allowed_signers' }
+  if (-not (Test-Path $SigningKey)) { throw "There is no signing key at $SigningKey. Nothing was signed." }
+
+  # The rebuild is of what is checked out, so that has to be the tag.
+  $tagged = Invoke-Program { git rev-parse -q --verify "refs/tags/$Tag^{commit}" }
+  if ($LASTEXITCODE -or -not $tagged) { throw "There is no tag $Tag here. Fetch it: git fetch origin tag $Tag. Nothing was signed." }
+  $head = Invoke-Program { git rev-parse HEAD }
+  if ($head -ne $tagged) { throw "HEAD is $head, but $Tag is $tagged. Check out the tag first: git checkout $Tag. Nothing was signed." }
+
+  # ── The draft ───────────────────────────────────────────────────────────
+  Write-Host "Downloading the draft release $Tag" -ForegroundColor Cyan
+  $draft = Invoke-Program { gh release view $Tag --json isDraft --jq .isDraft }
+  if ($LASTEXITCODE) { throw "There is no release $Tag on GitHub. Wait for build-release.yml, or start it: gh workflow run build-release.yml -f tag=$Tag. Nothing was signed." }
+  if ("$draft".Trim() -ne 'true') { throw "$Tag is already published. Only a draft is signed here. Nothing was signed." }
+  New-Item -ItemType Directory -Force $dist | Out-Null
+  Invoke-Program { gh release download $Tag --dir $dist --clobber }
+  if ($LASTEXITCODE) { throw "Downloading the draft $Tag failed, usually a dropped connection. Run this again. Nothing was signed." }
+  if (Test-Path "$sums.sig") {
+    Write-Warning 'The draft already carries a signature; this run signs it anew.'
+    Remove-Item -Force "$sums.sig"
+  }
+
+  # Exactly the release's files: one not on the list would reach people
+  # unchecked, and a missing one is not a release.
+  $expected = @('SHA256SUMS', 'install.sh', "mohurd_${Tag}_linux_amd64", "mohurd_${Tag}_linux_arm64")
+  $present = @(Get-ChildItem $dist -File | ForEach-Object { $_.Name })
+  $extra = @($present | Where-Object { $expected -notcontains $_ })
+  $missing = @($expected | Where-Object { $present -notcontains $_ })
+  if ($extra.Count -or $missing.Count) {
+    throw "The draft does not hold the release's files. Not expected: $($extra -join ', '). Missing: $($missing -join ', '). Nothing was signed."
+  }
+
+  Write-Host 'Checking every file against SHA256SUMS' -ForegroundColor Cyan
+  $listed = @{}
+  foreach ($line in [IO.File]::ReadAllText($sums).Split("`n")) {
+    if ($line -match '^([0-9a-f]{64})  (\S+)$') { $listed[$Matches[2]] = $Matches[1] }
+  }
+  foreach ($name in $expected) {
+    if ($name -eq 'SHA256SUMS') { continue }
+    $have = (Get-FileHash -Algorithm SHA256 (Join-Path $dist $name)).Hash.ToLower()
+    if (-not $listed.ContainsKey($name) -or $listed[$name] -ne $have) {
+      throw "$name does not have the hash SHA256SUMS gives it. Nothing was signed."
+    }
+  }
+
+  # ── The same bytes here ─────────────────────────────────────────────────
+  # The list fixes every file's bytes, so the same list means the same files.
+  Write-Host "Rebuilding $Tag here" -ForegroundColor Cyan
+  $build = Join-Path $root ".work/release/$Tag"
+  if (Test-Path $build) { Remove-Item -Recurse -Force $build }
+  & (Join-Path $PSScriptRoot 'release-build.ps1') -Version $Tag
+  $ours = [IO.File]::ReadAllText((Join-Path $build 'SHA256SUMS'))
+  $theirs = [IO.File]::ReadAllText($sums)
+  if ($ours -cne $theirs) {
+    $differ = @(Compare-Object @($theirs.Split("`n")) @($ours.Split("`n")) | Where-Object { $_.SideIndicator -eq '<=' } |
+        ForEach-Object { ($_.InputObject -split '  ')[-1] })
+    throw "The draft is not what $Tag builds here. Different: $($differ -join ', '). Nothing was signed."
+  }
+  Write-Host '  the same bytes' -ForegroundColor DarkGray
+
+  # ── Sign ────────────────────────────────────────────────────────────────
+  # Called directly, so it asks for the passphrase on this console.
+  Write-Host 'Signing SHA256SUMS' -ForegroundColor Cyan
+  $ErrorActionPreference = 'Continue'
+  ssh-keygen -Y sign -f $SigningKey -n file $sums
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
+  if ($code -or -not (Test-Path "$sums.sig")) {
+    Remove-Item -Force "$sums.sig" -ErrorAction SilentlyContinue
+    throw 'Signing failed. Nothing was signed.'
+  }
+
+  # As a server checks it. The list goes in as a file, not through a
+  # PowerShell pipe, which would change its bytes.
+  Write-Host 'Checking the signature with .allowed_signers' -ForegroundColor Cyan
+  $check = Start-Process -FilePath ssh-keygen -NoNewWindow -Wait -PassThru -RedirectStandardInput $sums `
+    -ArgumentList "-Y verify -f `"$AllowedSigners`" -I releases@denyfirst.dev -n file -s `"$sums.sig`""
+  if ($check.ExitCode -ne 0) {
+    Remove-Item -Force "$sums.sig"
+    throw 'The signature does not verify with .allowed_signers. It was removed, so there is nothing to upload.'
+  }
+
+  Write-Host "`nSigned: .work\signed\$Tag\SHA256SUMS.sig" -ForegroundColor Green
+  Write-Host 'Next: the notes, then the publish block in docs/RELEASING.md.' -ForegroundColor Green
+} finally {
+  Pop-Location
+}

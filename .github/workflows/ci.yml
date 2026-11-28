@@ -170,6 +170,9 @@ jobs:
       - name: Check that the install lines stop on wrong releases
         run: sh scripts/install-lines-test.sh "${RUNNER_TEMP}/plain"
 
+      - name: Check that release.ps1 signs only a draft that is what the tag builds
+        run: pwsh -NoProfile -File scripts/release-sign-test.ps1
+
   release-windows:
     name: Same release bytes on Windows
     needs: release-linux
@@ -212,6 +215,13 @@ jobs:
             exit 1
           fi
           echo "Windows and Linux built the same bytes."
+
+      # Windows PowerShell, where the maintainer signs.
+      - name: Check that release.ps1 signs only a draft that is what the tag builds
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/release-sign-test.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   analysis:
     name: Static and vulnerability analysis
