@@ -15,13 +15,14 @@ printf 'releases@denyfirst.dev namespaces="file" %s\n' "$(cat "${tmp}/key.pub")"
 rel="${tmp}/release"
 amd64=$(cd "${build}" && ls mohurd_*_linux_amd64)
 arm64=$(cd "${build}" && ls mohurd_*_linux_arm64)
+[ -f "${build}/install.sh" ] || { echo "${build} holds no install.sh" >&2; exit 1; }
 
 # A fresh copy of the build as a release, signed with the given key and
 # purpose (the test key, for files, by default).
 release() {
 	rm -rf "${rel}"
 	mkdir "${rel}"
-	cp "${build}/${amd64}" "${build}/${arm64}" "${build}/SHA256SUMS" "${rel}/"
+	cp "${build}/install.sh" "${build}/${amd64}" "${build}/${arm64}" "${build}/SHA256SUMS" "${rel}/"
 }
 sign() {
 	rm -f "${rel}/SHA256SUMS.sig"
@@ -29,7 +30,7 @@ sign() {
 }
 # The list as release-build.ps1 writes it, for files changed after the build.
 relist() {
-	for f in "${amd64}" "${arm64}"; do
+	for f in install.sh "${amd64}" "${arm64}"; do
 		printf '%s  %s\n' "$(sha256sum <"${rel}/${f}" | cut -d' ' -f1)" "${f}"
 	done >"${rel}/SHA256SUMS"
 }
@@ -62,6 +63,9 @@ expect refused "signed by denyfirst's key for something other than files"
 release; sign; printf 'x' | dd of="${rel}/${amd64}" bs=1 seek=4096 conv=notrunc 2>/dev/null
 expect refused "a file changed after signing"
 
+release; sign; printf 'id\n' >>"${rel}/install.sh"
+expect refused "the install script changed after signing"
+
 release; printf 'x' >>"${rel}/${arm64}"; relist; sign
 expect refused "a signed list of files that are not what the tag builds"
 
@@ -71,7 +75,10 @@ expect refused "a file on the release that is not on the list"
 release; sign; rm "${rel}/${arm64}"
 expect refused "a listed file missing from the release"
 
-release; sign; rm "${rel}/${amd64}" "${rel}/${arm64}"
+release; sign; rm "${rel}/install.sh"
+expect refused "a release without its install script"
+
+release; sign; rm "${rel}/install.sh" "${rel}/${amd64}" "${rel}/${arm64}"
 expect refused "a signed list with none of its files"
 
 [ "${failed}" -eq 0 ] || { echo "release-verify.sh answered wrongly" >&2; exit 1; }

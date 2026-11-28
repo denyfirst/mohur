@@ -2,8 +2,9 @@
 # Installs mohurd with scripts/install.sh on this Linux host, as an operator
 # would, then checks it: refusals, file modes, HTTPS, the systemd sandbox, a
 # whole setup through the API, an upgrade that keeps everything, and a new host
-# whose certificate comes from Let's Encrypt. CI runs it on a fresh runner; do
-# not run it on a host that matters (it uses sudo).
+# installed with the lines in docs/INSTALL.md, whose certificate comes from
+# Let's Encrypt. CI runs it on fresh x86-64 and arm64 runners; do not run it on
+# a host that matters (it uses sudo).
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
@@ -18,8 +19,15 @@ expect_refusal() {
 
 cd "${root}"
 go build -trimpath -o "${work}/mohurd" ./cmd/mohurd
+# The same program for the other processor, which this host must refuse.
+case "$(uname -m)" in
+  x86_64) arch=amd64 other=arm64 ;;
+  aarch64) arch=arm64 other=amd64 ;;
+  *) fail "no release is built for $(uname -m)" ;;
+esac
+GOARCH="${other}" go build -trimpath -o "${work}/mohurd-${other}" ./cmd/mohurd
 # Operators copy the binary with scp, which drops the execute bit; install that way.
-chmod 0644 "${work}/mohurd"
+chmod 0644 "${work}/mohurd" "${work}/mohurd-${other}"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=mohur.ci.test \
   -addext subjectAltName=DNS:mohur.ci.test -keyout "${work}/key.pem" -out "${work}/cert.pem" 2>/dev/null
 printf '#!/bin/sh\necho not mohurd\n' > "${work}/fake"
@@ -29,6 +37,8 @@ echo '--- refusals before any change'
 expect_refusal 'give --binary' --server=mohur.ci.test
 expect_refusal 'is not mohurd' --binary="${work}/fake" --server=mohur.ci.test --tls-cert="${work}/cert.pem" --tls-key="${work}/key.pem"
 expect_refusal 'is not mohurd' --binary=/bin/true --server=mohur.ci.test --tls-cert="${work}/cert.pem" --tls-key="${work}/key.pem"
+expect_refusal "mohurd for another processor; this server takes mohurd_vX.Y.Z_linux_${arch}" --binary="${work}/mohurd-${other}" \
+  --server=mohur.ci.test --tls-cert="${work}/cert.pem" --tls-key="${work}/key.pem"
 expect_refusal 'give --server' --binary="${work}/mohurd" --tls-cert="${work}/cert.pem" --tls-key="${work}/key.pem"
 expect_refusal 'give both --tls-cert and --tls-key' --binary="${work}/mohurd" --server=mohur.ci.test --tls-cert="${work}/cert.pem"
 expect_refusal 'give both --tls-cert and --tls-key' --binary="${work}/mohurd" --server=mohur.ci.test --tls-key="${work}/key.pem"
@@ -88,14 +98,22 @@ sudo sh scripts/install.sh --binary="${work}/mohurd"
 test "$(sudo sha256sum /etc/mohur/instance.key)" = "${before_key}" || fail 'the upgrade changed the instance key'
 test "$(curl_lab -o /dev/null -w '%{http_code}' "${url}/.well-known/mohur")" = 200 || fail 'the organization is gone after the upgrade'
 
-echo '--- a new host with a certificate from Let'\''s Encrypt, which cannot be reached'
+echo '--- a new host, installed with the lines in INSTALL.md, with a certificate from Let'\''s Encrypt, which cannot be reached'
 # Let's Encrypt is never asked from CI: its name is pointed at this host, and
-# mohurd asks only public addresses, so it says why it has no certificate.
+# mohurd asks only public addresses, so it says why it has no certificate. The
+# release is this build, signed with a throwaway key; the lines are the
+# documented ones with only the version, the address and the key changed.
 sudo systemctl disable --now mohurd.service >/dev/null 2>&1
 sudo rm -rf /etc/mohur /var/lib/mohur /etc/systemd/system/mohurd.service
 sudo systemctl daemon-reload
 echo '127.0.0.1 acme-v02.api.letsencrypt.org' | sudo tee -a /etc/hosts >/dev/null
-sudo sh scripts/install.sh --binary="${work}/mohurd" --server=mohur.ci.test --listen=127.0.0.1:8443 | tee "${work}/auto.out"
+mkdir "${work}/release"
+cp "${work}/mohurd" "${work}/release/mohurd_v0.0.0_linux_${arch}"
+cp scripts/install.sh "${work}/release/"
+(cd "${work}/release" && sha256sum install.sh "mohurd_v0.0.0_linux_${arch}" > SHA256SUMS)
+sh scripts/install-lines-test.sh --install "${work}/release" mohur.ci.test --listen=127.0.0.1:8443 > "${work}/auto.out" 2>&1 \
+  || { cat "${work}/auto.out" >&2; fail 'the install lines failed'; }
+cat "${work}/auto.out"
 grep -q 'Subscriber Agreement' "${work}/auto.out" || fail 'the install did not name the agreement'
 grep -q 'It has no certificate yet. This server could not reach Let'\''s Encrypt' "${work}/auto.out" || fail 'the install did not say why there is no certificate'
 sed -n 's/^ \{7\}\([A-Z2-7-]\{20,\}\)$/\1/p' "${work}/auto.out" | grep -q . || fail 'no setup code shown without a certificate'

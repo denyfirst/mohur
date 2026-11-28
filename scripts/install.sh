@@ -1,12 +1,14 @@
 #!/bin/sh
-# Installs or upgrades mohurd on a Linux x86-64 host with systemd. Run as root.
+# Installs or upgrades mohurd on a Linux host with systemd, x86-64 or arm64.
+# Run as root. It comes in each release beside mohurd, on the signed list;
+# docs/INSTALL.md has the lines that download and check both.
 #
 # First install:
-#   sh install.sh --binary=./mohurd --server=mohur.example.com
+#   sh install.sh --binary=mohurd_vX.Y.Z_linux_amd64 --server=mohur.example.com
 # mohurd then gets its certificate from Let's Encrypt and renews it; the name
 # must point at this host, with port 443 open to the internet.
 # Upgrade (keeps the data, keys and settings):
-#   sh install.sh --binary=./mohurd
+#   sh install.sh --binary=mohurd_vX.Y.Z_linux_amd64
 #
 # Optional, first install only:
 #   --tls-cert=FILE --tls-key=FILE  your own certificate chain and key (PEM),
@@ -48,7 +50,13 @@ bin=/usr/local/bin/mohurd
 
 # --- Checks -----------------------------------------------------------------
 test "$(id -u)" = 0 || refuse 'run as root'
-test "$(uname -sm)" = 'Linux x86_64' || refuse 'Linux x86-64 only'
+# The release's name for this processor, and the ELF class and machine of a
+# program built for it: 64-bit, then x86-64 or AArch64, little-endian.
+case "$(uname -sm)" in
+  'Linux x86_64') arch=amd64 elf=023e00 ;;
+  'Linux aarch64') arch=arm64 elf=02b700 ;;
+  *) refuse 'Linux on x86-64 or arm64 only' ;;
+esac
 test "$(cat /proc/1/comm)" = systemd || refuse 'systemd must be PID 1'
 for tool in systemctl journalctl getent useradd install head od sha256sum; do
   command -v "${tool}" >/dev/null 2>&1 || refuse "missing ${tool}"
@@ -59,6 +67,8 @@ test -f "${binary}" || refuse "${binary} is not a file"
 # running an unchecked file as root is what this step exists to avoid.
 test "$(head -c 4 "${binary}" | od -An -tx1 | tr -d ' \n')" = 7f454c46 || refuse "${binary} is not mohurd (not a Linux program)"
 grep -q 'mohur/org/v1' "${binary}" || refuse "${binary} is not mohurd"
+test "$(od -An -tx1 -j4 -N1 "${binary}" | tr -d ' \n')$(od -An -tx1 -j18 -N2 "${binary}" | tr -d ' \n')" = "${elf}" \
+  || refuse "${binary} is mohurd for another processor; this server takes mohurd_vX.Y.Z_linux_${arch}"
 
 upgrade=no
 had_data=no

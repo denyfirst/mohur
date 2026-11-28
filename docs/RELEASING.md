@@ -1,8 +1,8 @@
 # Releasing
 
-A release is the server for Linux (`mohurd`, amd64 and arm64), the list of
-its SHA-256 hashes, and denyfirst's signature of that list, published on
-GitHub. The desktop app reaches people through the Microsoft Store, built from
+A release is the server for Linux (`mohurd`, amd64 and arm64), its
+`install.sh`, the list of their SHA-256 hashes, and denyfirst's signature of
+that list, published on GitHub. The desktop app reaches people through the Microsoft Store, built from
 the same tag. Nothing is released without the maintainers' agreement, and the
 tag is never moved.
 
@@ -44,13 +44,13 @@ and only a version newer than the one running.
    cmd /c "ssh-keygen -Y verify -f .allowed_signers -I releases@denyfirst.dev -n file -s .work\release\v0.1.0\SHA256SUMS.sig < .work\release\v0.1.0\SHA256SUMS"
    ```
 
-5. Publish the four files with notes that say what changed and what an admin
+5. Publish the five files with notes that say what changed and what an admin
    has to do, if anything:
 
    ```powershell
    gh release create v0.1.0 --title "Mohur v0.1.0" --notes-file notes.md `
      .work\release\v0.1.0\mohurd_v0.1.0_linux_amd64 .work\release\v0.1.0\mohurd_v0.1.0_linux_arm64 `
-     .work\release\v0.1.0\SHA256SUMS .work\release\v0.1.0\SHA256SUMS.sig
+     .work\release\v0.1.0\install.sh .work\release\v0.1.0\SHA256SUMS .work\release\v0.1.0\SHA256SUMS.sig
    ```
 
 6. Publishing starts the **Reproduce** workflow. It builds the tag on a
@@ -63,8 +63,10 @@ and only a version newer than the one running.
    gh workflow run reproduce.yml --repo denyfirst/mohur -f tag=v0.1.0
    ```
 
-7. On a test server: the Server page's **Check now** shows the release, and
-   `sudo mohurd upgrade` installs it and restarts the service.
+7. On test servers: the install lines in [INSTALL.md](INSTALL.md), with `V`
+   set, install it on a new server. On one that runs the release before, the
+   Server page's **Check now** shows it, and `sudo mohurd upgrade` installs it
+   and restarts the service.
 8. Build the Store package from the same tag with
    [packaging/windows](../packaging/windows/README.md), version `0.1.0.0`, and
    submit it in Partner Center.
