@@ -189,6 +189,13 @@ published, the Reproduce workflow builds its tag and runs
 release holds exactly the listed files, and that they are the bytes the tag
 builds.
 
+The release also holds `install.sh`, on the same signed list. The lines in
+`docs/INSTALL.md` download it with the program for the server's processor,
+check the signature with the key written into them, check that the list is
+the named release's, and check both files' hashes before `install.sh` runs as
+root. If any check fails they remove the download, so nothing is installed.
+`install.sh` refuses a program built for another processor.
+
 The admin's Server page shows the running version. The server asks GitHub for
 the latest release list only when an admin presses **Check now**, or once a
 day, at a random hour, after an admin turns that on; it is off by default. A

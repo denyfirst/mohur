@@ -105,7 +105,7 @@ func TestALatestReleaseIsReadOnlyWhenItsListVerifies(t *testing.T) {
 	c := h.checker(pub)
 	ctx := context.Background()
 	sums := h.publish(priv, "v0.2.0", map[string][]byte{
-		"mohurd_v0.2.0_linux_amd64": []byte("amd64 build"), "mohurd_v0.2.0_linux_arm64": []byte("arm64 build"), "BUILD": []byte("notes"),
+		"mohurd_v0.2.0_linux_amd64": []byte("amd64 build"), "mohurd_v0.2.0_linux_arm64": []byte("arm64 build"), "install.sh": []byte("#!/bin/sh\n"),
 	})
 	r, err := c.Latest(ctx)
 	if err != nil || r.Version != "v0.2.0" {
@@ -127,7 +127,7 @@ func TestALatestReleaseIsReadOnlyWhenItsListVerifies(t *testing.T) {
 		{"a signature for another namespace", sums, sshsigtest.Sign(priv, "git", sums), ErrNotVerified},
 		{"no signature", sums, nil, ErrUnreachable},
 		{"two versions in one list", sumsFor(map[string][]byte{"mohurd_v0.2.0_linux_amd64": {1}, "mohurd_v0.3.0_linux_arm64": {2}}), nil, ErrUnreadable},
-		{"no mohurd build", sumsFor(map[string][]byte{"BUILD": {1}}), nil, ErrUnreadable},
+		{"no mohurd build", sumsFor(map[string][]byte{"install.sh": {1}}), nil, ErrUnreadable},
 		{"a version name too long", sumsFor(map[string][]byte{"mohurd_v12345.0.0_linux_amd64": {1}}), nil, ErrUnreadable},
 		{"a malformed line", []byte("abc  mohurd_v0.2.0_linux_amd64\n"), nil, ErrUnreadable},
 		{"the same name twice", []byte(strings.Repeat(strings.Repeat("a", 64)+"  mohurd_v0.2.0_linux_amd64\n", 2)), nil, ErrUnreadable},

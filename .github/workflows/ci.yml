@@ -92,8 +92,16 @@ jobs:
           test -z "$(git status --porcelain)"
 
   install:
-    name: Install on Linux
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Install on Linux
+            runner: ubuntu-24.04
+          - name: Install on Linux arm64
+            runner: ubuntu-24.04-arm
     timeout-minutes: 15
     permissions:
       contents: read
@@ -158,6 +166,9 @@ jobs:
 
       - name: Check that the release check refuses wrong releases
         run: sh scripts/release-verify-test.sh "${RUNNER_TEMP}/plain"
+
+      - name: Check that the install lines stop on wrong releases
+        run: sh scripts/install-lines-test.sh "${RUNNER_TEMP}/plain"
 
   release-windows:
     name: Same release bytes on Windows

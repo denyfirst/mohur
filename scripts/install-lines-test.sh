@@ -1,0 +1,186 @@
+#!/bin/sh
+# Runs the install lines of docs/INSTALL.md as an operator pastes them: each
+# line runs whether or not the one before it worked. The release is a build
+# from scripts/release-build.ps1, served from this machine instead of GitHub
+# and signed with a throwaway key instead of denyfirst's.
+#
+#   sh scripts/install-lines-test.sh <build dir>
+#     Every case, with a stand-in for sudo that keeps what the lines hand to
+#     root and runs nothing. A good release reaches it with exactly the checked
+#     files. A changed file, another key, another release's list, no signature
+#     or a missing file makes the lines print STOP and remove the download, so
+#     root is handed nothing to install.
+#   sh scripts/install-lines-test.sh --install <build dir> <server> [options]
+#     Only a good release, installed for real with sudo, with the options added
+#     to the last line. The install lab runs it.
+set -eu
+
+install=no
+if [ "${1:-}" = --install ]; then
+	install=yes
+	shift
+	[ "$#" -ge 2 ] || { echo "usage: $0 --install <build dir> <server> [options]" >&2; exit 2; }
+fi
+[ "$#" -ge 1 ] || { echo "usage: $0 <build dir>" >&2; exit 2; }
+build=$(cd "$1" && pwd)
+shift
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "${tmp}"' EXIT
+fail() {
+	printf 'install lines: %s\n' "$1" >&2
+	exit 1
+}
+
+case "$(uname -m)" in
+x86_64) arch=amd64 ;;
+aarch64) arch=arm64 ;;
+*) fail "no release is built for $(uname -m)" ;;
+esac
+binary=$(cd "${build}" && ls mohurd_v*_linux_"${arch}")
+version=${binary#mohurd_}
+version=${version%_linux_"${arch}"}
+[ -f "${build}/install.sh" ] || fail "${build} holds no install.sh"
+
+# The lines: the sh block after the marker in INSTALL.md.
+awk '/^<!-- scripts\/install-lines-test\.sh runs these lines/ { m = 1; next }
+	m == 1 && /^```sh$/ { m = 2; next }
+	m == 2 && /^```$/ { exit }
+	m == 2 { print }' "${root}/docs/INSTALL.md" >"${tmp}/lines"
+[ -s "${tmp}/lines" ] || fail 'INSTALL.md has no install lines after the marker'
+once() {
+	[ "$(grep -cF -- "$1" "${tmp}/lines")" = 1 ] || fail "INSTALL.md's lines do not hold this once: $1"
+}
+key=$(awk '$1 == "releases@denyfirst.dev" { print $3, $4 }' "${root}/.allowed_signers")
+[ -n "${key}" ] || fail '.allowed_signers holds no release key'
+once "echo 'releases@denyfirst.dev ${key}' > allowed_signers"
+once 'V=vX.Y.Z'
+once 'SERVER=mohur.example.com'
+once 'https://github.com/denyfirst/mohur/releases/download/${V}/'
+once 'sudo sh install.sh '
+
+# The same lines, with this build's version, the release served from here and
+# the throwaway key. Nothing else in them changes.
+ssh-keygen -q -t ed25519 -N '' -C test -f "${tmp}/key"
+ssh-keygen -q -t ed25519 -N '' -C other -f "${tmp}/other"
+served="${tmp}/served"
+here=$(mkdir -p "${served}" && cd "${served}" && { pwd -W 2>/dev/null || pwd; })
+case "${here}" in /*) ;; *) here="/${here}" ;; esac
+server=mohur.example.com
+options=''
+if [ "${install}" = yes ]; then
+	server=$1
+	shift
+	options=" $*"
+fi
+sed -e "s|^V=vX\.Y\.Z\$|V=${version}|" \
+	-e "s|^SERVER=mohur\.example\.com\$|SERVER=${server}|" \
+	-e "s|https://github\.com/denyfirst/mohur/releases/download/|file://${here}/|" \
+	-e "s|${key}|$(cut -d' ' -f1,2 "${tmp}/key.pub")|" \
+	-e "/^sudo sh install\.sh /s|\$|${options}|" "${tmp}/lines" >"${tmp}/run.sh"
+! grep -q 'github\.com' "${tmp}/run.sh" || fail 'the lines would still reach GitHub'
+
+rel="${served}/${version}"
+release() {
+	rm -rf "${served}"
+	mkdir -p "${rel}"
+	cp "${build}/install.sh" "${build}"/mohurd_v* "${build}/SHA256SUMS" "${rel}/"
+}
+sign() {
+	rm -f "${rel}/SHA256SUMS.sig"
+	ssh-keygen -q -Y sign -f "${1:-${tmp}/key}" -n file "${rel}/SHA256SUMS" 2>/dev/null
+}
+
+if [ "${install}" = yes ]; then
+	release
+	sign
+	mkdir "${tmp}/home"
+	(cd "${tmp}/home" && sh "${tmp}/run.sh") | tee "${tmp}/out"
+	! grep -q '^STOP' "${tmp}/out" || fail 'the lines stopped on a good release'
+	exit 0
+fi
+
+# Stands in for sudo: keeps the command and the files it would act on.
+mkdir "${tmp}/bin"
+cat >"${tmp}/bin/sudo" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >"${STUB}/command"
+mkdir "${STUB}/files" && cp -R . "${STUB}/files/"
+EOF
+chmod 755 "${tmp}/bin/sudo"
+lines() {
+	rm -rf "${tmp}/home" "${tmp}/stub"
+	mkdir "${tmp}/home" "${tmp}/stub"
+	(cd "${tmp}/home" && PATH="${tmp}/bin:${PATH}" STUB="${tmp}/stub" sh "${tmp}/run.sh") >"${tmp}/out" 2>&1 || true
+}
+handed() { (cd "${tmp}/stub/files" 2>/dev/null && ls -A | LC_ALL=C sort | tr '\n' ' '); }
+failed=0
+wrong() {
+	echo "WRONG: $1"
+	sed 's/^/      /' "${tmp}/out"
+	failed=1
+}
+
+release
+sign
+lines
+if ! grep -q '^Good "file" signature for releases@denyfirst.dev' "${tmp}/out" ||
+	! grep -qx 'install.sh: OK' "${tmp}/out" || ! grep -qx "${binary}: OK" "${tmp}/out" ||
+	grep -q '^STOP' "${tmp}/out"; then
+	wrong 'a good release did not verify'
+elif [ "$(cat "${tmp}/stub/command")" != "sh install.sh --binary=${binary} --server=mohur.example.com" ] ||
+	[ "$(handed)" != "install.sh ${binary} " ] ||
+	! cmp -s "${tmp}/stub/files/install.sh" "${build}/install.sh" ||
+	! cmp -s "${tmp}/stub/files/${binary}" "${build}/${binary}"; then
+	wrong "a good release did not hand root its two checked files: $(handed)"
+else
+	echo 'ok    a good release reaches the install with its checked files'
+fi
+
+stops() {
+	lines
+	if ! grep -qx 'STOP: the download did not verify and was removed' "${tmp}/out"; then
+		wrong "$1: no STOP"
+	elif [ -n "$(handed)" ]; then
+		wrong "$1: root was handed $(handed)"
+	else
+		echo "ok    stopped: $1"
+	fi
+}
+
+release
+sign
+printf 'x' >>"${rel}/${binary}"
+stops 'the program changed after signing'
+
+release
+sign
+printf 'id\n' >>"${rel}/install.sh"
+stops 'the install script changed after signing'
+
+release
+sign "${tmp}/other"
+stops 'a list signed by another key'
+
+release
+stops 'no signature'
+
+# Another release's genuinely signed list, served as this one's: the program
+# downloaded under this version's name is not on it.
+release
+sed "s/_${version}_/_v9.9.9_/" "${build}/SHA256SUMS" >"${rel}/SHA256SUMS"
+sign
+stops "another release's list"
+
+release
+sign
+rm "${rel}/${binary}"
+stops 'the program missing from the release'
+
+release
+sign
+rm "${rel}/install.sh"
+stops 'the install script missing from the release'
+
+[ "${failed}" -eq 0 ] || fail 'the lines did something wrong'
+echo 'The install lines did the right thing in every case.'

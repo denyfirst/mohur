@@ -1,6 +1,7 @@
 # Install
 
-Mohur runs on a Linux x86-64 server with systemd, such as Ubuntu 24.04.
+Mohur runs on a Linux server with systemd, such as Ubuntu 24.04, on x86-64 or
+arm64.
 
 ## You need
 
@@ -11,35 +12,47 @@ Mohur runs on a Linux x86-64 server with systemd, such as Ubuntu 24.04.
   name and renews it by itself, which accepts the
   [Let's Encrypt Subscriber Agreement](https://letsencrypt.org/repository/).
   A certificate of your own can be used instead; see the options below.
-- The `mohurd` binary for Linux, from the
-  [latest release](https://github.com/denyfirst/mohur/releases/latest):
-  `mohurd_vX.Y.Z_linux_amd64` (or `_arm64`), with `SHA256SUMS` and
-  `SHA256SUMS.sig`. Check that denyfirst signed the list and that the file
-  is on it, with this repository's `.allowed_signers`:
-
-  ```sh
-  ssh-keygen -Y verify -f .allowed_signers -I releases@denyfirst.dev \
-    -n file -s SHA256SUMS.sig < SHA256SUMS
-  sha256sum --check --ignore-missing SHA256SUMS
-  mv mohurd_*_linux_amd64 mohurd
-  ```
-
-  Or build it yourself: `scripts/release-build.ps1` builds the same bytes
-  from the release's tag (see [RELEASING.md](RELEASING.md)). A public
-  workflow, Reproduce, rebuilds every release that way and checks it.
+- `curl` and `ssh-keygen` on the server, which Ubuntu has.
 
 ## Install
 
-Copy `mohurd` and `scripts/install.sh` to the server, then:
+On the server, as a user who may use `sudo`, paste these lines. First set
+`V` to the newest release on the
+[releases page](https://github.com/denyfirst/mohur/releases), and `SERVER` to
+the name above:
 
+<!-- scripts/install-lines-test.sh runs these lines as they are here. -->
 ```sh
-sudo sh install.sh --binary=./mohurd --server=mohur.example.com
+V=vX.Y.Z
+SERVER=mohur.example.com
+A=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+mkdir -p "mohur-${V}" && cd "mohur-${V}"
+for f in "mohurd_${V}_linux_${A}" install.sh SHA256SUMS SHA256SUMS.sig; do curl -fsSLO "https://github.com/denyfirst/mohur/releases/download/${V}/${f}"; done
+echo 'releases@denyfirst.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDD7Ie9zRf76RynH052/Abkv5k2nzosQd2DihyQMixVR' > allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I releases@denyfirst.dev -n file -s SHA256SUMS.sig < SHA256SUMS && grep -qF "_${V}_" SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && test -f install.sh && test -f "mohurd_${V}_linux_${A}" || { rm -f mohurd_* install.sh; echo 'STOP: the download did not verify and was removed'; }
+rm -f allowed_signers SHA256SUMS SHA256SUMS.sig
+sudo sh install.sh --binary="mohurd_${V}_linux_${A}" --server="${SERVER}"
 ```
 
-It starts Mohur, says whether the certificate came, and prints a one-time
-setup code. Open `https://mohur.example.com/`, enter the code, and follow the
-page: your organization, your admin account and an authenticator app. Then the
-Domain page shows the one DNS record to add.
+The check has to print `Good "file" signature for releases@denyfirst.dev with
+ED25519 key SHA256:ut6bginhZ4lZINMSXNDv3vJ6fyvmDHhtnoBJH0/Nr9Y`, then
+`install.sh: OK` and `mohurd_…: OK`. Otherwise it prints `STOP` and removes
+what it downloaded, so the last line has nothing to install. Each line is safe
+to paste on its own: one runs whether or not the one before it worked.
+
+The key is written out rather than fetched: a key fetched from GitHub comes
+from the same place as the release, and whoever could replace one could
+replace the other. It is the key in [.allowed_signers](../.allowed_signers).
+The release is named rather than taken from GitHub's *latest* for the same
+reason: a signature says who made a release, not that it is the newest, so a
+redirect to an older release would pass it. The `grep` checks that the signed
+list is `V`'s.
+
+The last line starts Mohur, says whether the certificate came, and prints a
+one-time setup code. Open the server's name in a browser, such as
+`https://mohur.example.com/`, enter the code, and follow the page: your organization, your admin account and an
+authenticator app. Then the Domain page shows the one DNS record to add.
+Nothing in the `mohur-V` folder is needed afterwards.
 
 Without a certificate yet, the install says why in plain words: for example,
 that the name does not point at the server, or that Let's Encrypt could not
@@ -49,7 +62,11 @@ has one. Let's Encrypt allows five failed checks of a name an hour.
 
 Mohur answers on port 443 itself. A proxy in front of it is not supported yet.
 
-Options, at first install only:
+To build `mohurd` yourself instead, `scripts/release-build.ps1` builds the
+same bytes from the release's tag (see [RELEASING.md](RELEASING.md)). A public
+workflow, Reproduce, rebuilds every release that way and checks it.
+
+Options, added to the last line, at first install only:
 
 | Option | When |
 |---|---|
@@ -90,8 +107,10 @@ replaces it and restarts every running `mohurd` service. If a service does
 not come back, the previous program is put back and restarted. Data, keys
 and settings stay as they are.
 
-Without internet access on the server, check a release elsewhere as under
-"You need", copy it over and run `sudo sh install.sh --binary=./mohurd`.
+Without internet access on the server, run the install lines on another
+machine without the last one, copy the `mohur-V` folder to the server, and
+there run `sudo sh install.sh --binary=mohurd_V_linux_amd64` (or `_arm64`)
+in it.
 
 ## If the admin cannot sign in
 

@@ -1,6 +1,7 @@
-# Builds a Mohur release's server binaries so that any machine with the same
-# source gets the same bytes, and writes SHA256SUMS for denyfirst's release key
-# to sign. Nothing is signed or published here; docs/RELEASING.md has the steps.
+# Builds a Mohur release: the server binaries, so that any machine with the
+# same source gets the same bytes, and the install script as it is in the
+# source. It writes SHA256SUMS over all three for denyfirst's release key to
+# sign. Nothing is signed or published here; docs/RELEASING.md has the steps.
 # It runs in Windows PowerShell and in PowerShell on Linux: CI builds with it
 # on both on every change, and the Reproduce workflow rebuilds each release.
 #
@@ -49,9 +50,12 @@ try {
     go build -ldflags "-s -w -buildid= -X main.version=$Version" -o (Join-Path $out $name) ./cmd/mohurd
     if ($LASTEXITCODE) { throw "The $arch build failed." }
   }
+  # On the signed list, so the lines in docs/INSTALL.md check it before it
+  # runs as root. .gitattributes gives it LF line ends on every machine.
+  Copy-Item (Join-Path $root 'scripts/install.sh') (Join-Path $out 'install.sh')
 
   # sha256sum's format, sorted by name, LF line ends.
-  $lines = Get-ChildItem $out -File | Where-Object Name -like 'mohurd_*' | Sort-Object Name |
+  $lines = Get-ChildItem $out -File | Sort-Object Name |
     ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
   [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS'), (($lines -join "`n") + "`n"))
   Get-Content (Join-Path $out 'SHA256SUMS')

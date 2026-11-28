@@ -1,6 +1,6 @@
 # Status
 
-27 November 2026. First working version; not released, no users.
+29 November 2026. First working version; not released, no users.
 
 ## Works, with tests
 
@@ -86,8 +86,9 @@
   odd names and sizes, and a value moved to another name, altered or opened
   with another instance key. The server takes either a certificate of its own
   or one from Let's Encrypt, never both. The Linux install lab also installs
-  with a certificate from Let's Encrypt that cannot be reached, and checks that
-  the install says why and still shows the setup code.
+  with the lines in INSTALL.md and a certificate from Let's Encrypt that
+  cannot be reached, and checks that the install says why and still shows the
+  setup code.
   App versions: an app gives its version on joining and signing in; it is
   recorded only after the device proves its key and only for its current
   device, compared as numbers, and never shown to colleagues or partners; a
@@ -99,16 +100,23 @@
   that its tag builds and refuses one with no signature, signed by another
   key or for something other than files, with a file changed after signing,
   with an unlisted or a missing file, or whose signed list is not what the
-  tag builds.
+  tag builds. The release holds the install script on its signed list. The
+  install lines in INSTALL.md are run as pasted against a release signed with
+  a test key: a good one reaches the install with exactly its checked files;
+  a changed program or install script, another key, another release's list,
+  no signature or a missing file prints STOP, removes the download and
+  installs nothing; and the key in them must be the one in `.allowed_signers`.
+  The install lab runs on x86-64 and on arm64, and `install.sh` refuses a
+  program built for the other processor.
 - **Sabotage**: each of those checks was switched off in turn and a test
   failed every time, except the sender-domain check on delivery, which the
   device-certificate check already covers. The 17 partner-access and
   change-notice checks, the 13 admin-reset checks, the 10 chosen-only checks,
   the 9 refresh-limit and read-mark checks, the 21 blocking and report checks,
   the 16 checks behind the privacy page's promises, the 27 update checks, the
-  20 app-version checks, the 8 release-build and release-check checks and the
-  16 automatic-certificate checks were switched off the same way; each was
-  caught. For a newer Go than `go.mod` names, `go.mod` was lowered in a
+  20 app-version checks, the 8 release-build and release-check checks, the
+  16 automatic-certificate checks and the 8 install-line checks were switched
+  off the same way; each was caught. For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
   A sabotage that no longer builds is not counted.
 
