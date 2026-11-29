@@ -49,6 +49,23 @@ function Invoke-Program([scriptblock]$Run) {
   try { & $Run } finally { $ErrorActionPreference = $saved }
 }
 
+# Checks a signature as a server does: ssh-keygen reads the list on stdin, and
+# gets its bytes unchanged. A PowerShell pipe re-encodes them, and so does
+# Start-Process -RedirectStandardInput in PowerShell on Linux.
+function Test-ReleaseSignature([string]$signers, [string]$list) {
+  $start = New-Object System.Diagnostics.ProcessStartInfo
+  $start.FileName = 'ssh-keygen'
+  $start.Arguments = "-Y verify -f `"$signers`" -I releases@denyfirst.dev -n file -s `"$list.sig`""
+  $start.UseShellExecute = $false
+  $start.RedirectStandardInput = $true
+  $p = [Diagnostics.Process]::Start($start)
+  $bytes = [IO.File]::ReadAllBytes($list)
+  $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+  $p.StandardInput.Close()
+  $p.WaitForExit()
+  return ($p.ExitCode -eq 0)
+}
+
 try {
   $signed = Join-Path $root '.work/signed'
   if (Test-Path $signed) { Remove-Item -Recurse -Force $signed }
@@ -126,12 +143,8 @@ try {
     throw 'Signing failed. Nothing was signed.'
   }
 
-  # As a server checks it. The list goes in as a file, not through a
-  # PowerShell pipe, which would change its bytes.
   Write-Host 'Checking the signature with .allowed_signers' -ForegroundColor Cyan
-  $check = Start-Process -FilePath ssh-keygen -NoNewWindow -Wait -PassThru -RedirectStandardInput $sums `
-    -ArgumentList "-Y verify -f `"$AllowedSigners`" -I releases@denyfirst.dev -n file -s `"$sums.sig`""
-  if ($check.ExitCode -ne 0) {
+  if (-not (Test-ReleaseSignature $AllowedSigners $sums)) {
     Remove-Item -Force "$sums.sig"
     throw 'The signature does not verify with .allowed_signers. It was removed, so there is nothing to upload.'
   }

@@ -138,4 +138,4 @@ jobs:
           cat ".work/release/${TAG}/SHA256SUMS"
           echo
           echo "Draft staged. The maintainer checks and signs it, from the tag's checkout:"
-          echo "  powershell.exe -ExecutionPolicy Bypass -File .\\scripts\\release.ps1 -Tag ${TAG}"
+          printf '  powershell.exe -ExecutionPolicy Bypass -File .\\scripts\\release.ps1 -Tag %s\n' "${TAG}"
