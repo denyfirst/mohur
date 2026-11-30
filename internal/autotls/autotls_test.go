@@ -241,7 +241,9 @@ func TestEachProblemIsExplained(t *testing.T) {
 		want string
 	}{
 		{authz("dns"), "does not point at an address"},
-		{authz("caa"), "CAA record"},
+		{authz("caa"), "A CAA record of " + name + ", or of a domain above it,"},
+		{authz("caa"), "no accounturi, and tls-alpn-01"},
+		{authz("caa"), "A CAA record on " + name + ` itself overrides those above it, for example: 0 issue "letsencrypt.org; validationmethods=tls-alpn-01".`},
 		{authz("connection"), "could not connect to " + name + " on port 443"},
 		{authz("unauthorized"), "Something other than this Mohur answered"},
 		{authz("tls"), "Something other than this Mohur answered"},

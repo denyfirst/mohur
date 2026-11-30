@@ -1,6 +1,7 @@
 # Security
 
-Mohur has no release yet and is not ready for confidential production use.
+Mohur's first release is v0.1.0. It has had no independent security review
+and is not ready for confidential production use.
 What it protects, and what it does not, is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

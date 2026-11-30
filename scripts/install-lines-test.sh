@@ -7,9 +7,10 @@
 #   sh scripts/install-lines-test.sh <build dir>
 #     Every case, with a stand-in for sudo that keeps what the lines hand to
 #     root and runs nothing. A good release reaches it with exactly the checked
-#     files. A changed file, another key, another release's list, no signature
-#     or a missing file makes the lines print STOP and remove the download, so
-#     root is handed nothing to install.
+#     files, also when each download drops once and is tried again. A changed
+#     file, another key, another release's list, no signature or a missing
+#     file makes the lines print STOP and remove the download, so root is
+#     handed nothing to install.
 #   sh scripts/install-lines-test.sh --install <build dir> <server> [options]
 #     Only a good release, installed for real with sudo, with the options added
 #     to the last line. The install lab runs it.
@@ -111,8 +112,24 @@ chmod 755 "${tmp}/bin/sudo"
 lines() {
 	rm -rf "${tmp}/home" "${tmp}/stub"
 	mkdir "${tmp}/home" "${tmp}/stub"
-	(cd "${tmp}/home" && PATH="${tmp}/bin:${PATH}" STUB="${tmp}/stub" sh "${tmp}/run.sh") >"${tmp}/out" 2>&1 || true
+	(cd "${tmp}/home" && PATH="${front}${tmp}/bin:${PATH}" STUB="${tmp}/stub" sh "${tmp}/run.sh") >"${tmp}/out" 2>&1 || true
 }
+front=''
+# Stands in for a connection that drops: the first try of each file fails as
+# a reset does, and the next goes to curl.
+mkdir "${tmp}/flaky"
+cat >"${tmp}/flaky/curl" <<EOF
+#!/bin/sh
+for a in "\$@"; do last=\$a; done
+mark="${tmp}/flaky/\$(basename "\${last}").tried"
+if [ ! -e "\${mark}" ]; then
+	: >"\${mark}"
+	echo 'curl: (35) Recv failure: Connection reset by peer' >&2
+	exit 35
+fi
+exec '$(command -v curl)' "\$@"
+EOF
+chmod 755 "${tmp}/flaky/curl"
 handed() { (cd "${tmp}/stub/files" 2>/dev/null && ls -A | LC_ALL=C sort | tr '\n' ' '); }
 failed=0
 wrong() {
@@ -137,9 +154,25 @@ else
 	echo 'ok    a good release reaches the install with its checked files'
 fi
 
+release
+sign
+front="${tmp}/flaky:"
+lines
+front=''
+if [ "$(find "${tmp}/flaky" -name '*.tried' | wc -l | tr -d ' ')" != 4 ] || ! grep -q '^curl: (35)' "${tmp}/out"; then
+	wrong 'the stand-in for a dropping connection was not used'
+elif ! grep -q '^Good "file" signature for releases@denyfirst.dev' "${tmp}/out" || grep -q '^STOP' "${tmp}/out" ||
+	[ "$(handed)" != "install.sh ${binary} " ] ||
+	! cmp -s "${tmp}/stub/files/install.sh" "${build}/install.sh" ||
+	! cmp -s "${tmp}/stub/files/${binary}" "${build}/${binary}"; then
+	wrong 'a download that dropped once was not tried again'
+else
+	echo 'ok    a download that drops once is tried again and verifies'
+fi
+
 stops() {
 	lines
-	if ! grep -qx 'STOP: the download did not verify and was removed' "${tmp}/out"; then
+	if ! grep -qx 'STOP: the download failed or did not verify, and was removed' "${tmp}/out"; then
 		wrong "$1: no STOP"
 	elif [ -n "$(handed)" ]; then
 		wrong "$1: root was handed $(handed)"
