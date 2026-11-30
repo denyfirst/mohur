@@ -182,7 +182,12 @@ func Explain(name string, err error) string {
 	case problem("rateLimited"):
 		return "Let's Encrypt's limit for " + name + " is reached for now. Mohur tries again later."
 	case problem("caa"):
-		return "A CAA record of " + name + " does not allow Let's Encrypt. Add letsencrypt.org to it, or remove it."
+		// CAA applies from the closest name up that has one, so the record
+		// in the way is often the parent domain's, and it may name Let's
+		// Encrypt yet allow only another account or validation method.
+		return "A CAA record of " + name + ", or of a domain above it, does not let Mohur get a certificate from Let's Encrypt. " +
+			"Mohur needs letsencrypt.org with no accounturi, and tls-alpn-01 if validationmethods is set. " +
+			"A CAA record on " + name + " itself overrides those above it, for example: 0 issue \"letsencrypt.org; validationmethods=tls-alpn-01\"."
 	case problem("dns"):
 		return name + " does not point at an address. Add an A record for it, with this server's public address, at your DNS provider."
 	case problem("connection"):

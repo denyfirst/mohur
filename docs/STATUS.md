@@ -1,6 +1,6 @@
 # Status
 
-29 November 2026. First working version; not released, no users.
+30 November 2026. v0.1.0 is released; no users yet.
 
 ## Works, with tests
 
@@ -82,7 +82,8 @@
   asked for the server's name, and none for other names or none; it is kept
   sealed and served again after a restart without asking; Let's Encrypt is
   reached only at public addresses on port 443, without redirects or a
-  proxy; why there is no certificate is said in plain words. The store refuses
+  proxy; why there is no certificate is said in plain words, including what
+  a CAA record in the way has to allow. The store refuses
   odd names and sizes, and a value moved to another name, altered or opened
   with another instance key. The server takes either a certificate of its own
   or one from Let's Encrypt, never both. The Linux install lab also installs
@@ -102,8 +103,8 @@
   with an unlisted or a missing file, or whose signed list is not what the
   tag builds. The release holds the install script on its signed list. The
   install lines in INSTALL.md are run as pasted against a release signed with
-  a test key: a good one reaches the install with exactly its checked files;
-  a changed program or install script, another key, another release's list,
+  a test key: a good one reaches the install with exactly its checked files,
+  also when each download drops once and is tried again; a changed program or install script, another key, another release's list,
   no signature or a missing file prints STOP, removes the download and
   installs nothing; and the key in them must be the one in `.allowed_signers`.
   The install lab runs on x86-64 and on arm64, and `install.sh` refuses a
@@ -122,7 +123,7 @@
   the 9 refresh-limit and read-mark checks, the 21 blocking and report checks,
   the 16 checks behind the privacy page's promises, the 27 update checks, the
   20 app-version checks, the 8 release-build and release-check checks, the
-  16 automatic-certificate checks, the 8 install-line checks and the 8
+  16 automatic-certificate checks, the 9 install-line checks and the 8
   release-signing checks were switched off the same way; each was caught.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
@@ -140,10 +141,12 @@
   from the Store. Still needed: the privacy page and terms on denyfirst's
   website, a test organization for Microsoft's testers, and published hashes
   of each release's files, so the Store build can be compared with a rebuild.
-- The first release, and the dry run of its procedure before it. The public
-  build of each tag into a draft, its check and signing on the maintainer's
-  machine, the Reproduce workflow, the server's update check and
-  `mohurd upgrade` are built; see [RELEASING.md](RELEASING.md).
+- An upgrade from one published release to the next. v0.1.0 was made the
+  way [RELEASING.md](RELEASING.md) describes, after a dry run (v0.1.0-rc1):
+  built from its tag in public, checked, rebuilt and signed on the
+  maintainer's machine, and rebuilt again by Reproduce. The server's update
+  check and `mohurd upgrade` are tested, but have no newer release to find
+  yet.
 - New signed prekeys over time (the first ones are kept), and a server-side
   retry queue for an unreachable partner (the app retries today).
 - More than one device per person, mobile apps, groups.
