@@ -28,20 +28,15 @@ function New-Key([string]$path) {
 }
 function Write-Lf([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text) }
 function Get-Sha([string]$path) { (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower() }
-# The list's bytes go to ssh-keygen unchanged, as in release.ps1, but checked
-# here on its own.
+# The shell opens the list as ssh-keygen's stdin, as in release.ps1, so its
+# bytes arrive unchanged; checked here on its own.
 function Test-Signature([string]$signers, [string]$list) {
-  $start = New-Object System.Diagnostics.ProcessStartInfo
-  $start.FileName = 'ssh-keygen'
-  $start.Arguments = "-Y verify -f `"$signers`" -I releases@denyfirst.dev -n file -s `"$list.sig`""
-  $start.UseShellExecute = $false
-  $start.RedirectStandardInput = $true
-  $p = [Diagnostics.Process]::Start($start)
-  $bytes = [IO.File]::ReadAllBytes($list)
-  $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-  $p.StandardInput.Close()
-  $p.WaitForExit()
-  return ($p.ExitCode -eq 0)
+  if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    Invoke-Program { cmd /c "ssh-keygen -Y verify -f `"$signers`" -I releases@denyfirst.dev -n file -s `"$list.sig`" < `"$list`"" } | Out-Host
+  } else {
+    Invoke-Program { sh -c "ssh-keygen -Y verify -f '$signers' -I releases@denyfirst.dev -n file -s '$list.sig' < '$list'" } | Out-Host
+  }
+  return ($LASTEXITCODE -eq 0)
 }
 
 # The stand-in for gh: `release view` answers whether the draft is one, and

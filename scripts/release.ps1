@@ -50,20 +50,17 @@ function Invoke-Program([scriptblock]$Run) {
 }
 
 # Checks a signature as a server does: ssh-keygen reads the list on stdin, and
-# gets its bytes unchanged. A PowerShell pipe re-encodes them, and so does
-# Start-Process -RedirectStandardInput in PowerShell on Linux.
+# must get its bytes unchanged, so the shell opens the file as its stdin.
+# PowerShell's own ways change them: a pipe re-encodes, Start-Process
+# -RedirectStandardInput does on Linux, and on a UTF-8 console Windows
+# PowerShell writes a byte-order mark into any stdin it opens.
 function Test-ReleaseSignature([string]$signers, [string]$list) {
-  $start = New-Object System.Diagnostics.ProcessStartInfo
-  $start.FileName = 'ssh-keygen'
-  $start.Arguments = "-Y verify -f `"$signers`" -I releases@denyfirst.dev -n file -s `"$list.sig`""
-  $start.UseShellExecute = $false
-  $start.RedirectStandardInput = $true
-  $p = [Diagnostics.Process]::Start($start)
-  $bytes = [IO.File]::ReadAllBytes($list)
-  $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-  $p.StandardInput.Close()
-  $p.WaitForExit()
-  return ($p.ExitCode -eq 0)
+  if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    Invoke-Program { cmd /c "ssh-keygen -Y verify -f `"$signers`" -I releases@denyfirst.dev -n file -s `"$list.sig`" < `"$list`"" } | Out-Host
+  } else {
+    Invoke-Program { sh -c "ssh-keygen -Y verify -f '$signers' -I releases@denyfirst.dev -n file -s '$list.sig' < '$list'" } | Out-Host
+  }
+  return ($LASTEXITCODE -eq 0)
 }
 
 try {
