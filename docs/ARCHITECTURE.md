@@ -183,11 +183,20 @@ verifies with `crypto/ed25519`.
 can change the bytes itself: the Go that `go.mod` names, no cgo, no paths, no
 build id, and none of the machine's own Go settings. A build of the tag on any
 machine therefore gives the same files. CI builds a release on Linux and on
-Windows on every change and requires the same bytes. When a release is
-published, the Reproduce workflow builds its tag and runs
+Windows on every change and requires the same bytes.
+
+Two parties make each release, as in Porch, so neither alone can.
+`build-release.yml` builds the signed tag on a GitHub runner, in a public log,
+only when `main` holds it and no pull request waits on `main`, and only once
+its tests pass and `govulncheck` finds nothing. It leaves a draft and cannot
+sign. On the maintainer's machine, which holds the key,
+`scripts/release.ps1` takes that draft only if it holds exactly the release's
+files with their listed hashes. It rebuilds the tag there and signs
+`SHA256SUMS` only when the bytes are the same. When the release is published,
+the Reproduce workflow builds its tag once more and runs
 `scripts/release-verify.sh`, which checks denyfirst's signature, that the
 release holds exactly the listed files, and that they are the bytes the tag
-builds.
+builds. The steps are in `docs/RELEASING.md`.
 
 The release also holds `install.sh`, on the same signed list. The lines in
 `docs/INSTALL.md` download it with the program for the server's processor,
