@@ -232,23 +232,39 @@ to update, never whom to trust.
 
 Partners and apps reach a server only over TLS with a certificate that
 browsers trust, for its own name. Unless the operator gives a certificate of
-their own, `mohurd` gets one from Let's Encrypt (`internal/autotls`, over
-`golang.org/x/crypto/acme/autocert`). Let's Encrypt checks the name by
+their own, `mohurd` gets one from Let's Encrypt (`internal/autotls`, with the
+ACME client of `golang.org/x/crypto/acme`). Let's Encrypt checks the name by
 connecting to it on port 443 with TLS-ALPN-01, which `mohurd` answers itself,
 so nothing listens on port 80. A certificate is asked only for the name given
-at install, never for one a client sends. The request is made as the server
-starts, and its outcome is logged in plain words: ready, with its end date, or
-why not, such as a name that does not point at the server or a closed port.
-Renewal starts 30 days before the end; `mohurd` checks daily and warns when
-20 days are left. Let's Encrypt is reached only at public addresses on port
-443, without redirects or a proxy. It learns the server's name, which is in
-the public certificate logs in any case, and the server's address; no e-mail
+at install, and only on the server's own schedule: a connection never starts a
+request or waits for one, so a browser that arrives before the certificate is
+refused at once instead of hanging.
+
+Each attempt is one order with one check. Its outcome is logged in plain
+words: ready, with its end date, or why not, in Let's Encrypt's own terms,
+such as a name that does not point at the server, a CAA record, or port 443
+closed by the hosting provider's firewall or the server's own. The attempts
+follow after 2, 5 and 15 minutes, an hour, then three and six hours. They
+never make more than four failed checks of the name in an hour, as Let's
+Encrypt refuses new orders after five, and a limit Let's Encrypt reports is
+waited out between attempts, never inside one. Both are remembered across a
+restart; otherwise a restart asks again at once, so an operator who fixed the
+cause need not wait. Mohur does not use `autocert` for this: it drops the
+reason a check failed, opens a second order after each failure, and holds a
+connection while it asks, which together hid a closed port and used up Let's
+Encrypt's limit on the first real install.
+
+Renewal starts 30 days before the end, or two thirds into a shorter
+certificate; `mohurd` looks daily and logs each renewal that fails. Let's
+Encrypt is reached only at public addresses on port 443, each tried in turn,
+without redirects or a proxy. It learns the server's name, which is in the
+public certificate logs in any case, and the server's address; no e-mail
 address is given. Getting a certificate accepts the Let's Encrypt Subscriber
 Agreement, and `install.sh` says so before it starts the server.
 
-The account key and each certificate with its private key are kept in the
-database, sealed with the instance key under their own names, like the
-organization key.
+The account key, the certificate with its private key, and what is
+remembered of failed attempts are kept in the database, sealed with the
+instance key under their own names, like the organization key.
 
 ## Admin access
 
