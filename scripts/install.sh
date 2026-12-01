@@ -242,8 +242,10 @@ if test -z "${cert}"; then
     *'msg="certificate ready"'*)
       note="It has a certificate from Let's Encrypt until $(printf '%s\n' "${line}" | sed -n 's/.* until=\([0-9-]*\).*/\1/p'), and renews it by itself." ;;
     *'msg="no certificate yet"'*)
-      note="It has no certificate yet. $(printf '%s\n' "${line}" | sed -n 's/.* problem="\([^"]*\)".*/\1/p')
-It tries again by itself; journalctl -u mohurd shows when it has one." ;;
+      # The log quotes the reason and escapes the quotes in it.
+      note="It has no certificate yet. $(printf '%s\n' "${line}" | sed -n -E 's/.* problem="(([^"\\]|\\.)*)".*/\1/p' | sed 's/\\"/"/g')
+It tries again by itself; journalctl -u mohurd shows when it has one.
+Once the cause is fixed, sudo systemctl restart mohurd asks again at once." ;;
     *)
       note="It is still getting its certificate; journalctl -u mohurd shows when it has one." ;;
   esac
