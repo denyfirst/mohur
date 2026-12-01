@@ -4,7 +4,11 @@
 
 // This is acme/autocert/internal/acmetest/ca.go from golang.org/x/crypto
 // v0.59.0, an ACME server for tests, which cannot be imported from outside
-// x/crypto. Only this header and the package name differ.
+// x/crypto. Besides this header and the package name, it differs where it is
+// marked "Mohur:", so that it answers as Let's Encrypt does where the tests
+// depend on it: a failed check carries its reason on the challenge, an
+// account key may be registered again, a limit can be reported with 429 and
+// Retry-After, and orders, checks and deactivations are counted.
 
 //lint:file-ignore U1000 the copy is kept as it is upstream.
 
@@ -24,6 +28,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -64,6 +69,34 @@ type CAServer struct {
 	authorizations []*authorization              // all authz, index is used as ID
 	orders         []*order                      // index is used as order ID
 	errors         []error                       // encountered client errors
+
+	// Mohur: what Let's Encrypt would count, and its limit.
+	newOrders     int    // new-order requests, refused ones too
+	accepts       int    // challenges accepted, each one check
+	deactivations int    // authorizations given back
+	retryAfter    string // when not empty, new orders are refused with 429 and this Retry-After
+}
+
+// Mohur: caProblem is an RFC 8555 problem document.
+type caProblem struct {
+	Type   string `json:"type"`
+	Detail string `json:"detail"`
+}
+
+// Mohur: Limit makes new orders fail as Let's Encrypt's do when a limit is
+// reached, with retryAfter as the Retry-After header; "" lifts it.
+func (ca *CAServer) Limit(retryAfter string) {
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	ca.retryAfter = retryAfter
+}
+
+// Mohur: Counts returns the new-order requests, the checks and the
+// deactivations so far.
+func (ca *CAServer) Counts() (newOrders, checks, deactivations int) {
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	return ca.newOrders, ca.accepts, ca.deactivations
 }
 
 type getCertificateFunc func(hello *tls.ClientHelloInfo) (*tls.Certificate, error)
@@ -250,11 +283,21 @@ type challenge struct {
 	URI   string `json:"uri"`
 	Type  string `json:"type"`
 	Token string `json:"token"`
+
+	// Mohur: a failed check's status and reason, as on Let's Encrypt's.
+	Status string     `json:"status,omitempty"`
+	Error  *caProblem `json:"error,omitempty"`
 }
 
 type authorization struct {
 	Status     string      `json:"status"`
 	Challenges []challenge `json:"challenges"`
+
+	// Mohur: the name the authorization is for.
+	Identifier struct {
+		Type  string `json:"type"`
+		Value string `json:"value"`
+	} `json:"identifier"`
 
 	domain string
 	id     int
@@ -302,8 +345,13 @@ func (ca *CAServer) handle(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/new-account":
 		ca.mu.Lock()
 		defer ca.mu.Unlock()
+		// Mohur: an account key registered before is answered 200 with
+		// its account, as RFC 8555 7.3.1 says. The test server has one
+		// account, whatever the key.
 		if ca.acctRegistered {
-			ca.httpErrorf(w, http.StatusServiceUnavailable, "multiple accounts are not implemented")
+			w.Header().Set("Location", ca.serverURL("/accounts/1"))
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("{}"))
 			return
 		}
 		ca.acctRegistered = true
@@ -338,6 +386,16 @@ func (ca *CAServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		ca.mu.Lock()
 		defer ca.mu.Unlock()
+		// Mohur: count the order, and refuse it while a limit holds.
+		ca.newOrders++
+		if ca.retryAfter != "" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.Header().Set("Retry-After", ca.retryAfter)
+			w.WriteHeader(http.StatusTooManyRequests)
+			json.NewEncoder(w).Encode(caProblem{Type: "urn:ietf:params:acme:error:rateLimited",
+				Detail: "too many failed authorizations (5) for \"" + req.Identifiers[0].Value + "\" in the last 1h0m0s"})
+			return
+		}
 		o := &order{Status: acme.StatusPending}
 		for _, id := range req.Identifiers {
 			z := ca.authz(id.Value)
@@ -376,6 +434,7 @@ func (ca *CAServer) handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a, err := ca.storedAuthz(id)
+		ca.accepts++ // Mohur
 		ca.mu.Unlock()
 		if !supported {
 			ca.httpErrorf(w, http.StatusBadRequest, "unsupported challenge: %v", typ)
@@ -403,6 +462,7 @@ func (ca *CAServer) handle(w http.ResponseWriter, r *http.Request) {
 		if deactivate {
 			// Note we don't invalidate authorized orders as we should.
 			authz.Status = "deactivated"
+			ca.deactivations++ // Mohur
 			ca.t.Logf("authz %d is now %s", authz.id, authz.Status)
 			ca.updatePendingOrders()
 		}
@@ -512,6 +572,7 @@ func (ca *CAServer) authz(identifier string) *authorization {
 			domain: identifier,
 			Status: acme.StatusPending,
 		}
+		authz.Identifier.Type, authz.Identifier.Value = "dns", identifier // Mohur
 		for _, typ := range ca.challengeTypes {
 			authz.Challenges = append(authz.Challenges, challenge{
 				Type:  typ,
@@ -604,6 +665,14 @@ func (ca *CAServer) validateChallenge(authz *authorization, typ string) {
 	defer ca.mu.Unlock()
 	if err != nil {
 		authz.Status = "invalid"
+		// Mohur: the reason goes on the challenge, with the problem type
+		// Let's Encrypt gives the same failure.
+		for i := range authz.Challenges {
+			if authz.Challenges[i].Type == typ {
+				authz.Challenges[i].Status = "invalid"
+				authz.Challenges[i].Error = checkProblem(err)
+			}
+		}
 	} else {
 		authz.Status = "valid"
 		ca.validAuthz[authz.domain] = authz
@@ -770,6 +839,21 @@ func (ca *CAServer) verifyHTTPChallenge(a *authorization) error {
 		return fmt.Errorf("http token value = %q; want 'token-http-01.' prefix", body)
 	}
 	return nil
+}
+
+// Mohur: checkProblem gives a failed check the problem type Let's Encrypt
+// gives it: no address is dns, no connection is connection, and an answer
+// that is not the check's certificate is unauthorized.
+func checkProblem(err error) *caProblem {
+	var op *net.OpError
+	switch {
+	case strings.Contains(err.Error(), "no resolution information"):
+		return &caProblem{Type: "urn:ietf:params:acme:error:dns", Detail: "DNS problem: NXDOMAIN looking up A: " + err.Error()}
+	case errors.As(err, &op) && op.Op == "dial":
+		return &caProblem{Type: "urn:ietf:params:acme:error:connection", Detail: op.Addr.String() + ": Connection refused"}
+	default:
+		return &caProblem{Type: "urn:ietf:params:acme:error:unauthorized", Detail: err.Error()}
+	}
 }
 
 func decodePayload(v interface{}, r io.Reader) error {
