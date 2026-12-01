@@ -8,7 +8,9 @@
   and renews itself, or the organization's own; first-run setup with a
   one-time code, admin sign-in
   with password and authenticator code, an admin reset by the server's
-  operator (`mohurd reset-admin`) for a forgotten password, the domain record and its **Check**,
+  operator (`mohurd reset-admin`) for a forgotten password, the domain record
+  with its name as DNS providers want it typed, and its **Check**, which also
+  says when a provider put the domain on the name twice,
   people and one-time invites, partners by domain (connect, accept, remove,
   accept a changed key), per-partner choice of who may write (no one until
   chosen, per partner or per person and in the invite, enforced by the server), the app API and signed federation
@@ -54,6 +56,10 @@
   password, recovery codes and sessions stop working. The Linux install lab
   runs the command with sudo against the sandboxed service.
   Tests use `*.e2e.test` names, so lab entries in a hosts file cannot collide.
+  The Domain page offers the record's name for each zone the domain can be
+  managed in, the registrable domain first; Check finds a record a provider
+  put the domain on twice, says which name to type instead, and does not take
+  another organization's record there for this one's.
   The app's end-to-end test
   runs two real servers and two engines with libsignal: joining, contacts,
   messages and receipts, a 3 MB file, a restart, unread counts and their
@@ -136,7 +142,8 @@
   release-signing checks were switched off the same way; each was caught.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
-  A sabotage that no longer builds is not counted.
+  A sabotage that no longer builds is not counted. The 5 domain-name checks
+  were switched off the same way, and each was caught.
 
 ## Not yet
 

@@ -133,9 +133,15 @@ func (v *Verifier) Client() *http.Client { return v.client }
 
 // TXT reads and parses the domain's _mohur record.
 func (v *Verifier) TXT(ctx context.Context, domain string) (proto.TXT, error) {
+	return v.TXTAt(ctx, "_mohur."+domain, domain)
+}
+
+// TXTAt reads and parses a _mohur record for domain kept under another
+// name, such as one a DNS provider put the domain on twice.
+func (v *Verifier) TXTAt(ctx context.Context, name, domain string) (proto.TXT, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	records, err := v.resolver.LookupTXT(ctx, "_mohur."+domain)
+	records, err := v.resolver.LookupTXT(ctx, name)
 	if err != nil {
 		return proto.TXT{}, ErrNoRecord
 	}

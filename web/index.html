@@ -209,6 +209,35 @@
         <dt>Name</dt><dd><output id="dom-name"></output><button type="button" class="secondary small" data-copy="dom-name">Copy</button></dd>
         <dt>Value</dt><dd><output id="dom-value"></output><button type="button" class="secondary small" data-copy="dom-value">Copy</button></dd>
       </dl>
+      <div class="short-names">
+        <p><strong>Most DNS providers add your domain to the name themselves: type only the part before it.</strong></p>
+        <ul id="dom-short"></ul>
+      </div>
+      <!--
+        Where the name goes at the providers most people use, as on Porch's
+        Domains page. Help with a form and nothing more: the record is read
+        from whichever servers the zone names.
+      -->
+      <details class="provider-help">
+        <summary>Where this goes at your DNS provider</summary>
+        <p>Every provider asks for the same three things: the type, TXT; the name; and the value, pasted as it is.</p>
+        <table>
+          <thead><tr><th scope="col">Provider</th><th scope="col">The name goes in</th></tr></thead>
+          <tbody>
+            <tr><td>Cloudflare</td><td>Name</td></tr>
+            <tr><td>Amazon Route 53</td><td>Record name, with the value inside double quotes</td></tr>
+            <tr><td>Google Cloud DNS</td><td>DNS name</td></tr>
+            <tr><td>Azure DNS</td><td>Name</td></tr>
+            <tr><td>GoDaddy</td><td>Name</td></tr>
+            <tr><td>Namecheap</td><td>Host</td></tr>
+            <tr><td>Hetzner</td><td>Name</td></tr>
+            <tr><td>deSEC</td><td>Subname</td></tr>
+            <tr><td>DigitalOcean</td><td>Hostname</td></tr>
+            <tr><td>A zone file</td><td>The whole name with a final dot, the value inside double quotes, then a reload</td></tr>
+          </tbody>
+        </table>
+        <p>If Check finds the record with your domain on it twice, the provider added it for you: change the name to the shorter form. Menus move more often than the form changes.</p>
+      </details>
       <div class="status-line"><span class="pill" id="dom-pill"></span><span id="dom-status"></span></div>
       <button type="button" id="dom-check">Check</button>
     </section>
