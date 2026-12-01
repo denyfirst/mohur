@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/publicsuffix"
+
 	"github.com/denyfirst/mohur/internal/discover"
 	"github.com/denyfirst/mohur/internal/proto"
 	"github.com/denyfirst/mohur/internal/qrcode"
@@ -77,13 +79,44 @@ func (s *Server) startAdminSession(w http.ResponseWriter, username string) {
 }
 
 type stateOrg struct {
-	Name       string `json:"name"`
-	Domain     string `json:"domain"`
-	Server     string `json:"server"`
-	Key        string `json:"key"`
-	Record     string `json:"record"`
-	RecordName string `json:"recordName"`
-	DNSChecked int64  `json:"dnsChecked"`
+	Name        string      `json:"name"`
+	Domain      string      `json:"domain"`
+	Server      string      `json:"server"`
+	Key         string      `json:"key"`
+	Record      string      `json:"record"`
+	RecordName  string      `json:"recordName"`
+	RecordShort []shortName `json:"recordShort"`
+	DNSChecked  int64       `json:"dnsChecked"`
+}
+
+// shortName is the record's name as a DNS provider that manages zone and
+// adds it to every name wants it typed.
+type shortName struct {
+	Zone string `json:"zone"`
+	Name string `json:"name"`
+}
+
+// recordShort lists the record's name for each zone the domain can be
+// managed in: the registrable domain first, then each name down to the
+// domain itself.
+func recordShort(domain string) []shortName {
+	top, err := publicsuffix.EffectiveTLDPlusOne(domain)
+	if err != nil || (top != domain && !strings.HasSuffix(domain, "."+top)) {
+		top = domain
+	}
+	var out []shortName
+	for zone := top; ; {
+		name := "_mohur"
+		if zone != domain {
+			name += "." + strings.TrimSuffix(domain, "."+zone)
+		}
+		out = append(out, shortName{Zone: zone, Name: name})
+		if zone == domain {
+			return out
+		}
+		labels := strings.Split(strings.TrimSuffix(domain, "."+zone), ".")
+		zone = labels[len(labels)-1] + "." + zone
+	}
 }
 
 func (s *Server) adminState(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +134,7 @@ func (s *Server) adminState(w http.ResponseWriter, r *http.Request) {
 		}
 		if o, _, ok := s.org(); ok {
 			out["org"] = stateOrg{Name: o.Name, Domain: o.Domain, Server: o.Server, Key: proto.B64(o.Pub),
-				Record: proto.TXTValue(o.Server, o.Key()), RecordName: "_mohur." + o.Domain, DNSChecked: o.DNSChecked}
+				Record: proto.TXTValue(o.Server, o.Key()), RecordName: "_mohur." + o.Domain, RecordShort: recordShort(o.Domain), DNSChecked: o.DNSChecked}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -334,7 +367,17 @@ func (s *Server) domainCheck(w http.ResponseWriter, r *http.Request, _ string) {
 	t, err := s.disc.TXT(ctx, o.Domain)
 	if err != nil {
 		_ = s.st.MarkDNS(0)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "problem": "No Mohur record was found at _mohur." + o.Domain + ". DNS changes can take a few minutes to appear."})
+		problem := "No Mohur record was found at _mohur." + o.Domain + ". DNS changes can take a few minutes to appear."
+		// A provider that adds its zone to every name puts a full name
+		// there twice; say so, with the name to type instead.
+		for _, sn := range recordShort(o.Domain) {
+			at := "_mohur." + o.Domain + "." + sn.Zone
+			if _, err := s.disc.TXTAt(ctx, at, o.Domain); err == nil {
+				problem = "The record was added as " + at + ": your DNS provider adds " + sn.Zone + " to the name itself. Change its name to " + sn.Name + "."
+				break
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "problem": problem})
 		return
 	}
 	if t.Server != o.Server || !t.Key.Equal(o.Key()) {

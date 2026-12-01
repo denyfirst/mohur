@@ -230,6 +230,15 @@ output.codes { columns: 2; column-gap: 24px; font-size: 16px; line-height: 2; }
 .status-line.first { margin-top: 0; }
 .status-line > button { margin-top: 0; }
 .record.terms { grid-template-columns: 96px minmax(0, 1fr); }
+.short-names { margin: 20px 0 0; }
+.short-names p { margin: 0 0 10px; font-size: 14px; }
+.short-names ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.short-names li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.short-names li > span { flex: 0 0 16rem; font-size: 14px; color: var(--ink-soft); }
+.provider-help { margin-top: 16px; font-size: 14px; color: var(--ink-soft); }
+.provider-help summary { cursor: pointer; color: var(--link); width: max-content; }
+.provider-help table { border-collapse: collapse; margin: 8px 0; }
+.provider-help th, .provider-help td { padding: 4px 16px 4px 0; text-align: left; border-bottom: 1px solid var(--rule); }
 .toggle { display: inline-flex; gap: 8px; align-items: center; margin: 0; font-size: 14px; font-weight: 600; color: var(--ink-soft); cursor: pointer; }
 .fine-print { margin: 16px 0 0; font-size: 13px; }
 .update-banner { display: flex; gap: 12px; align-items: center; margin: 0 0 20px; padding: 14px 18px; color: var(--ink); text-decoration: none; background: color-mix(in srgb, var(--warn) 7%, var(--card)); border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--rule)); border-radius: var(--r-l); }
@@ -269,5 +278,6 @@ input[type="radio"], input[type="checkbox"] { display: inline-block; flex: none;
   .row-side { grid-column: 1 / -1; justify-content: flex-start; }
   .record { grid-template-columns: 1fr; }
   .record dd { flex-wrap: wrap; }
+  .short-names li > span { flex-basis: 100%; }
   output.codes { columns: 1; }
 }

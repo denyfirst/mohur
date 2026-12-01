@@ -479,6 +479,24 @@ function domain() {
   $('dom-title').textContent = o.domain;
   $('dom-name').textContent = o.recordName;
   $('dom-value').textContent = o.record;
+  // The short name for each zone the domain can be managed in, the
+  // registrable domain first.
+  const shorts = o.recordShort || [];
+  $('dom-short').replaceChildren(...shorts.map((s, i) => {
+    const li = document.createElement('li');
+    const lead = document.createElement('span');
+    lead.textContent = shorts.length > 1 ? `Where the provider manages ${s.zone}:` : 'That is:';
+    const out = document.createElement('output');
+    out.id = `dom-short-${i}`;
+    out.textContent = s.name;
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'secondary small';
+    copy.dataset.copy = out.id;
+    copy.textContent = 'Copy';
+    li.append(lead, out, copy);
+    return li;
+  }));
   const ok = Boolean(o.dnsChecked);
   $('dom-pill').textContent = ok ? 'Verified' : 'Not verified';
   $('dom-pill').dataset.kind = ok ? 'good' : 'warn';
