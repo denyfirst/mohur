@@ -6,8 +6,24 @@ arm64.
 ## You need
 
 - A name for the server under your domain, such as `mohur.example.com`,
-  pointing at the server's public address (an `A` record, and `AAAA` for
-  IPv6), with port 443 open to the internet.
+  pointing at the server's public address: an `A` record, and `AAAA` for
+  IPv6. Most DNS providers add your domain to the name themselves; there, type
+  only the part before it, such as `mohur` where the provider manages
+  `example.com`. If the record reads back with your domain twice, type the
+  shorter form.
+- Port 443 open to the internet for TCP, from every address: Let's Encrypt
+  checks the name from several places. Open it in every firewall in front of
+  the server:
+  - the hosting provider's, in its console, if it has one: such as a Hetzner
+    Cloud Firewall, an AWS security group or a DigitalOcean Cloud Firewall.
+    If it has outbound rules as well, everything they do not name is blocked:
+    allow outbound TCP 443 (Let's Encrypt, partners' servers, the release
+    check) and DNS, port 53 over UDP and TCP.
+  - the server's own: with ufw, `sudo ufw allow 443/tcp`; with firewalld,
+    `sudo firewall-cmd --permanent --add-service=https` and
+    `sudo firewall-cmd --reload`; with nftables, `tcp dport 443 accept` in the
+    input chain of `/etc/nftables.conf`, above any rule that drops, then
+    `sudo systemctl reload nftables`.
 - Nothing more for the certificate: Mohur gets one from Let's Encrypt for that
   name and renews it by itself, which accepts the
   [Let's Encrypt Subscriber Agreement](https://letsencrypt.org/repository/).
@@ -32,7 +48,7 @@ the name above:
 V=vX.Y.Z
 SERVER=mohur.example.com
 A=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
-mkdir -p "mohur-${V}" && cd "mohur-${V}"
+mkdir -p ~/"mohur-${V}" && cd ~/"mohur-${V}"
 for f in "mohurd_${V}_linux_${A}" install.sh SHA256SUMS SHA256SUMS.sig; do for try in 1 2 3; do curl -fsSLO "https://github.com/denyfirst/mohur/releases/download/${V}/${f}" && break; sleep 2; done; done
 echo 'releases@denyfirst.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDD7Ie9zRf76RynH052/Abkv5k2nzosQd2DihyQMixVR' > allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I releases@denyfirst.dev -n file -s SHA256SUMS.sig < SHA256SUMS && grep -qF "_${V}_" SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && test -f install.sh && test -f "mohurd_${V}_linux_${A}" || { rm -f mohurd_* install.sh; echo 'STOP: the download failed or did not verify, and was removed'; }
@@ -62,15 +78,22 @@ list is `V`'s.
 
 The last line starts Mohur, says whether the certificate came, and prints a
 one-time setup code. Open the server's name in a browser, such as
-`https://mohur.example.com/`, enter the code, and follow the page: your organization, your admin account and an
-authenticator app. Then the Domain page shows the one DNS record to add.
-Nothing in the `mohur-V` folder is needed afterwards.
+`https://mohur.example.com/`, enter the code, and follow the page: your
+organization, your admin account and an authenticator app. Then the Domain
+page shows the one DNS record to add. Until setup is done,
+`sudo cat /var/lib/mohur/setup-code` shows the code again. It is never
+written to the log, so log lines can be shared when asking for help. Nothing
+in the `~/mohur-V` folder is needed afterwards.
 
 Without a certificate yet, the install says why in plain words: for example,
 that the name does not point at the server, or that Let's Encrypt could not
 connect on port 443. Mohur tries again by itself after 2, 5 and 15 minutes,
-then every hour, and `journalctl -u mohurd` shows `certificate ready` once it
-has one. Let's Encrypt allows five failed checks of a name an hour.
+after 1 and 3 hours, then every 6 hours, and `journalctl -u mohurd` shows
+`certificate ready` once it has one. Let's Encrypt allows five failed checks
+of a name an hour; Mohur stays under that, and waits as long as Let's Encrypt
+asks when a limit is reached. Once the cause is fixed,
+`sudo systemctl restart mohurd` asks again at once. Pasting the install lines
+again changes nothing on a server that has Mohur, and says so.
 
 Mohur answers on port 443 itself. A proxy in front of it is not supported yet.
 
@@ -96,7 +119,7 @@ Options, added to the last line, at first install only:
 | `/etc/mohur/instance.key` | The key that seals the organization key and the certificate in the database |
 | `/etc/mohur/tls/` | Only with `--tls-cert`: your certificate and key |
 | `/etc/mohur/mohurd.conf` | The options above |
-| `/var/lib/mohur/` | The database and encrypted files in transit |
+| `/var/lib/mohur/` | The database and encrypted files in transit; until setup is done, also `setup-code`, which only root can read |
 | `mohurd.service` | Runs as the `mohur` account, sandboxed by systemd |
 
 ## Updates
@@ -120,7 +143,7 @@ not come back, the previous program is put back and restarted. Data, keys
 and settings stay as they are.
 
 Without internet access on the server, run the install lines on another
-machine without the last one, copy the `mohur-V` folder to the server, and
+machine without the last one, copy the `~/mohur-V` folder to the server, and
 there run `sudo sh install.sh --binary=mohurd_V_linux_amd64` (or `_arm64`)
 in it.
 

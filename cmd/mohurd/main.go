@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -91,11 +92,9 @@ func run() error {
 	}
 
 	if !st.HasAdmin() {
-		code, err := st.NewSetupCode()
-		if err != nil {
+		if err := announceSetup(os.Stderr, st); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "\nMohur is not set up yet. Open this server in a browser and enter the setup code:\n\n    %s\n\nIt works for 24 hours and once only.\n\n", group(code))
 	}
 
 	tlsConfig, renew, err := serverTLS(*autoCert, *certFile, *certKeyFile, st, log)
@@ -159,12 +158,15 @@ func serverTLS(auto, certFile, keyFile string, st *store.Store, log *slog.Logger
 	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return certs.get() }}, nil, nil
 }
 
-func group(code string) string {
-	var parts []string
-	for i := 0; i < len(code); i += 4 {
-		parts = append(parts, code[i:min(i+4, len(code))])
+// announceSetup makes a new setup code and says where it is. The code itself
+// goes only to a file root can read: what mohurd writes here ends up in the
+// journal, which more people may read and whose lines get pasted.
+func announceSetup(w io.Writer, st *store.Store) error {
+	if _, err := st.NewSetupCode(); err != nil {
+		return err
 	}
-	return strings.Join(parts, "-")
+	_, err := fmt.Fprintf(w, "\nMohur is not set up yet. Open this server in a browser and enter the one-time setup code. It works for 24 hours and once only, and only root can read it:\n\n    sudo cat %s\n\n", st.SetupCodePath())
+	return err
 }
 
 // certReloader reads the certificate again when its file changes, so a
@@ -227,7 +229,7 @@ func resetAdmin(args []string) error {
 	case err != nil:
 		return err
 	}
-	fmt.Printf("\nOpen this server's sign-in page, choose \"Forgot your password?\" and enter this code:\n\n    %s\n\nIt works once, within an hour. It lets the admin set a new password and authenticator.\n\n", group(code))
+	fmt.Printf("\nOpen this server's sign-in page, choose \"Forgot your password?\" and enter this code:\n\n    %s\n\nIt works once, within an hour. It lets the admin set a new password and authenticator.\n\n", store.GroupCode(code))
 	return nil
 }
 

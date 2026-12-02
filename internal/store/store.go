@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -49,6 +50,7 @@ type Store struct {
 	aead     cipher.AEAD
 	macKey   []byte
 	resetKey []byte
+	dir      string
 	blobDir  string
 	clock    atomic.Pointer[func() time.Time]
 }
@@ -106,8 +108,13 @@ func Open(dir, keyFile string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	st := &Store{db: db, aead: aead, macKey: macKey, resetKey: resetKey, blobDir: blobDir}
+	st := &Store{db: db, aead: aead, macKey: macKey, resetKey: resetKey, dir: dir, blobDir: blobDir}
 	st.SetClock(time.Now)
+	if st.HasAdmin() {
+		// Left over if the server stopped between setup and removing it; the
+		// code in it was spent with setup.
+		_ = os.Remove(st.SetupCodePath())
+	}
 	return st, nil
 }
 
@@ -238,14 +245,24 @@ func (s *Store) MarkDNS(at int64) error {
 	})
 }
 
-// SetupCode is the one-time code printed at first start. Only its hash is kept.
+// SetupCode is the one-time code made at first start. Only its hash is kept
+// in the database.
 type SetupCode struct {
 	Hash    [32]byte `json:"hash"`
 	Expires int64    `json:"expires"`
 }
 
-// NewSetupCode replaces any setup code with a new one valid for a day.
-// It is refused once an admin exists.
+// SetupCodeFile is the file in the data directory that holds the setup code,
+// grouped for typing, until setup is done. Only the server's account and root
+// can read it. The code is never logged: more people may read the log, and
+// log lines get pasted.
+const SetupCodeFile = "setup-code"
+
+// SetupCodePath is where NewSetupCode writes the code.
+func (s *Store) SetupCodePath() string { return filepath.Join(s.dir, SetupCodeFile) }
+
+// NewSetupCode replaces any setup code with a new one valid for a day and
+// writes it to SetupCodePath. It is refused once an admin exists.
 func (s *Store) NewSetupCode() (string, error) {
 	code := RandomCode(15)
 	err := s.db.Update(func(tx *bolt.Tx) error {
@@ -254,7 +271,45 @@ func (s *Store) NewSetupCode() (string, error) {
 		}
 		return put(tx, bucketMeta, "setup", SetupCode{Hash: sha256.Sum256([]byte(code)), Expires: s.now().Add(24 * time.Hour).Unix()})
 	})
-	return code, err
+	if err != nil {
+		return "", err
+	}
+	if err := writePrivate(s.SetupCodePath(), []byte(GroupCode(code)+"\n")); err != nil {
+		return "", err
+	}
+	return code, nil
+}
+
+// GroupCode splits a code into groups of four for reading and typing.
+func GroupCode(code string) string {
+	var parts []string
+	for i := 0; i < len(code); i += 4 {
+		parts = append(parts, code[i:min(i+4, len(code))])
+	}
+	return strings.Join(parts, "-")
+}
+
+// writePrivate replaces path with data, readable by its owner only. A reader
+// sees the old file or the new one, never part of one.
+func writePrivate(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*") // created 0600
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }() // nothing left after the rename
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // HasAdmin reports whether setup has finished.
