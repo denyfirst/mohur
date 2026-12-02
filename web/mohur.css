@@ -92,6 +92,7 @@ h2.step { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--rule)
 p { margin: 0 0 12px; }
 .hint, .help { max-width: 38rem; font-size: 14px; color: var(--ink-soft); }
 .help { margin: 6px 0 0; }
+.hint code { font-family: var(--mono); font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
 .sub { display: block; font-size: 14px; color: var(--ink-soft); }
 .mono { font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
 .eyebrow { margin: 0 0 6px; font-size: 12px; font-weight: 650; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-faint); }

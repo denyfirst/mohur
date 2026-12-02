@@ -9,6 +9,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -182,6 +183,8 @@ func (s *Store) FinishSetup(in Setup) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The code is spent; if this fails, the next start removes the file.
+	_ = os.Remove(s.SetupCodePath())
 	return codes, nil
 }
 

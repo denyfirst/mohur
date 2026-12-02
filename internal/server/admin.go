@@ -169,7 +169,7 @@ func (s *Server) setupStart(w http.ResponseWriter, r *http.Request) {
 	}
 	code := store.NormalizeCode(in.Code)
 	if s.st.HasAdmin() || !s.st.CheckSetupCode(code) {
-		fail(w, http.StatusForbidden, "That setup code is not right. The server prints it when it starts for the first time.")
+		fail(w, http.StatusForbidden, "That setup code is not right. The install showed it; on the server, sudo cat "+s.st.SetupCodePath()+" shows it until setup is done.")
 		return
 	}
 	seed := store.NewSeed()

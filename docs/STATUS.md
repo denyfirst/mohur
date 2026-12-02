@@ -1,12 +1,13 @@
 # Status
 
-30 November 2026. v0.1.0 is released; no users yet.
+2 December 2026. v0.1.0 is released; no users yet.
 
 ## Works, with tests
 
 - **Server (`mohurd`)**: a certificate from Let's Encrypt that the server gets
   and renews itself, or the organization's own; first-run setup with a
-  one-time code, admin sign-in
+  one-time code that only root can read and that never goes to the log,
+  admin sign-in
   with password and authenticator code, an admin reset by the server's
   operator (`mohurd reset-admin`) for a forgotten password, the domain record
   with its name as DNS providers want it typed, and its **Check**, which also
@@ -105,6 +106,14 @@
   with the lines in INSTALL.md and a certificate from Let's Encrypt that
   cannot be reached, and checks that the install says why and still shows the
   setup code.
+  The setup code: the server writes it to a file only its account and root
+  can read, grouped for typing, and only that file's place to the log; a new
+  code replaces the file, setup removes it, and a start with an admin removes
+  one left behind. The install lab checks the file's mode, that it holds the
+  code the install showed, that the log does not, and that it is gone after
+  setup and after an upgrade. Pasted again on a server that has Mohur, the
+  install lines change nothing and say how to retry the certificate and how
+  to upgrade, without the certificate part on a server with its own.
   App versions: an app gives its version on joining and signing in; it is
   recorded only after the device proves its key and only for its current
   device, compared as numbers, and never shown to colleagues or partners; a
@@ -119,7 +128,9 @@
   tag builds. The release holds the install script on its signed list. The
   install lines in INSTALL.md are run as pasted against a release signed with
   a test key: a good one reaches the install with exactly its checked files,
-  also when each download drops once and is tried again; a changed program or install script, another key, another release's list,
+  also when each download drops once and is tried again, and in the same
+  folder when pasted again from inside it; a changed program or install
+  script, another key, another release's list,
   no signature or a missing file prints STOP, removes the download and
   installs nothing; and the key in them must be the one in `.allowed_signers`.
   The install lab runs on x86-64 and on arm64, and `install.sh` refuses a
@@ -143,6 +154,7 @@
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
   A sabotage that no longer builds is not counted. The 5 domain-name checks
+  and the 10 setup-code and install-folder checks (the file's mode on Linux)
   were switched off the same way, and each was caught.
 
 ## Not yet

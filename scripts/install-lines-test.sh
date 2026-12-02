@@ -7,7 +7,8 @@
 #   sh scripts/install-lines-test.sh <build dir>
 #     Every case, with a stand-in for sudo that keeps what the lines hand to
 #     root and runs nothing. A good release reaches it with exactly the checked
-#     files, also when each download drops once and is tried again. A changed
+#     files, also when each download drops once and is tried again, and when
+#     the lines are pasted again from inside their folder. A changed
 #     file, another key, another release's list, no signature or a missing
 #     file makes the lines print STOP and remove the download, so root is
 #     handed nothing to install.
@@ -96,7 +97,7 @@ if [ "${install}" = yes ]; then
 	release
 	sign
 	mkdir "${tmp}/home"
-	(cd "${tmp}/home" && sh "${tmp}/run.sh") | tee "${tmp}/out"
+	(cd "${tmp}/home" && HOME="${tmp}/home" sh "${tmp}/run.sh") | tee "${tmp}/out"
 	! grep -q '^STOP' "${tmp}/out" || fail 'the lines stopped on a good release'
 	exit 0
 fi
@@ -106,13 +107,20 @@ mkdir "${tmp}/bin"
 cat >"${tmp}/bin/sudo" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >"${STUB}/command"
+pwd >"${STUB}/cwd"
 mkdir "${STUB}/files" && cp -R . "${STUB}/files/"
 EOF
 chmod 755 "${tmp}/bin/sudo"
+# paste_in DIR: the lines pasted in DIR, by a user whose home is ${tmp}/home.
+paste_in() {
+	rm -rf "${tmp}/stub"
+	mkdir "${tmp}/stub"
+	(cd "$1" && HOME="${tmp}/home" PATH="${front}${tmp}/bin:${PATH}" STUB="${tmp}/stub" sh "${tmp}/run.sh") >"${tmp}/out" 2>&1 || true
+}
 lines() {
-	rm -rf "${tmp}/home" "${tmp}/stub"
-	mkdir "${tmp}/home" "${tmp}/stub"
-	(cd "${tmp}/home" && PATH="${front}${tmp}/bin:${PATH}" STUB="${tmp}/stub" sh "${tmp}/run.sh") >"${tmp}/out" 2>&1 || true
+	rm -rf "${tmp}/home"
+	mkdir "${tmp}/home"
+	paste_in "${tmp}/home"
 }
 front=''
 # Stands in for a connection that drops: the first try of each file fails as
@@ -168,6 +176,25 @@ elif ! grep -q '^Good "file" signature for releases@denyfirst.dev' "${tmp}/out" 
 	wrong 'a download that dropped once was not tried again'
 else
 	echo 'ok    a download that drops once is tried again and verifies'
+fi
+
+# Pasted again from inside the folder the first paste made, as an operator does
+# to try once more: the same folder is used, not another one inside it.
+release
+sign
+lines
+folder="${tmp}/home/mohur-${version}"
+if [ ! -d "${folder}" ]; then
+	wrong "the lines did not download to ~/mohur-${version}"
+else
+	paste_in "${folder}"
+	if [ -e "${folder}/mohur-${version}" ] || [ "$(cat "${tmp}/stub/cwd" 2>/dev/null)" != "$(cd "${folder}" && pwd)" ] ||
+		grep -q '^STOP' "${tmp}/out" || [ "$(handed)" != "install.sh ${binary} " ] ||
+		! cmp -s "${tmp}/stub/files/${binary}" "${build}/${binary}"; then
+		wrong 'pasted again from inside its folder, the lines did not use the same folder'
+	else
+		echo 'ok    pasted again from inside its folder, the lines use the same folder'
+	fi
 fi
 
 stops() {

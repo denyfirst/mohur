@@ -1,9 +1,10 @@
 #!/bin/sh
 # Installs mohurd with scripts/install.sh on this Linux host, as an operator
-# would, then checks it: refusals, file modes, HTTPS, the systemd sandbox, a
-# whole setup through the API, an upgrade that keeps everything, and a new host
-# installed with the lines in docs/INSTALL.md, whose certificate comes from
-# Let's Encrypt. CI runs it on fresh x86-64 and arm64 runners; do not run it on
+# would, then checks it: refusals, file modes, a setup code kept out of the
+# log, HTTPS, the systemd sandbox, a whole setup through the API, an upgrade
+# that keeps everything, and a new host installed with the lines in
+# docs/INSTALL.md, whose certificate comes from Let's Encrypt, and the lines
+# pasted again. CI runs it on fresh x86-64 and arm64 runners; do not run it on
 # a host that matters (it uses sudo).
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -64,7 +65,14 @@ check_mode /etc/mohur/tls/privkey.pem '640 root mohur'
 check_mode /var/lib/mohur '700 mohur mohur'
 check_mode /var/lib/mohur/mohur.db '600 mohur mohur'
 check_mode /usr/local/bin/mohurd '755 root root'
+check_mode /var/lib/mohur/setup-code '600 mohur mohur'
 test "$(sudo stat -c %s /etc/mohur/instance.key)" = 32 || fail 'instance key is not 32 bytes'
+test "$(sudo cat /var/lib/mohur/setup-code)" = "${code}" || fail 'the setup code file does not hold the code shown'
+
+echo '--- the setup code is not in the log'
+sudo journalctl -u mohurd.service --no-pager -o cat > "${work}/journal"
+grep -qF 'sudo cat /var/lib/mohur/setup-code' "${work}/journal" || { cat "${work}/journal" >&2; fail 'the log does not say where the setup code is'; }
+if grep -qF -e "${code}" -e "$(printf '%s' "${code}" | tr -d -)" "${work}/journal"; then fail 'the setup code is in the log'; fi
 
 echo '--- HTTPS and the sandbox'
 url=https://mohur.ci.test:8443
@@ -90,13 +98,18 @@ MOHUR_LAB_URL="${url}" MOHUR_LAB_CA="${work}/cert.pem" MOHUR_LAB_CODE="${code}" 
   go test -tags=installlab -run '^TestInstalledServer$' -count=1 -v ./internal/server/ > "${work}/flow.out" 2>&1 \
   || { cat "${work}/flow.out" >&2; fail 'the setup flow failed'; }
 grep -q -- '--- PASS: TestInstalledServer' "${work}/flow.out" || { cat "${work}/flow.out" >&2; fail 'the setup flow did not run'; }
+sudo test ! -e /var/lib/mohur/setup-code || fail 'the setup code file stayed after setup'
 
 echo '--- upgrade keeps keys and data'
 before_key="$(sudo sha256sum /etc/mohur/instance.key)"
-expect_refusal 'upgrade takes only --binary' --binary="${work}/mohurd" --server=mohur.ci.test
+# The install lines pasted again: nothing changes, and it says what to do instead.
+expect_refusal 'Mohur is already installed here, so nothing was changed' --binary="${work}/mohurd" --server=mohur.ci.test
+grep -q 'run sudo mohurd upgrade' "${work}/out" || { cat "${work}/out" >&2; fail 'the refusal does not say how to upgrade'; }
+if grep -q 'Encrypt' "${work}/out"; then cat "${work}/out" >&2; fail 'a server with its own certificate was told about Let'\''s Encrypt'; fi
 sudo sh scripts/install.sh --binary="${work}/mohurd"
 test "$(sudo sha256sum /etc/mohur/instance.key)" = "${before_key}" || fail 'the upgrade changed the instance key'
 test "$(curl_lab -o /dev/null -w '%{http_code}' "${url}/.well-known/mohur")" = 200 || fail 'the organization is gone after the upgrade'
+sudo test ! -e /var/lib/mohur/setup-code || fail 'a setup code file after a restart with an admin'
 
 echo '--- a new host, installed with the lines in INSTALL.md, with a certificate from Let'\''s Encrypt, which cannot be reached'
 # Let's Encrypt is never asked from CI: its name is pointed at this host, and
@@ -120,4 +133,9 @@ sed -n 's/^ \{7\}\([A-Z2-7-]\{20,\}\)$/\1/p' "${work}/auto.out" | grep -q . || f
 sudo grep -qx 'MOHURD_OPTIONS=-listen 127.0.0.1:8443 -auto-cert mohur.ci.test' /etc/mohur/mohurd.conf || { sudo cat /etc/mohur/mohurd.conf >&2; fail 'the options do not ask for a certificate'; }
 sudo test ! -e /etc/mohur/tls || fail 'a certificate directory without certificate files'
 systemctl is-active --quiet mohurd || fail 'mohurd stopped without a certificate'
+# Pasting the lines again to get the certificate says how to instead.
+sh scripts/install-lines-test.sh --install "${work}/release" mohur.ci.test --listen=127.0.0.1:8443 > "${work}/again.out" 2>&1 || true
+grep -q 'install refused: Mohur is already installed here, so nothing was changed' "${work}/again.out" &&
+  grep -q 'sudo systemctl restart mohurd asks at once' "${work}/again.out" ||
+  { cat "${work}/again.out" >&2; fail 'pasting the lines again did not say how to get the certificate'; }
 echo 'install lab passed'

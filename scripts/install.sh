@@ -19,7 +19,8 @@
 #   --allow-private-partners  allow partner servers on private addresses
 #
 # Every check runs before the first change. The one-time setup code is shown
-# at the end of a first install. See docs/INSTALL.md.
+# at the end of a first install, and only root can read it again, in
+# /var/lib/mohur/setup-code, until setup is done. See docs/INSTALL.md.
 set -eu
 umask 022
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -73,12 +74,21 @@ test "$(od -An -tx1 -j4 -N1 "${binary}" | tr -d ' \n')$(od -An -tx1 -j18 -N2 "${
 upgrade=no
 had_data=no
 if test -f /var/lib/mohur/mohur.db; then had_data=yes; fi
+# Pasting the install lines again, say to get the certificate after opening a
+# firewall, lands here: say what to do instead.
+installed() {
+  retry=''
+  if grep -q -- ' -auto-cert ' "${conf}"; then
+    retry=" It asks Let's Encrypt for its certificate again by itself: journalctl -u mohurd shows how that goes, and sudo systemctl restart mohurd asks at once."
+  fi
+  refuse "Mohur is already installed here, so nothing was changed.${retry} To upgrade it, run sudo mohurd upgrade, or this script with only --binary."
+}
 if test -f "${conf}" && test -f "${unit}"; then
   upgrade=yes
   for option in "${server}" "${cert}" "${key}" "${resolver}" "${extra_ca}"; do
-    test -z "${option}" || refuse 'this host already has Mohur; an upgrade takes only --binary'
+    test -z "${option}" || installed
   done
-  test "${private}" = no || refuse 'this host already has Mohur; an upgrade takes only --binary'
+  test "${private}" = no || installed
 else
   test ! -e "${unit}" || refuse "${unit} exists without ${conf}; remove it first"
   if test "${had_data}" = yes && test ! -f "${etc}/instance.key"; then
@@ -220,10 +230,15 @@ since="$(date +%s)"
 systemctl daemon-reload
 systemctl enable --now mohurd.service >/dev/null 2>&1
 log() { journalctl -u mohurd.service --since "@${since}" --no-pager -o cat 2>/dev/null || true; }
+# Without an admin, mohurd writes a new setup code to a file only root can read,
+# then says so in the log; the code itself never goes to the log.
+setup_file=/var/lib/mohur/setup-code
 code=''
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
-  code="$(log | grep -E '^ +[A-Z2-7]{4}(-[A-Z2-7]{1,4})+$' | tail -n 1 | tr -d ' ')" || true
+  if log | grep -q '^Mohur is not set up yet\.'; then
+    code="$(grep -E '^[A-Z2-7]{4}(-[A-Z2-7]{1,4})+$' "${setup_file}" 2>/dev/null | head -n 1)" || true
+  fi
   test -z "${code}" || break
 done
 systemctl is-active --quiet mohurd.service || { journalctl -u mohurd.service -n 30 --no-pager >&2; refuse 'mohurd did not start; the log is above'; }
@@ -251,12 +266,14 @@ Once the cause is fixed, sudo systemctl restart mohurd asks again at once." ;;
   esac
 fi
 
-if test "${had_data}" = yes; then
-  say "Mohur is installed over its existing data. Open https://${server}/ and sign in as before."
-  test -z "${note}" || printf '%s\n' "${note}"
-  exit 0
+if test -z "${code}"; then
+  if test "${had_data}" = yes; then
+    say "Mohur is installed over its existing data. Open https://${server}/ and sign in as before."
+    test -z "${note}" || printf '%s\n' "${note}"
+    exit 0
+  fi
+  refuse "mohurd started but wrote no setup code to ${setup_file}; see journalctl -u mohurd"
 fi
-test -n "${code}" || refuse 'mohurd started but showed no setup code; see journalctl -u mohurd'
 
 cat <<DONE
 
@@ -267,6 +284,7 @@ Mohur is installed.${note:+ ${note}}
 
        ${code}
 
+     Until setup is done, sudo cat ${setup_file} shows it again.
   3. Then add the DNS record the Domain page shows.
 
 DONE

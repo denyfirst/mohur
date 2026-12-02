@@ -95,3 +95,32 @@ func TestTheCertificateComesFromExactlyOnePlace(t *testing.T) {
 		}
 	}
 }
+
+func TestTheSetupCodeIsNotLogged(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir, filepath.Join(dir, "instance.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	var notice strings.Builder
+	if err := announceSetup(&notice, st); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(st.SetupCodePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	grouped := strings.TrimSpace(string(b))
+	code := store.NormalizeCode(grouped)
+	if !st.CheckSetupCode(code) {
+		t.Fatal("the file does not hold the setup code")
+	}
+	// What mohurd writes goes to the journal: the file's place, never the code.
+	if strings.Contains(notice.String(), grouped) || strings.Contains(notice.String(), code) {
+		t.Fatalf("the notice holds the setup code:\n%s", notice.String())
+	}
+	if !strings.Contains(notice.String(), "sudo cat "+st.SetupCodePath()+"\n") {
+		t.Fatalf("the notice does not say where the code is:\n%s", notice.String())
+	}
+}
