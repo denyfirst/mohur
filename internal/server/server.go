@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -123,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/api/updates", s.admin(s.updatesState))
 	mux.HandleFunc("POST /admin/api/updates/check", s.admin(s.updatesCheck))
 	mux.HandleFunc("POST /admin/api/updates/daily", s.admin(s.updatesDaily))
+	mux.HandleFunc("POST /admin/api/look", s.admin(s.adminLook))
 
 	mux.HandleFunc("POST /api/v1/join", s.join)
 	mux.HandleFunc("POST /api/v1/session/challenge", s.sessionChallenge)
@@ -274,9 +276,99 @@ func (s *Server) wellKnown(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// page sends the one admin document, drawn in the colour scheme the admin
+// picked: the account's choice when signed in, else the browser's copy of it.
 func (s *Server) page(w http.ResponseWriter, r *http.Request) {
+	look := requestLook(r)
+	if admin, ok := s.adminSession(r); ok {
+		saved := s.st.AdminLook(admin)
+		if saved != look {
+			http.SetCookie(w, lookCookieOf(saved))
+		}
+		look = saved
+	}
+	page, ok := withLook(web.Page(), look)
+	if !ok {
+		fail(w, http.StatusInternalServerError, "Refused.")
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(web.Page())
+	_, _ = w.Write(page)
+}
+
+// lookCookie carries the admin's colour scheme to the pages drawn before
+// anyone signs in, so the sign-in page looks like the pages it opens. The
+// admin account keeps the choice; the browser holds only a copy of one fixed
+// word, "light" or "dark", which this server writes when it draws the page
+// for a signed-in admin or the choice changes. Following the system holds
+// nothing.
+const lookCookie = "mohur-look"
+
+func lookCookieOf(look string) *http.Cookie {
+	c := &http.Cookie{Name: lookCookie, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
+	if look == "light" || look == "dark" {
+		c.Value, c.MaxAge = look, 400*24*60*60
+	}
+	return c
+}
+
+// requestLook reads that copy: exactly one such cookie, holding one of the
+// two words. Anything else follows the system.
+func requestLook(r *http.Request) string {
+	value, count := "", 0
+	for _, c := range r.Cookies() {
+		if c.Name == lookCookie {
+			value = c.Value
+			count++
+		}
+	}
+	// The words returned are this program's own, never the cookie's bytes.
+	if count == 1 {
+		switch value {
+		case "light":
+			return "light"
+		case "dark":
+			return "dark"
+		}
+	}
+	return ""
+}
+
+// pageRoot is the admin document's root tag, where the scheme is written.
+const pageRoot = `<html lang="en">`
+
+// withLook writes a colour scheme on the page's root tag, so the page is
+// drawn in it from its first paint. Only the two words are written; a page
+// without exactly one root tag is refused rather than drawn in the other
+// scheme.
+func withLook(page []byte, look string) ([]byte, bool) {
+	if bytes.Count(page, []byte(pageRoot)) != 1 {
+		return nil, false
+	}
+	switch look {
+	case "light":
+		return bytes.Replace(page, []byte(pageRoot), []byte(`<html lang="en" data-theme="light">`), 1), true
+	case "dark":
+		return bytes.Replace(page, []byte(pageRoot), []byte(`<html lang="en" data-theme="dark">`), 1), true
+	}
+	return page, true
+}
+
+// adminLook keeps the colour scheme the admin picked, and the browser's copy.
+func (s *Server) adminLook(w http.ResponseWriter, r *http.Request, admin string) {
+	var in struct {
+		Look *string `json:"look"`
+	}
+	if readJSON(r, 1<<10, &in) != nil || in.Look == nil || !store.LookOK(*in.Look) {
+		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
+	if err := s.st.SetAdminLook(admin, *in.Look); err != nil {
+		fail(w, http.StatusInternalServerError, "Refused.")
+		return
+	}
+	http.SetCookie(w, lookCookieOf(*in.Look))
+	writeJSON(w, http.StatusOK, map[string]any{"look": *in.Look})
 }
 
 // Waiters let a long-polling inbox request return as soon as mail arrives.
