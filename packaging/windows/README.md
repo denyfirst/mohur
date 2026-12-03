@@ -32,10 +32,26 @@ Windows 10 1809 or later. electron-builder uses its current Windows SDK tools
 (`toolsets.winCodeSign: 1.1.0`, SDK 10.0.26100, checksums pinned inside
 electron-builder). The default older bundle cannot sign MSIX on Windows 11.
 
-`package.json` lifts the build tools' copies of `minimatch` from 7.x–11.0.0
-to 11.0.5, which fixes a denial of service through crafted glob patterns. The
-older 3.x and 5.x copies are not affected and stay as they are. With the
-change, the package's file list did not change by a single file.
+`package.json` lifts three of the build tools' dependencies past published
+advisories:
+
+- **`minimatch`**: copies from 7.x to 11.0.7 become 11.0.10, which fixes
+  denials of service through crafted glob patterns and a wrong `escape()`. The
+  older 3.x and 5.x copies are not affected and stay as they are.
+- **`cross-spawn`**: 7.1.2, which fixes command injection through batch files
+  on Windows. It is in the range its callers ask for.
+- **`tar`**: 8.1.0. Every 7.x release has advisories that are fixed only in
+  8.x. Version 8 is a new API and needs Node.js 22 or later.
+  - electron-builder calls tar only in two ways, which work the same in
+    version 8:
+    - `create({ file, portable, cwd, prefix })`, for tar targets;
+    - `extract({ file, cwd, strip })`, for Electron downloads in `.tar.gz`.
+  - This build makes an MSIX from Electron's `.zip`, so it calls neither.
+  - node-gyp uses the old stream API, but it never runs here, because
+    `npmRebuild` and `nodeGypRebuild` are off.
+
+On 3 December 2026 the package was built before and after this change. Its 78
+files were byte for byte the same.
 
 ## Trying a build before the Store
 
