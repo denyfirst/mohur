@@ -120,6 +120,7 @@ Options, added to the last line, at first install only:
 | `/etc/mohur/tls/` | Only with `--tls-cert`: your certificate and key |
 | `/etc/mohur/mohurd.conf` | The options above |
 | `/var/lib/mohur/` | The database and encrypted files in transit; until setup is done, also `setup-code`, which only root can read |
+| `/var/lib/mohur/backups/` | The daily copies of the database, newest seven |
 | `mohurd.service` | Runs as the `mohur` account, sandboxed by systemd |
 
 ## Updates
@@ -164,9 +165,89 @@ an hour.
 
 ## Back up
 
-Copy `/var/lib/mohur` and, separately, `/etc/mohur/instance.key`. The
-database is useless without the instance key, and the instance key alone
-reveals nothing. The Let's Encrypt certificate is in the database too, so a
-restored server does not ask for a new one. Messages are not in the backup in
-readable form: servers
-only ever hold ciphertext, and people's keys stay on their computers.
+Once setup is done, the server copies its database every day into
+`/var/lib/mohur/backups`, as `mohur-YYYYMMDDTHHMMSSZ.db`, and keeps the newest
+seven. A copy is the whole database at one moment, made while the server keeps
+working, and it is checked as `mohurd restore` will check it before it gets
+its name. A copy is not made when it would leave the disk with less free room
+than the database's size and 512 MiB. The admin's **Server** page shows the
+newest copy, and why the last one failed if it did.
+
+Those copies are on the server's own disk. To survive the loss of the server:
+
+- Copy the folder `/var/lib/mohur/backups` to another machine every day, with
+  the backup tool you use. Only root can read it.
+- Copy `/etc/mohur/instance.key` once, and keep it apart from the copies: on
+  an offline drive, or in a password manager that keeps files. A copy can be
+  put back only with this key.
+
+What a copy reveals to someone who has it without the instance key: the
+organization's name and domain; the names, user names, devices' public keys
+and app versions of its people; its partners; and messages and files waiting
+for delivery, as ciphertext, with who sent them to whom and when. The
+organization's signing key, the admins' authenticator seeds, the Let's
+Encrypt account key and certificate, and report notes stay sealed with the
+instance key, and passwords are kept only as Argon2id hashes. Message text,
+file contents and people's keys are never in a copy: servers only ever hold
+ciphertext, and people's keys stay on their computers. Keep the copies as you
+would keep the server itself.
+
+Files in transit, in `/var/lib/mohur/blobs`, are not in a copy.
+
+## Restore
+
+On the same server, to go back to a copy:
+
+```sh
+sudo systemctl stop mohurd
+sudo mohurd restore /var/lib/mohur/backups/mohur-20261203T040000Z.db
+sudo systemctl start mohurd
+```
+
+`restore` first checks that the file is a whole copy of this organization's
+database and opens with the server's instance key. It refuses without sudo,
+while Mohur runs, and for any other file, and then changes nothing. It keeps
+the database it replaces beside it, as `mohur.db.before-restore-TIME`, and
+says what it did.
+
+On a new server, after the old one is lost:
+
+1. Point the server's name at the new server in DNS, and install Mohur there
+   as above, with the same `--server` name. Ignore the setup code it prints.
+2. Copy the kept instance key and a copy to the new server, then:
+
+   ```sh
+   sudo systemctl stop mohurd
+   sudo install -m 0640 -o root -g mohur instance.key /etc/mohur/instance.key
+   sudo mohurd restore mohur-20261203T040000Z.db
+   sudo systemctl start mohurd
+   ```
+
+The organization, its key and its admins come back with the copy, and so does
+the Let's Encrypt certificate if Mohur got one. The `_mohur` TXT record stays
+as it is, and partners keep trusting the server. Without the kept instance
+key, `restore` refuses: the copy was made with another key.
+
+What changed after the copy was made is not in it. Admins sign in with the
+password and authenticator they had then. People who joined since need a new
+invite, and partners who connected since connect again. Messages that waited
+in the copy and were fetched since come again, and the apps drop them as
+duplicates. One-time keys in the copy are dropped, as apps may have used them
+since; apps upload new ones when they next connect. Files in transit that the
+copy does not know are removed, and files it knows that are gone are
+forgotten.
+
+## Remove Mohur
+
+The copies in `/var/lib/mohur/backups` go with it: copy any you want to keep
+first. Then, on the server:
+
+```sh
+sudo systemctl disable --now mohurd
+sudo rm -rf /var/lib/mohur /etc/mohur /etc/systemd/system/mohurd.service /usr/local/bin/mohurd /usr/local/bin/mohurd.previous
+sudo systemctl daemon-reload
+sudo userdel mohur
+```
+
+Remove the `_mohur` TXT record from your domain, and tell your partners so
+they disconnect: their servers keep your organization pinned until they do.

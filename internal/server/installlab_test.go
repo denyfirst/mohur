@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -21,14 +22,16 @@ import (
 	"github.com/denyfirst/mohur/internal/store"
 )
 
-// TestInstalledServer drives a mohurd that scripts/install.sh installed under
-// systemd, with all its sandboxing, through setup, sign-in, an invite, a join,
-// an app session and an admin reset. scripts/install-lab.sh runs it with
-// MOHUR_LAB_URL (https://name:port), MOHUR_LAB_CA (PEM), MOHUR_LAB_CODE and
-// MOHUR_LAB_RESET, a code from `sudo mohurd reset-admin`.
-func TestInstalledServer(t *testing.T) {
-	base, caFile, code, resetCode := os.Getenv("MOHUR_LAB_URL"), os.Getenv("MOHUR_LAB_CA"), os.Getenv("MOHUR_LAB_CODE"), os.Getenv("MOHUR_LAB_RESET")
-	if base == "" || caFile == "" || code == "" || resetCode == "" {
+const labNewPassword = "install lab new password"
+
+type labCall func(method, path string, in any, want int, out any)
+
+// labClient calls the installed server at MOHUR_LAB_URL (https://name:port),
+// trusting MOHUR_LAB_CA (PEM), with a cookie jar for an admin session.
+func labClient(t *testing.T) labCall {
+	t.Helper()
+	base, caFile := os.Getenv("MOHUR_LAB_URL"), os.Getenv("MOHUR_LAB_CA")
+	if base == "" || caFile == "" {
 		t.Skip("run by scripts/install-lab.sh")
 	}
 	pem, err := os.ReadFile(caFile)
@@ -41,7 +44,7 @@ func TestInstalledServer(t *testing.T) {
 	}
 	jar, _ := cookiejar.New(nil)
 	c := &http.Client{Jar: jar, Timeout: time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
-	call := func(method, path string, in any, want int, out any) {
+	return func(method, path string, in any, want int, out any) {
 		t.Helper()
 		var body io.Reader
 		if in != nil {
@@ -69,6 +72,31 @@ func TestInstalledServer(t *testing.T) {
 			}
 		}
 	}
+}
+
+type labBackups struct {
+	Available bool   `json:"available"`
+	Folder    string `json:"folder"`
+	KeyFile   string `json:"keyFile"`
+	Command   string `json:"command"`
+	Count     int    `json:"count"`
+	Failed    *struct {
+		Reason string `json:"reason"`
+	} `json:"failed"`
+}
+
+// TestInstalledServer drives a mohurd that scripts/install.sh installed under
+// systemd, with all its sandboxing, through setup, sign-in, an invite, a join,
+// an app session and an admin reset. scripts/install-lab.sh runs it with
+// MOHUR_LAB_URL, MOHUR_LAB_CA, MOHUR_LAB_CODE, MOHUR_LAB_RESET (a code from
+// `sudo mohurd reset-admin`) and MOHUR_LAB_SEED, a file for the reset
+// admin's authenticator seed, which TestRestoredServer reads.
+func TestInstalledServer(t *testing.T) {
+	code, resetCode, seedFile := os.Getenv("MOHUR_LAB_CODE"), os.Getenv("MOHUR_LAB_RESET"), os.Getenv("MOHUR_LAB_SEED")
+	if code == "" || resetCode == "" || seedFile == "" {
+		t.Skip("run by scripts/install-lab.sh")
+	}
+	call := labClient(t)
 
 	var start struct {
 		Seed string `json:"seed"`
@@ -110,6 +138,13 @@ func TestInstalledServer(t *testing.T) {
 		t.Fatalf("the People page does not show the app version: %+v", people)
 	}
 
+	// The Server page names where the installed server keeps its copies.
+	var bak labBackups
+	call("GET", "/admin/api/backups", nil, 200, &bak)
+	if !bak.Available || bak.Folder != "/var/lib/mohur/backups" || bak.KeyFile != "/etc/mohur/instance.key" || bak.Command != "sudo mohurd restore" || bak.Failed != nil {
+		t.Fatalf("backups: %+v", bak)
+	}
+
 	// The operator's code from `sudo mohurd reset-admin` works on the
 	// sandboxed service, which kept running, and only once.
 	var reset struct {
@@ -117,8 +152,45 @@ func TestInstalledServer(t *testing.T) {
 		Seed  string `json:"seed"`
 	}
 	call("POST", "/admin/api/reset/start", map[string]any{"code": resetCode}, 200, &reset)
-	call("POST", "/admin/api/reset/finish", map[string]any{"code": resetCode, "username": reset.Admin, "password": "install lab new password",
+	call("POST", "/admin/api/reset/finish", map[string]any{"code": resetCode, "username": reset.Admin, "password": labNewPassword,
 		"totp": store.TOTP(reset.Seed, time.Now())}, 200, nil)
 	call("POST", "/admin/api/reset/start", map[string]any{"code": resetCode}, 403, nil)
 	call("GET", "/admin/api/people", nil, 200, nil)
+	if err := os.WriteFile(seedFile, []byte(reset.Admin+"\n"+reset.Seed+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRestoredServer signs in to a server put back from a copy on a new
+// host, with the admin's password and authenticator from before: only the
+// instance key kept with the copy unseals them. scripts/install-lab.sh runs
+// it with MOHUR_LAB_URL, MOHUR_LAB_CA and the MOHUR_LAB_SEED file
+// TestInstalledServer wrote.
+func TestRestoredServer(t *testing.T) {
+	seedFile := os.Getenv("MOHUR_LAB_SEED")
+	if seedFile == "" {
+		t.Skip("run by scripts/install-lab.sh")
+	}
+	b, err := os.ReadFile(seedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var admin, seed string
+	if _, err := fmt.Sscan(string(b), &admin, &seed); err != nil {
+		t.Fatal(err)
+	}
+	call := labClient(t)
+	call("POST", "/admin/api/signin", map[string]any{"username": admin, "password": labNewPassword, "code": store.TOTP(seed, time.Now())}, 200, nil)
+	var people []struct {
+		Username string `json:"username"`
+	}
+	call("GET", "/admin/api/people", nil, 200, &people)
+	if len(people) != 1 || people[0].Username != "aylin" {
+		t.Fatalf("people after the restore: %+v", people)
+	}
+	var bak labBackups
+	call("GET", "/admin/api/backups", nil, 200, &bak)
+	if !bak.Available || bak.Failed != nil {
+		t.Fatalf("backups after the restore: %+v", bak)
+	}
 }

@@ -69,8 +69,9 @@ func Open(dir, keyFile string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	sealKey, err := hkdf.Key(sha256.New, key, nil, "mohur/seal/v1", 32)
+	aead, err := sealer(key)
 	if err != nil {
+		clear(key)
 		return nil, err
 	}
 	macKey, err := hkdf.Key(sha256.New, key, nil, "mohur/recovery/v1", 32)
@@ -80,15 +81,6 @@ func Open(dir, keyFile string) (*Store, error) {
 	}
 	resetKey, err := resetKeyFrom(key)
 	clear(key)
-	if err != nil {
-		return nil, err
-	}
-	block, err := aes.NewCipher(sealKey)
-	clear(sealKey)
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
 	}
@@ -170,11 +162,29 @@ func (s *Store) seal(label string, plain []byte) []byte {
 }
 
 func (s *Store) open(label string, sealed []byte) ([]byte, error) {
-	n := s.aead.NonceSize()
+	return unseal(s.aead, label, sealed)
+}
+
+func unseal(aead cipher.AEAD, label string, sealed []byte) ([]byte, error) {
+	n := aead.NonceSize()
 	if len(sealed) < n {
 		return nil, ErrRefused
 	}
-	return s.aead.Open(nil, sealed[:n], sealed[n:], []byte("mohur/seal/v1/"+label))
+	return aead.Open(nil, sealed[:n], sealed[n:], []byte("mohur/seal/v1/"+label))
+}
+
+// sealer is the AEAD that seals records, from the instance key.
+func sealer(instanceKey []byte) (cipher.AEAD, error) {
+	sealKey, err := hkdf.Key(sha256.New, instanceKey, nil, "mohur/seal/v1", 32)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(sealKey)
+	clear(sealKey)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
 }
 
 func get[T any](tx *bolt.Tx, bucket []byte, key string) (T, error) {

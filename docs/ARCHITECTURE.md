@@ -293,3 +293,41 @@ device ids so that more devices can come later without a new protocol.
   operating system's user store (DPAPI on Windows, Keychain on macOS, libsecret
   on Linux) through Electron `safeStorage`. Writes go to a temporary file and
   are renamed into place.
+
+## Backups
+
+Once setup is done, `mohurd` copies its database every day into `backups` in
+its data directory and keeps the newest seven. A copy is bbolt's own copy of
+the whole file in one read transaction, so the server keeps working while it
+is written. It is written under a temporary name, checked, and then given its
+name by a link, which never replaces a copy; a copy cut short by a stop is
+removed by the next one. The folder is opened as an `os.Root`, so a link in
+its place is refused. A copy is not made when it would leave less free room
+than the database's size and 512 MiB, so the database can always grow. The
+Server page shows the newest copy and why the last attempt failed.
+
+A copy holds the sealed secrets as sealed as the database does; it is of use
+only with the instance key, which the operator keeps apart. Files in transit
+are beside the database, not in it, and are not in a copy.
+
+`mohurd restore FILE` puts a copy back while `mohurd` is stopped. It runs as
+root, takes the lock `mohurd` holds on its database, and holds it to the end,
+so the server cannot run meanwhile. It checks only a copy of the file in the
+data directory, never the operator's file itself:
+
+- Before bbolt opens the file, plain reads check what it reads while opening:
+  both meta pages are valid, and the freelist they name lies wholly in the file
+  and fits its pages. bbolt reads a file through memory, where a short file
+  faults instead of failing, and a fault while it opens would leave the file
+  open.
+- bbolt then opens it in a goroutine that turns a fault into an error. Every
+  record is read there, then bbolt checks every page.
+- The copy must hold an organization whose signing key unseals with this
+  server's instance key and matches the organization's public key.
+
+In the copy, one-time prekeys are dropped, since apps may have handed them out
+since; records of files in transit that are gone are forgotten, and files the
+copy does not know are removed after the swap. The database it replaces keeps
+a second name, `mohur.db.before-restore-TIME`, made by a link before the
+rename, so there is never a moment without a database. A refused restore
+changes nothing.

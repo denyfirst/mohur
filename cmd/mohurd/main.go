@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/denyfirst/mohur/internal/autotls"
+	"github.com/denyfirst/mohur/internal/backups"
 	"github.com/denyfirst/mohur/internal/discover"
 	"github.com/denyfirst/mohur/internal/server"
 	"github.com/denyfirst/mohur/internal/store"
@@ -46,6 +47,8 @@ func run() error {
 			return resetAdmin(os.Args[2:])
 		case "upgrade":
 			return upgrade(os.Args[2:])
+		case "restore":
+			return restore(os.Args[2:], os.Stdout)
 		case "version":
 			fmt.Println(version)
 			return nil
@@ -64,7 +67,7 @@ func run() error {
 	)
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
-		fmt.Fprint(out, "Usage: mohurd [options]\n       mohurd reset-admin [-instance-key file]\n       mohurd upgrade\n       mohurd version\n\nreset-admin prints a one-time code that lets the admin set a new password\nand authenticator, while the server keeps running.\n\nupgrade installs the latest signed release, as root, after checking its\nsignature and hash, and restarts mohurd; the previous binary is kept.\n\nOptions:\n")
+		fmt.Fprint(out, "Usage: mohurd [options]\n       mohurd reset-admin [-instance-key file]\n       mohurd upgrade\n       mohurd restore [-data dir] [-instance-key file] COPY\n       mohurd version\n\nreset-admin prints a one-time code that lets the admin set a new password\nand authenticator, while the server keeps running.\n\nupgrade installs the latest signed release, as root, after checking its\nsignature and hash, and restarts mohurd; the previous binary is kept.\n\nThe running server copies its database to the backups folder in -data\nevery day and keeps the newest 7. restore puts one back, as root, while\nmohurd is stopped; the database it replaces is kept beside it.\n\nOptions:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -106,6 +109,9 @@ func run() error {
 	// once an admin turns that on.
 	upd := &updates.Service{Checker: &updates.Checker{}, Settings: st, Running: version}
 	srv.SetUpdates(upd)
+	// A copy of the database every day, in the backups folder beside it.
+	bak := &backups.Service{Store: st, Data: *dataDir, KeyFile: *keyFile, Log: log}
+	srv.SetBackups(bak)
 	hs := &http.Server{
 		Addr:              *listen,
 		Handler:           srv.Handler(),
@@ -119,6 +125,7 @@ func run() error {
 	defer stop()
 	go srv.Run(ctx)
 	go upd.Run(ctx)
+	go bak.Run(ctx)
 	if renew != nil {
 		go renew(ctx)
 	}
@@ -230,6 +237,45 @@ func resetAdmin(args []string) error {
 		return err
 	}
 	fmt.Printf("\nOpen this server's sign-in page, choose \"Forgot your password?\" and enter this code:\n\n    %s\n\nIt works once, within an hour. It lets the admin set a new password and authenticator.\n\n", store.GroupCode(code))
+	return nil
+}
+
+// restore puts a copy of the database back while mohurd is stopped. The copy
+// is checked first, with the instance key the server uses, and the database
+// it replaces is kept beside it.
+func restore(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	dataDir := fs.String("data", "/var/lib/mohur", "the data directory the server uses")
+	keyFile := fs.String("instance-key", "/etc/mohur/instance.key", "the instance key file the server uses")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("give the copy to put back, such as: sudo mohurd restore /var/lib/mohur/backups/mohur-20261203T101500Z.db")
+	}
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		return errors.New("restore replaces the server's database: run it with sudo")
+	}
+	r, err := store.Restore(fs.Arg(0), *dataDir, *keyFile, time.Now())
+	switch {
+	case errors.Is(err, store.ErrRunning):
+		return errors.New("mohurd is running, so nothing was changed. Stop it first: sudo systemctl stop mohurd")
+	case errors.Is(err, store.ErrOtherKey):
+		return fmt.Errorf("the copy was made with another instance key, so nothing was changed. Put the instance key kept with the copy at %s (owner root, group mohur, mode 0640), then run this again", *keyFile)
+	case errors.Is(err, store.ErrNotACopy):
+		return fmt.Errorf("%s: %w, so nothing was changed", fs.Arg(0), err)
+	case err != nil:
+		return err
+	}
+	fmt.Fprintf(out, "\nThe copy of %s (%s) is back in place.\n", r.Org.Name, r.Org.Domain)
+	if r.Before != "" {
+		fmt.Fprintf(out, "The database it replaced is kept as %s.\n", r.Before)
+	}
+	fmt.Fprintf(out, "\nStart Mohur again:\n\n    sudo systemctl start mohurd\n\n")
+	fmt.Fprint(out, "What changed after the copy was made is not in it: admins sign in as they did then, people who joined since need a new invite, and partners connected since connect again. Apps upload new one-time keys by themselves.\n")
+	if r.PreKeys+r.Gone+r.Unknown > 0 {
+		fmt.Fprintf(out, "(%d one-time keys dropped, %d files in transit forgotten, %d unknown files removed.)\n", r.PreKeys, r.Gone, r.Unknown)
+	}
 	return nil
 }
 

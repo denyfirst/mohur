@@ -9,8 +9,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"os"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -49,13 +47,9 @@ func resetTag(key []byte, minute int64, random []byte) []byte {
 // ResetCode makes a reset code from the instance key in keyFile. Unlike Open,
 // it never creates the key: a missing key means the wrong file.
 func ResetCode(keyFile string, now time.Time) (string, error) {
-	key, err := os.ReadFile(keyFile) // #nosec G304 -- the operator names the key file
+	key, err := readInstanceKey(keyFile)
 	if err != nil {
 		return "", err
-	}
-	if len(key) != 32 {
-		clear(key)
-		return "", fmt.Errorf("instance key %s: want 32 bytes, found %d", keyFile, len(key))
 	}
 	rk, err := resetKeyFrom(key)
 	clear(key)

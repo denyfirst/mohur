@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/denyfirst/mohur/internal/backups"
 	"github.com/denyfirst/mohur/internal/discover"
 	"github.com/denyfirst/mohur/internal/proto"
 	"github.com/denyfirst/mohur/internal/store"
@@ -34,6 +35,7 @@ type Server struct {
 	clock   atomic.Pointer[func() time.Time]
 	oldest  atomic.Pointer[string]
 	updates *updates.Service
+	backups *backups.Service
 
 	mu        sync.Mutex
 	admins    map[[32]byte]adminSession
@@ -124,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/api/updates", s.admin(s.updatesState))
 	mux.HandleFunc("POST /admin/api/updates/check", s.admin(s.updatesCheck))
 	mux.HandleFunc("POST /admin/api/updates/daily", s.admin(s.updatesDaily))
+	mux.HandleFunc("GET /admin/api/backups", s.admin(s.backupsState))
 	mux.HandleFunc("POST /admin/api/look", s.admin(s.adminLook))
 
 	mux.HandleFunc("POST /api/v1/join", s.join)

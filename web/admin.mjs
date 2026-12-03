@@ -228,8 +228,38 @@ function drawServer(u) {
   else notice(page, '');
 }
 
+const DAY = 24 * 3600 * 1000;
+
+// drawBackups shows the daily copies: a copy within the last two days is
+// fine, an older one is late, and a failed attempt says why.
+function drawBackups(b) {
+  $('bak-on').hidden = !b.available;
+  $('bak-off').hidden = b.available;
+  const newest = b.newest ? Date.parse(b.newest.at) : 0;
+  const late = newest && Date.now() - newest > 2 * DAY;
+  const pill = $('bak-pill');
+  if (!b.available) { pill.textContent = 'Off'; pill.dataset.kind = 'none'; }
+  else if (b.failed) { pill.textContent = 'Last copy failed'; pill.dataset.kind = 'bad'; }
+  else if (!newest) { pill.textContent = 'First copy soon'; pill.dataset.kind = 'none'; }
+  else if (late) { pill.textContent = 'Late'; pill.dataset.kind = 'warn'; }
+  else { pill.textContent = 'Daily'; pill.dataset.kind = 'good'; }
+  $('bak-failed').textContent = b.failed ? `${b.failed.reason}. Tried ${when(Date.parse(b.failed.at) / 1000)}; it tries again on its own.` : '';
+  $('bak-newest').replaceChildren(newest ? when(newest / 1000) : el('span', { class: 'sub' }, 'None yet'));
+  $('bak-count').textContent = `${b.count || 0} of ${b.keep}`;
+  $('bak-size').replaceChildren(b.newest ? mib(b.newest.size) : '—');
+  $('bak-folder').textContent = b.folder || '';
+  $('bak-key').textContent = b.keyFile || '';
+  $('bak-command').textContent = b.command || '';
+}
+
+function mib(n) {
+  return n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KiB` : `${(n / 1024 / 1024).toFixed(1)} MiB`;
+}
+
 async function server() {
-  drawServer(await api('updates'));
+  const [u, b] = await Promise.all([api('updates'), api('backups')]);
+  drawServer(u);
+  drawBackups(b);
 }
 
 async function overview() {

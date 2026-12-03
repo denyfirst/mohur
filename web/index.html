@@ -253,7 +253,7 @@
   </main>
 
   <main class="page" id="page-server" hidden>
-    <header class="page-head"><p class="eyebrow">Server</p><h1>This server</h1><p class="hint">Which Mohur runs here, and whether a newer release is out. denyfirst signs every release, and this server believes a release list only when that signature verifies.</p></header>
+    <header class="page-head"><p class="eyebrow">Server</p><h1>This server</h1><p class="hint">Which Mohur runs here, whether a newer release is out, and the daily copies of its database. denyfirst signs every release, and this server believes a release list only when that signature verifies.</p></header>
     <p class="notice" role="status" data-notice></p>
     <section class="card update-card" id="upd-new" hidden>
       <div class="card-head"><span class="pill" data-kind="warn">Update</span><strong id="upd-new-title"></strong></div>
@@ -270,6 +270,30 @@
       </dl>
       <div class="status-line"><button type="button" id="upd-check">Check now</button><label class="toggle"><input type="checkbox" class="switch" id="upd-daily">Check once a day</label></div>
       <p class="fine-print">A check asks GitHub for the latest release list. GitHub sees this server's address, and nothing else is sent. Without the daily check, it asks only when you press Check now.</p>
+    </section>
+    <section class="card backup-card" id="bak">
+      <div class="card-head"><h2>Backups</h2><span class="pill" id="bak-pill"></span></div>
+      <p class="notice" id="bak-failed" data-kind="bad"></p>
+      <div id="bak-on">
+        <dl class="stats">
+          <div><dt>Newest copy</dt><dd id="bak-newest"></dd></div>
+          <div><dt>Kept</dt><dd id="bak-count"></dd></div>
+          <div><dt>Size</dt><dd id="bak-size"></dd></div>
+        </dl>
+        <dl class="record">
+          <dt>Folder</dt><dd><div class="copy-field"><output id="bak-folder"></output><button type="button" class="secondary small copy" data-copy="bak-folder"><svg class="glyph" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div></dd>
+          <dt>Key</dt><dd><div class="copy-field"><output id="bak-key"></output><button type="button" class="secondary small copy" data-copy="bak-key"><svg class="glyph" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div></dd>
+        </dl>
+        <div class="callout">
+          <svg class="glyph" aria-hidden="true"><use href="#i-info"/></svg>
+          <div>
+            <p><strong>Copy the folder to another machine every day, and the instance key once. Keep the key apart from the copies.</strong></p>
+            <p>A copy can be put back only with that key. Without it, the organization's signing key and the admins' sign-in codes in a copy stay sealed, but the names of your people and partners in it can be read.</p>
+          </div>
+        </div>
+        <p class="fine-print">Every day this server copies its database while it keeps working, checks the copy, and keeps the newest seven. To put one back, stop Mohur and run <code id="bak-command"></code> with the copy's file. What changed after a copy is not in it.</p>
+      </div>
+      <p class="hint" id="bak-off" hidden>This server does not make copies of its database.</p>
     </section>
     <section class="card">
       <h2>Apps</h2>

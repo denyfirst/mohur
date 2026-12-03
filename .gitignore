@@ -24,7 +24,7 @@ coverage/
 *.db-wal
 data/
 secrets/
-backups/
+/backups/
 
 # Workstation files
 .DS_Store

@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/denyfirst/mohur/internal/backups"
 	"github.com/denyfirst/mohur/internal/discover"
 	"github.com/denyfirst/mohur/internal/labdns"
 	"github.com/denyfirst/mohur/internal/proto"
@@ -161,6 +162,12 @@ func run() error {
 			return err
 		}
 		dns.SetTXT("_mohur."+domain, proto.TXTValue(o.Server, key))
+		// One copy made now, as a server makes its first a minute after setup.
+		bak := &backups.Service{Store: st, Data: odir, KeyFile: filepath.Join(odir, "instance.key"), Log: log}
+		srv.SetBackups(bak)
+		if _, err := bak.Make(); err != nil {
+			return err
+		}
 		out.Orgs[domain] = o
 		list = append(list, o)
 	}
