@@ -1,6 +1,6 @@
 # Status
 
-2 December 2026. v0.1.0 is released; no users yet.
+2 December 2026. v0.1.1 is released; no users yet.
 
 ## Works, with tests
 
@@ -20,6 +20,8 @@
   check an admin turns on, whether a newer signed release is out;
   `sudo mohurd upgrade` installs it. The People page shows which app version
   each person runs, and an app too old for the server is asked to update.
+  The admin pages follow the system's light or dark scheme until the admin
+  picks one; the admin account keeps the choice.
 - **Desktop app**: join with an invite after verifying the organization, a
   contact list of colleagues and partners, one-to-one messages with delivery
   receipts, files up to 100 MB, an encrypted local vault protected by the
@@ -56,6 +58,11 @@
   are a wrong authenticator code and an eleventh try in a minute; the old
   password, recovery codes and sessions stop working. The Linux install lab
   runs the command with sudo against the sandboxed service.
+  The admin's colour scheme is kept with the account and the page is drawn
+  in it; before sign-in the browser's copy draws it only when it is one
+  cookie holding `light` or `dark`, and an unknown word, two cookies or
+  any other bytes follow the system. Unknown schemes and signed-out or
+  cross-site picks are refused, and a new password keeps the scheme.
   Tests use `*.e2e.test` names, so lab entries in a hosts file cannot collide.
   The Domain page offers the record's name for each zone the domain can be
   managed in, the registrable domain first; Check finds a record a provider

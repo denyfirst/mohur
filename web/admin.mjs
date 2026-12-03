@@ -47,8 +47,49 @@ function el(tag, attrs = {}, ...children) {
 
 function pill(text, kind) { return el('span', { class: 'pill', 'data-kind': kind }, text); }
 
+// initials gives one or two capital letters for a name.
+function initials(name) {
+  return name.trim().split(/\s+/).filter(Boolean).map((w) => [...w][0]).join('').slice(0, 2).toUpperCase() || '?';
+}
+
+// copyButton makes a small Copy button for the output with this id.
+function copyButton(id) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'glyph');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '#i-copy');
+  svg.append(use);
+  return el('button', { type: 'button', class: 'secondary small copy', 'data-copy': id }, svg, el('span', {}, 'Copy'));
+}
+
+// ── Look: light or dark ──────────────────────────────────────────────────
+// The scheme follows the system until the admin picks one. The choice is
+// kept with the admin account on the server, which writes it on <html>, so
+// the page arrives drawn in it.
+
+const root = document.documentElement;
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+const looksDark = () => (root.dataset.theme ? root.dataset.theme === 'dark' : systemDark.matches);
+
+function showLook() {
+  $('theme-toggle').setAttribute('aria-label', looksDark() ? 'Switch to the light colour scheme' : 'Switch to the dark colour scheme');
+}
+
+function setLook(look) {
+  if (look === 'light' || look === 'dark') root.dataset.theme = look; else delete root.dataset.theme;
+  showLook();
+}
+
 function when(unix) {
   return new Date(unix * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+// showCodes lists recovery codes one to an element, in groups of four, so
+// they can stand in columns; Copy still gives one code to a line.
+function showCodes(out, recovery) {
+  out.replaceChildren(...recovery.flatMap((c, i) => [i ? '\n' : '', el('span', {}, c.match(/.{1,4}/g).join('-'))]));
 }
 
 function drawQR(svg, rows) {
@@ -94,9 +135,13 @@ async function load() {
     return;
   }
   showOnly('workspace');
+  if ('look' in state) setLook(state.look);
   if (!pages[location.pathname]) history.replaceState(null, '', state.org && !state.org.dnsChecked ? '/domain' : '/');
-  $('rail-org').textContent = state.org ? `${state.org.name} · ${state.org.domain}` : '';
+  $('rail-org-name').textContent = state.org ? state.org.name : '';
+  $('rail-org-domain').textContent = state.org ? state.org.domain : '';
+  $('rail-org-mono').textContent = state.org ? initials(state.org.name).slice(0, 1) : '';
   $('rail-admin').textContent = state.admin;
+  $('rail-admin-mono').textContent = initials(state.admin).slice(0, 1);
   $('rail-domain-warn').hidden = Boolean(state.org && state.org.dnsChecked);
   openReports(state.openReports || 0);
   showUpdate(state.newerRelease || '');
@@ -162,6 +207,8 @@ async function overview() {
   const o = state.org;
   $('ov-name').textContent = o.name;
   $('ov-domain').textContent = o.domain;
+  $('ov-verified').textContent = o.dnsChecked ? 'Verified' : 'Not verified yet';
+  $('ov-verified').dataset.kind = o.dnsChecked ? 'good' : 'warn';
   $('ov-server').textContent = 'https://' + o.server;
   const [ppl, prt] = await Promise.all([api('people'), api('partners')]);
   const active = ppl.filter((p) => p.state === 'active').length;
@@ -175,6 +222,9 @@ async function overview() {
   step('ov-step-domain', Boolean(o.dnsChecked), o.dnsChecked ? 'Verified' : 'Not yet');
   step('ov-step-people', active > 0, active ? `${active} joined` : invited ? 'Invited' : 'Not yet');
   step('ov-step-partners', connected > 0, connected ? `${connected} connected` : waiting ? `${waiting} waiting` : 'Not yet');
+  const done = [Boolean(o.dnsChecked), active > 0, connected > 0].filter(Boolean).length;
+  $('ov-steps').dataset.done = String(done);
+  $('ov-progress').textContent = done === 3 ? 'All done' : `${done} of 3 done`;
   requests(prt);
 }
 
@@ -243,7 +293,6 @@ async function people() {
   ul.replaceChildren();
   $('people-empty').hidden = list.length > 0;
   for (const p of list) {
-    const initials = p.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
     const side = el('div', { class: 'row-side' });
     if (p.state === 'active') {
       // An app older than this server allows was last seen before an upgrade.
@@ -260,7 +309,7 @@ async function people() {
     const sub = p.state === 'active' ? `${p.address} · ${p.device}${app} · joined ${when(p.joined)}` : `${p.address} · invite works until ${when(p.inviteExpires)}`;
     const writes = el('span', { class: 'access-line' }, writesWith(p));
     if (choices.length) writes.append(el('button', { type: 'button', class: 'link-button', onclick: () => openPerson(p) }, 'Change partners'));
-    ul.append(el('li', { class: 'row' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, initials),
+    ul.append(el('li', { class: 'row' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(p.name)),
       el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), writes), side));
   }
 }
@@ -351,8 +400,8 @@ async function reports() {
       side.append(el('a', { class: 'button secondary small', href: r.aboutHere ? '/people' : '/partners', 'data-link': '' }, r.aboutHere ? 'People' : 'Partners'));
       side.append(el('button', { type: 'button', class: 'small', onclick: () => closeReport(r) }, 'Mark handled'));
     }
-    const li = el('li', { class: 'row' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, '!'), main, side);
-    if (!r.closed) li.dataset.attention = '';
+    const li = el('li', { class: 'row' }, el('span', { class: 'avatar flag', 'aria-hidden': 'true' }), main, side);
+    if (r.closed) li.dataset.closed = ''; else li.dataset.attention = '';
     ul.append(li);
   }
 }
@@ -413,7 +462,7 @@ async function partners() {
     const details = p.securityCode ? el('details', {}, el('summary', {}, 'Security code'),
       el('p', { class: 'help' }, 'Both admins see the same code. You do not need to compare it, but you can, on a call, for extra certainty.'),
       el('p', { class: 'code-groups' }, p.securityCode)) : null;
-    li.append(el('span', { class: 'avatar', 'aria-hidden': 'true' }, p.name.slice(0, 1).toUpperCase()),
+    li.append(el('span', { class: 'avatar org', 'aria-hidden': 'true' }, initials(p.name).slice(0, 1)),
       el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), access), side);
     if (details) li.append(details);
     ul.append(li);
@@ -483,24 +532,15 @@ function domain() {
   // registrable domain first.
   const shorts = o.recordShort || [];
   $('dom-short').replaceChildren(...shorts.map((s, i) => {
-    const li = document.createElement('li');
-    const lead = document.createElement('span');
-    lead.textContent = shorts.length > 1 ? `Where the provider manages ${s.zone}:` : 'That is:';
-    const out = document.createElement('output');
-    out.id = `dom-short-${i}`;
-    out.textContent = s.name;
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.className = 'secondary small';
-    copy.dataset.copy = out.id;
-    copy.textContent = 'Copy';
-    li.append(lead, out, copy);
-    return li;
+    const out = el('output', { id: `dom-short-${i}` }, s.name);
+    return el('li', {}, el('span', {}, shorts.length > 1 ? `Where the provider manages ${s.zone}:` : 'That is:'),
+      el('div', { class: 'copy-field' }, out, copyButton(out.id)));
   }));
   const ok = Boolean(o.dnsChecked);
-  $('dom-pill').textContent = ok ? 'Verified' : 'Not verified';
-  $('dom-pill').dataset.kind = ok ? 'good' : 'warn';
-  $('dom-status').textContent = ok ? `Last checked ${when(o.dnsChecked)}.` : 'Add the record, then press Check.';
+  $('dom-state').dataset.kind = ok ? 'good' : 'warn';
+  $('dom-pill').textContent = ok ? 'Verified' : 'Not verified yet';
+  $('dom-status').textContent = ok ? `Partners can find you. Last checked ${when(o.dnsChecked)}.` : 'Add the record below, then press Check.';
+  $('dom-check').className = ok ? 'secondary' : '';
 }
 
 function confirmAction(title, text, yes) {
@@ -530,9 +570,20 @@ function wire() {
     const copy = ev.target.closest('[data-copy]');
     if (copy) {
       navigator.clipboard.writeText($(copy.dataset.copy).textContent).then(() => {
-        const was = copy.textContent;
-        copy.textContent = 'Copied';
-        setTimeout(() => { copy.textContent = was; }, 1500);
+        // The words change in the button's span and the icon to a tick; a
+        // button of plain text changes its text.
+        const words = copy.querySelector('span') || copy;
+        const icon = copy.querySelector('use');
+        if (copy.dataset.copied === undefined) copy.dataset.was = words.textContent;
+        clearTimeout(copy.copyTimer);
+        copy.dataset.copied = '';
+        words.textContent = 'Copied';
+        if (icon) icon.setAttribute('href', '#i-check');
+        copy.copyTimer = setTimeout(() => {
+          words.textContent = copy.dataset.was;
+          if (icon) icon.setAttribute('href', '#i-copy');
+          delete copy.dataset.copied;
+        }, 1500);
       });
       return;
     }
@@ -576,7 +627,7 @@ function wire() {
       const res = await api('setup/finish', { ...f, code: setupCode });
       $('setup-details').hidden = true;
       $('setup-recovery').hidden = false;
-      $('recovery-list').textContent = res.recovery.map((c) => c.match(/.{1,4}/g).join('-')).join('\n');
+      showCodes($('recovery-list'), res.recovery);
       notice($('setup'), '');
     } catch (e) { notice($('setup'), e.message, 'bad'); }
   });
@@ -625,7 +676,7 @@ function wire() {
       const res = await api('reset/finish', { ...f, code: resetCode });
       $('reset-details').hidden = true;
       $('reset-recovery').hidden = false;
-      $('reset-recovery-list').textContent = res.recovery.map((c) => c.match(/.{1,4}/g).join('-')).join('\n');
+      showCodes($('reset-recovery-list'), res.recovery);
       notice($('reset'), '');
     } catch (e) {
       notice($('reset'), e.message, 'bad');
@@ -641,6 +692,22 @@ function wire() {
     history.replaceState(null, '', '/');
     load();
   });
+  $('theme-toggle').addEventListener('click', async (ev) => {
+    const button = ev.currentTarget;
+    const before = root.dataset.theme || '';
+    const next = looksDark() ? 'light' : 'dark';
+    button.dataset.turning = '';
+    setTimeout(() => { delete button.dataset.turning; }, 500);
+    setLook(next);
+    try {
+      await api('look', { look: next });
+    } catch (e) {
+      setLook(before);
+      notice(document.querySelector('.page:not([hidden])'), 'The colour scheme was not saved: ' + e.message, 'bad');
+    }
+  });
+  systemDark.addEventListener('change', showLook);
+  showLook();
   $('signout').addEventListener('click', async () => {
     await api('signout', {}).catch(() => {});
     await load();

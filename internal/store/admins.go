@@ -29,6 +29,40 @@ type Admin struct {
 	FactorWindow int64      `json:"factorWindow"`
 	FactorCount  int        `json:"factorCount"`
 	Created      int64      `json:"created"`
+	// Look is the colour scheme the admin picked: "light", "dark", or ""
+	// to follow the system.
+	Look string `json:"look,omitempty"`
+}
+
+// LookOK reports whether look is a colour scheme an admin can pick.
+func LookOK(look string) bool { return look == "" || look == "light" || look == "dark" }
+
+// AdminLook returns the colour scheme the admin picked, or "" to follow the
+// system. An unknown word in the record counts as no choice.
+func (s *Store) AdminLook(username string) string {
+	look := ""
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		if a, err := get[Admin](tx, bucketAdmins, username); err == nil && LookOK(a.Look) {
+			look = a.Look
+		}
+		return nil
+	})
+	return look
+}
+
+// SetAdminLook keeps the colour scheme the admin picked with the account.
+func (s *Store) SetAdminLook(username, look string) error {
+	if !LookOK(look) {
+		return ErrRefused
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		a, err := get[Admin](tx, bucketAdmins, username)
+		if err != nil {
+			return err
+		}
+		a.Look = look
+		return put(tx, bucketAdmins, a.Username, a)
+	})
 }
 
 // MinPassword is the shortest admin password accepted.

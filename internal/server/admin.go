@@ -127,6 +127,7 @@ func (s *Server) adminState(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"setup": !s.st.HasAdmin()}
 	if user, ok := s.adminSession(r); ok {
 		out["admin"] = user
+		out["look"] = s.st.AdminLook(user)
 		out["recoveryLeft"] = s.st.RecoveryLeft(user)
 		out["openReports"] = s.openReports()
 		if v := s.newerRelease(); v != "" {
