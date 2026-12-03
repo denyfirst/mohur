@@ -248,8 +248,9 @@ follow after 2, 5 and 15 minutes, an hour, then three and six hours. They
 never make more than four failed checks of the name in an hour, as Let's
 Encrypt refuses new orders after five, and a limit Let's Encrypt reports is
 waited out between attempts, never inside one. Both are remembered across a
-restart; otherwise a restart asks again at once, so an operator who fixed the
-cause need not wait. Mohur does not use `autocert` for this: it drops the
+restart, and a restart under either asks as soon as it ends, at the time its
+log gives. Otherwise a restart asks again at once, so an operator who fixed
+the cause need not wait. Mohur does not use `autocert` for this: it drops the
 reason a check failed, opens a second order after each failure, and holds a
 connection while it asks, which together hid a closed port and used up Let's
 Encrypt's limit on the first real install.
