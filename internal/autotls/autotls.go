@@ -128,7 +128,7 @@ type Manager struct {
 	token *tls.Certificate // answers Let's Encrypt's check while one runs
 
 	// Run's alone.
-	started    bool // the first step after a start has been made
+	started    bool // since the start, an attempt was made or the certificate was ready
 	registered bool // Let's Encrypt knows the account key
 }
 
@@ -222,23 +222,26 @@ func (m *Manager) Run(ctx context.Context) {
 // It logs the outcome and returns when to look again.
 func (m *Manager) step(ctx context.Context) time.Duration {
 	first := !m.started
-	m.started = true
 	now := time.Now()
 	leaf := m.leaf()
 	if leaf != nil && now.Before(renewAt(leaf)) {
 		if first {
 			m.log.Info("certificate ready", "name", m.name, "until", day(leaf.NotAfter))
 		}
+		m.started = true
 		return min(24*time.Hour, renewAt(leaf).Sub(now))
 	}
 
 	p := m.pace()
-	// The first step after a start asks at once, so a restart tries again
-	// after the cause is fixed; Let's Encrypt's limits still hold.
+	// The first attempt after a start is made at once, so a restart tries
+	// again after the cause is fixed; Let's Encrypt's limits still hold. Until
+	// that attempt is made, a start stays a start: the time the log gives is
+	// the time Mohur asks.
 	if wait := p.wait(now, m.waits, first); wait > 0 {
 		m.failed(leaf, wait, p.Problem+" Mohur asks Let's Encrypt again at "+now.Add(wait).UTC().Format("15:04")+" UTC.", "")
 		return wait
 	}
+	m.started = true
 
 	m.log.Info("asking Let's Encrypt for a certificate", "name", m.name)
 	err := m.obtain(ctx)
