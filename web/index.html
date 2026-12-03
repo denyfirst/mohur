@@ -26,10 +26,16 @@
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 4.5h3.5a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H14"/><path d="M10 8l-4 4 4 4M6 12h9"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/></symbol>
   <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13"/><path d="M17.5 13.5v4a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2.8 19 5.5v5.7c0 4.4-2.9 8.1-7 9.6-4.1-1.5-7-5.2-7-9.6V5.5z"/><rect x="9" y="11" width="6" height="4.6" rx="1"/><path d="M10.2 11V9.6a1.8 1.8 0 0 1 3.6 0V11"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-system" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2M12 19.2v2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M2.8 12h2M19.2 12h2M5.5 18.5l1.4-1.4M17.1 6.9l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1z"/></symbol>
 </svg>
 
 <!-- First start: one card in the middle of the page. -->
 <main class="lone" id="setup" hidden>
+  <div class="cipher" aria-hidden="true"></div>
   <p class="mark"><span class="wordmark">mohur<span class="wordmark-stop">.</span></span></p>
   <ol class="stepper" aria-label="Setup">
     <li><span class="stepper-n">1</span>Setup code</li>
@@ -65,7 +71,7 @@
       <p class="help">Scan this with an authenticator app, then enter the six-digit code it shows.</p>
       <div class="qr-box"><svg id="setup-qr" class="qr" role="img" aria-label="Authenticator QR code"></svg><div class="seed-box"><span class="seed-label">Cannot scan it? Type this key:</span><output id="setup-seed" class="seed"></output></div></div>
       <label for="setup-totp">Six-digit code</label>
-      <input id="setup-totp" class="code-input" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+      <div class="code-boxes" data-filled="0"><input id="setup-totp" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" spellcheck="false" required><span></span><span></span><span></span><span></span><span></span><span></span></div>
       <button type="submit">Finish setup</button>
     </form>
   </section>
@@ -76,29 +82,47 @@
     <div class="actions"><button type="button" class="secondary copy" data-copy="recovery-list"><svg class="glyph" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button><button type="button" id="recovery-done">I saved them</button></div>
   </section>
   <p class="notice" role="status" data-notice></p>
+  <footer class="lone-foot"><p class="secure-note"><svg class="glyph" aria-hidden="true"><use href="#i-lock"/></svg>End-to-end encrypted. This server cannot read messages or files.</p><p class="colophon">by <span class="org"><span class="org-deny">deny</span>first<span class="brand-stop">.</span></span></p></footer>
 </main>
 
+<!--
+  Sign in: the name and password, then the code on its own step. All three
+  go to the server together, once, so the page never learns whether the
+  password alone was right.
+-->
 <main class="lone" id="signin" hidden>
+  <div class="cipher" aria-hidden="true"></div>
   <p class="mark"><span class="wordmark">mohur<span class="wordmark-stop">.</span></span></p>
   <section class="card">
-    <h1>Sign in</h1>
-    <form id="signin-form">
-      <label for="signin-user">Admin name</label>
-      <input id="signin-user" name="username" autocomplete="username" spellcheck="false" required>
-      <label for="signin-password">Password</label>
-      <input id="signin-password" name="password" type="password" autocomplete="current-password" required>
-      <label for="signin-code">Code from your authenticator</label>
-      <input id="signin-code" class="code-input" name="code" autocomplete="one-time-code" spellcheck="false" required>
-      <p class="help">Lost your phone? Enter one of your recovery codes instead.</p>
-      <button type="submit">Sign in</button>
+    <form id="signin-form" data-step="1" data-code="phone">
+      <div id="signin-step-1">
+        <h1>Sign in</h1>
+        <label for="signin-user">Admin name</label>
+        <input id="signin-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        <label for="signin-password">Password</label>
+        <input id="signin-password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit">Continue</button>
+      </div>
+      <div id="signin-step-2" hidden>
+        <button type="button" class="back-chip" id="signin-back"><svg class="glyph" aria-hidden="true"><use href="#i-back"/></svg><span id="signin-who"></span></button>
+        <span class="step-icon" aria-hidden="true"><svg class="glyph"><use href="#i-shield"/></svg></span>
+        <h1><span class="phone-words">Enter your code</span><span class="recovery-words">Enter a recovery code</span></h1>
+        <p class="hint"><span class="phone-words">The six-digit code your authenticator app shows now.</span><span class="recovery-words">One of the codes you saved at setup. Each works once.</span></p>
+        <label for="signin-code" class="visually-hidden">Code</label>
+        <div class="code-boxes" data-filled="0"><input id="signin-code" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="24" autocapitalize="characters" spellcheck="false" required disabled><span></span><span></span><span></span><span></span><span></span><span></span></div>
+        <button type="submit">Sign in</button>
+        <p class="code-foot"><span class="phone-words">Phone not at hand?</span> <button type="button" class="link-button code-switch"><span class="phone-words">Use a recovery code</span><span class="recovery-words">Use the code from your app</span></button></p>
+      </div>
     </form>
   </section>
   <p class="notice" role="status" data-notice></p>
   <p class="below"><a class="link-button" href="/reset" id="reset-open">Forgot your password?</a></p>
+  <footer class="lone-foot"><p class="secure-note"><svg class="glyph" aria-hidden="true"><use href="#i-lock"/></svg>End-to-end encrypted. This server cannot read messages or files.</p><p class="colophon">by <span class="org"><span class="org-deny">deny</span>first<span class="brand-stop">.</span></span></p></footer>
 </main>
 
 <!-- Forgotten password, or lost phone and recovery codes: whoever runs the server lets the admin back in. -->
 <main class="lone" id="reset" hidden>
+  <div class="cipher" aria-hidden="true"></div>
   <p class="mark"><span class="wordmark">mohur<span class="wordmark-stop">.</span></span></p>
   <ol class="stepper" aria-label="New password">
     <li><span class="stepper-n">1</span>Reset code</li>
@@ -128,7 +152,7 @@
       <p class="help">Scan this with your authenticator app, then enter the six-digit code it shows. The old entry for this server stops working; you can delete it.</p>
       <div class="qr-box"><svg id="reset-qr" class="qr" role="img" aria-label="Authenticator QR code"></svg><div class="seed-box"><span class="seed-label">Cannot scan it? Type this key:</span><output id="reset-seed" class="seed"></output></div></div>
       <label for="reset-totp">Six-digit code</label>
-      <input id="reset-totp" class="code-input" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+      <div class="code-boxes" data-filled="0"><input id="reset-totp" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" spellcheck="false" required><span></span><span></span><span></span><span></span><span></span><span></span></div>
       <button type="submit">Save and sign in</button>
     </form>
   </section>
@@ -140,6 +164,7 @@
   </section>
   <p class="notice" role="status" data-notice></p>
   <p class="below" id="reset-below"><a class="link-button" href="/signin" id="reset-back">Back to sign in</a></p>
+  <footer class="lone-foot"><p class="secure-note"><svg class="glyph" aria-hidden="true"><use href="#i-lock"/></svg>End-to-end encrypted. This server cannot read messages or files.</p><p class="colophon">by <span class="org"><span class="org-deny">deny</span>first<span class="brand-stop">.</span></span></p></footer>
 </main>
 
 <!-- Signed in: the rail and one page beside it. -->
@@ -161,22 +186,32 @@
       <a class="rail-item" href="/reports" data-link data-page="reports"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></svg>Reports<span class="count" id="rail-reports" hidden></span></a>
       <a class="rail-item" href="/server" data-link data-page="server"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5"/><path d="M7 7.25h.01M7 16.75h.01"/></svg>Server<span class="dot-warn" id="rail-update" hidden title="A newer release is out"></span></a>
       <div class="rail-foot">
-        <div class="who">
-          <span class="monogram round" id="rail-admin-mono" aria-hidden="true"></span>
-          <span class="who-text"><strong id="rail-admin"></strong><span>Admin</span></span>
-          <button type="button" class="ghost icon theme-toggle" id="theme-toggle" aria-label="Switch to the dark colour scheme"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><g class="theme-sun"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.6 12h2.2M19.2 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></g><path class="theme-moon" d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1z"/></svg></button>
+        <div class="look" role="group" aria-labelledby="look-label">
+          <span class="look-label" id="look-label">Theme</span>
+          <span class="look-buttons">
+            <button type="button" class="look-button" data-look="" aria-pressed="true" title="Follow the system"><svg class="glyph" aria-hidden="true"><use href="#i-system"/></svg><span class="visually-hidden">Follow the system</span></button>
+            <button type="button" class="look-button" data-look="light" aria-pressed="false" title="Light"><svg class="glyph" aria-hidden="true"><use href="#i-sun"/></svg><span class="visually-hidden">Light</span></button>
+            <button type="button" class="look-button" data-look="dark" aria-pressed="false" title="Dark"><svg class="glyph" aria-hidden="true"><use href="#i-moon"/></svg><span class="visually-hidden">Dark</span></button>
+          </span>
         </div>
-        <button type="button" class="ghost signout" id="signout"><svg class="glyph" aria-hidden="true"><use href="#i-out"/></svg>Sign out</button>
-        <p class="colophon">by <span class="org">denyfirst<span class="brand-stop">.</span></span></p>
+        <div class="account">
+          <span class="avatar" id="rail-admin-mono" aria-hidden="true"></span>
+          <span class="who-text"><strong id="rail-admin"></strong><span>Admin</span></span>
+          <button type="button" class="ghost icon" id="signout" title="Sign out"><svg class="glyph" aria-hidden="true"><use href="#i-out"/></svg><span class="visually-hidden">Sign out</span></button>
+        </div>
+        <p class="colophon">by <span class="org"><span class="org-deny">deny</span>first<span class="brand-stop">.</span></span></p>
       </div>
     </div>
   </nav>
 
   <main class="page" id="page-overview" hidden>
     <header class="hero">
+      <div class="cipher" aria-hidden="true"></div>
+      <span class="hero-seal" aria-hidden="true"><svg class="glyph"><use href="#i-lock"/></svg></span>
       <p class="eyebrow">Overview</p>
       <h1 id="ov-name"></h1>
       <p class="hero-meta"><span class="chip"><svg class="glyph" aria-hidden="true"><use href="#i-globe"/></svg><span id="ov-domain"></span></span><span class="pill" id="ov-verified"></span></p>
+      <p class="secure-line"><svg class="glyph" aria-hidden="true"><use href="#i-shield"/></svg>Messages and files are end-to-end encrypted on people's devices.</p>
     </header>
     <p class="notice" role="status" data-notice></p>
     <a class="update-banner" href="/server" data-link id="ov-update" hidden><svg class="glyph" aria-hidden="true"><use href="#i-up"/></svg><span id="ov-update-text"></span><span class="go">How to update<svg class="glyph" aria-hidden="true"><use href="#i-arrow"/></svg></span></a>
@@ -184,9 +219,9 @@
       <div class="section-head"><h2 id="ov-steps-title">Getting started</h2><span class="sub" id="ov-progress"></span></div>
       <div class="progress" aria-hidden="true"><span></span></div>
       <div class="steps">
-        <a class="step-card" href="/domain" data-link id="ov-step-domain"><span class="step-top"><span class="step-n">1</span><span class="pill" data-pill></span></span><strong>Publish your domain record</strong><span class="sub">Partners find and verify you with it.</span></a>
-        <a class="step-card" href="/people" data-link id="ov-step-people"><span class="step-top"><span class="step-n">2</span><span class="pill" data-pill></span></span><strong>Invite your people</strong><span class="sub">They join with the Mohur app.</span></a>
-        <a class="step-card" href="/partners" data-link id="ov-step-partners"><span class="step-top"><span class="step-n">3</span><span class="pill" data-pill></span></span><strong>Connect a partner</strong><span class="sub">Enter their domain. They accept.</span></a>
+        <a class="step-card" href="/domain" data-link id="ov-step-domain"><span class="step-top"><span class="step-n"><span class="step-num">1</span><svg class="glyph step-check" aria-hidden="true"><use href="#i-check"/></svg></span><span class="pill" data-pill></span></span><strong>Publish your domain record</strong><span class="sub">Partners find and verify you with it.</span></a>
+        <a class="step-card" href="/people" data-link id="ov-step-people"><span class="step-top"><span class="step-n"><span class="step-num">2</span><svg class="glyph step-check" aria-hidden="true"><use href="#i-check"/></svg></span><span class="pill" data-pill></span></span><strong>Invite your people</strong><span class="sub">They join with the Mohur app.</span></a>
+        <a class="step-card" href="/partners" data-link id="ov-step-partners"><span class="step-top"><span class="step-n"><span class="step-num">3</span><svg class="glyph step-check" aria-hidden="true"><use href="#i-check"/></svg></span><span class="pill" data-pill></span></span><strong>Connect a partner</strong><span class="sub">Enter their domain. They accept.</span></a>
       </div>
     </section>
     <section class="facts" aria-label="At a glance">

@@ -70,16 +70,45 @@ function copyButton(id) {
 // the page arrives drawn in it.
 
 const root = document.documentElement;
-const systemDark = matchMedia('(prefers-color-scheme: dark)');
-const looksDark = () => (root.dataset.theme ? root.dataset.theme === 'dark' : systemDark.matches);
 
 function showLook() {
-  $('theme-toggle').setAttribute('aria-label', looksDark() ? 'Switch to the light colour scheme' : 'Switch to the dark colour scheme');
+  const look = root.dataset.theme || '';
+  for (const b of document.querySelectorAll('.look-button')) b.setAttribute('aria-pressed', String(b.dataset.look === look));
 }
 
 function setLook(look) {
   if (look === 'light' || look === 'dark') root.dataset.theme = look; else delete root.dataset.theme;
   showLook();
+}
+
+// fillCipher fills each .cipher with random bytes in hex: what an encrypted
+// message looks like to this server. Ornament only; nothing is kept.
+function fillCipher() {
+  for (const box of document.querySelectorAll('.cipher')) {
+    const bytes = crypto.getRandomValues(new Uint8Array(1600));
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 2) text += bytes[i].toString(16).padStart(2, '0') + bytes[i + 1].toString(16).padStart(2, '0') + ' ';
+    box.textContent = text;
+  }
+}
+
+// ── Codes ────────────────────────────────────────────────────────────────
+// Six boxes follow one field: digits only, the next box lit. Where a code
+// signs in ([data-code]), the form goes as the sixth digit arrives, typed,
+// pasted or filled in, and a letter turns the boxes into one plain field for
+// a recovery code, as the switch under them does. Setup and reset keep their
+// own button. As in Keybash.
+
+function codeMode(holder, mode) {
+  const field = holder.querySelector('.code-boxes > input');
+  holder.dataset.code = mode;
+  field.inputMode = mode === 'recovery' ? 'text' : 'numeric';
+  clearCode(field);
+}
+
+function clearCode(field) {
+  field.value = '';
+  field.parentElement.dataset.filled = '0';
 }
 
 function when(unix) {
@@ -633,18 +662,68 @@ function wire() {
   });
   $('recovery-done').addEventListener('click', () => { history.replaceState(null, '', '/domain'); load(); });
 
-  $('signin-form').addEventListener('submit', async (ev) => {
+  for (const field of document.querySelectorAll('.code-boxes > input')) {
+    field.addEventListener('input', (ev) => {
+      const holder = field.closest('[data-code]');
+      if (holder && holder.dataset.code === 'recovery') return;
+      if (holder && /[A-Za-z]/.test(field.value)) {
+        const typed = field.value.trim();
+        codeMode(holder, 'recovery');
+        field.value = typed;
+        return;
+      }
+      const digits = field.value.replace(/\D/g, '').slice(0, 6);
+      if (field.value !== digits) field.value = digits;
+      field.parentElement.dataset.filled = String(digits.length);
+      if (holder && digits.length === 6 && !(ev.inputType || '').startsWith('delete')) field.form.requestSubmit();
+    });
+  }
+  for (const b of document.querySelectorAll('.code-switch')) {
+    b.addEventListener('click', () => {
+      const holder = b.closest('[data-code]');
+      codeMode(holder, holder.dataset.code === 'recovery' ? 'phone' : 'recovery');
+      holder.querySelector('.code-boxes > input').focus();
+    });
+  }
+
+  // Sign in: the name and password, then the code on a step of its own. The
+  // three go to the server together, once: nothing tells the page whether
+  // the password alone was right.
+  const signin = $('signin-form');
+  const signinStep = (n) => {
+    signin.dataset.step = String(n);
+    $('signin-step-1').hidden = n !== 1;
+    $('signin-step-2').hidden = n !== 2;
+    $('signin-code').disabled = n !== 2;
+    codeMode(signin, 'phone');
+  };
+  signin.addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    if (signin.dataset.step !== '2') {
+      notice($('signin'), '');
+      $('signin-who').textContent = $('signin-user').value.trim();
+      signinStep(2);
+      $('signin-code').focus();
+      return;
+    }
     try {
-      await api('signin', Object.fromEntries(new FormData(ev.target)));
-      ev.target.reset();
+      await api('signin', { username: $('signin-user').value, password: $('signin-password').value, code: $('signin-code').value.trim() });
+      signin.reset();
+      signinStep(1);
       notice($('signin'), '');
       history.replaceState(null, '', '/');
       await load();
     } catch (e) {
       notice($('signin'), e.message, 'bad');
-      $('signin-code').value = '';
+      clearCode($('signin-code'));
+      $('signin-code').focus();
     }
+  });
+  $('signin-back').addEventListener('click', () => {
+    $('signin-password').value = '';
+    notice($('signin'), '');
+    signinStep(1);
+    $('signin-password').focus();
   });
   for (const [id, path] of [['reset-open', '/reset'], ['reset-back', '/signin']]) {
     $(id).addEventListener('click', (ev) => {
@@ -680,36 +759,39 @@ function wire() {
       notice($('reset'), '');
     } catch (e) {
       notice($('reset'), e.message, 'bad');
-      $('reset-totp').value = '';
+      clearCode($('reset-totp'));
     }
   });
   $('reset-done').addEventListener('click', () => {
     resetCode = '';
     for (const f of ['reset-code-form', 'reset-form']) $(f).reset();
+    clearCode($('reset-totp'));
     $('reset-recovery-list').textContent = '';
     $('reset-recovery').hidden = true;
     $('reset-code').hidden = false;
     history.replaceState(null, '', '/');
     load();
   });
-  $('theme-toggle').addEventListener('click', async (ev) => {
-    const button = ev.currentTarget;
-    const before = root.dataset.theme || '';
-    const next = looksDark() ? 'light' : 'dark';
-    button.dataset.turning = '';
-    setTimeout(() => { delete button.dataset.turning; }, 500);
-    setLook(next);
-    try {
-      await api('look', { look: next });
-    } catch (e) {
-      setLook(before);
-      notice(document.querySelector('.page:not([hidden])'), 'The colour scheme was not saved: ' + e.message, 'bad');
-    }
-  });
-  systemDark.addEventListener('change', showLook);
+  for (const b of document.querySelectorAll('.look-button')) {
+    b.addEventListener('click', async () => {
+      const before = root.dataset.theme || '';
+      const next = b.dataset.look;
+      if (next === before) return;
+      setLook(next);
+      try {
+        await api('look', { look: next });
+      } catch (e) {
+        setLook(before);
+        notice(document.querySelector('.page:not([hidden])'), 'The colour scheme was not saved: ' + e.message, 'bad');
+      }
+    });
+  }
   showLook();
+  fillCipher();
   $('signout').addEventListener('click', async () => {
     await api('signout', {}).catch(() => {});
+    signin.reset();
+    signinStep(1);
     await load();
   });
 

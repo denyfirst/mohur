@@ -8,7 +8,8 @@
   and renews itself, or the organization's own; first-run setup with a
   one-time code that only root can read and that never goes to the log,
   admin sign-in
-  with password and authenticator code, an admin reset by the server's
+  with password and authenticator code, the code asked on a step of its own
+  and all three checked together, an admin reset by the server's
   operator (`mohurd reset-admin`) for a forgotten password, the domain record
   with its name as DNS providers want it typed, and its **Check**, which also
   says when a provider put the domain on the name twice,
@@ -21,7 +22,7 @@
   `sudo mohurd upgrade` installs it. The People page shows which app version
   each person runs, and an app too old for the server is asked to update.
   The admin pages follow the system's light or dark scheme until the admin
-  picks one; the admin account keeps the choice.
+  picks light, dark or the system again; the admin account keeps the choice.
 - **Desktop app**: join with an invite after verifying the organization, a
   contact list of colleagues and partners, one-to-one messages with delivery
   receipts, files up to 100 MB, an encrypted local vault protected by the

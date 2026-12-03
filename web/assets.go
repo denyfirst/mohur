@@ -7,7 +7,7 @@ import (
 	"net/http"
 )
 
-//go:embed index.html mohur.css admin.mjs favicon.svg rosette.svg schibsted-grotesk.woff2
+//go:embed index.html mohur.css admin.mjs favicon.svg schibsted-grotesk.woff2
 var files embed.FS
 
 // Page is the one admin document.
