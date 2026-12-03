@@ -1,6 +1,6 @@
 # Status
 
-2 December 2026. v0.1.1 is released; no users yet.
+3 December 2026. v0.1.3 is released; no users yet.
 
 ## Works, with tests
 
@@ -19,7 +19,9 @@
   between servers. Apps hear of changes to people and partners at once.
   A Server page shows the running version and, on Check now or a daily
   check an admin turns on, whether a newer signed release is out;
-  `sudo mohurd upgrade` installs it. The People page shows which app version
+  `sudo mohurd upgrade` installs it. The server copies its database every
+  day and keeps the newest seven, which the Server page shows;
+  `sudo mohurd restore` puts one back. The People page shows which app version
   each person runs, and an app too old for the server is asked to update.
   The admin pages follow the system's light or dark scheme until the admin
   picks light, dark or the system again; the admin account keeps the choice.
@@ -150,6 +152,25 @@
   a file too many or missing; a list line that is not a hash; a published
   release; a checkout that is not the tag; and a signature `.allowed_signers`
   does not accept. It runs in Windows PowerShell and on Linux.
+  Backups: a copy is made only after setup and then once a day, while the
+  server keeps working, and a copy named after now, from a clock once ahead,
+  does not stop them; it checks out only with its own instance key; it
+  never replaces a copy, never goes through a link or into a file in the
+  folder's place, and is not made when the disk would be left too full; one
+  that does not check out, or was cut short, is removed; the newest seven
+  stay and other files are left alone. Only a whole copy of a set-up Mohur
+  database is put back: an empty, random, cut-short or damaged file, a
+  damaged meta page, meta pages without a page size, a freelist that is
+  damaged, cut short or counts past its pages, a damaged root page, a bucket
+  that points past the end of the file, a database before setup, a folder
+  and a link are refused, without a crash and without a file left open.
+  `mohurd restore` refuses without sudo, while `mohurd` runs, for another
+  server's copy and without the instance key, and then changes nothing; it
+  keeps the database it replaces, drops one-time prekeys and keeps files in
+  transit in step with the records. The install lab checks the first copy
+  after a start and its modes, those refusals, a restore on the same server,
+  and one on a new server where the admin signs in with the password and
+  authenticator from before.
 - **Sabotage**: each of those checks was switched off in turn and a test
   failed every time, except the sender-domain check on delivery, which the
   device-certificate check already covers. The 17 partner-access and
@@ -164,25 +185,23 @@
   A sabotage that no longer builds is not counted. The 5 domain-name checks
   and the 10 setup-code and install-folder checks (the file's mode on Linux)
   were switched off the same way, and each was caught.
+  The 34 backup and restore checks, and 8 more on Linux (files left open,
+  the lock, links, modes, the free room and sudo), were switched off the
+  same way, and each was caught.
 
 ## Not yet
 
-- A test on two separate machines with real domains (the install script and
-  its Linux lab are done; see [INSTALL.md](INSTALL.md)). The automatic
-  certificate has been tested against a test ACME server, not yet against
-  Let's Encrypt itself.
+- A test on two separate machines with real domains, messaging between two
+  organizations. One server on a real domain runs each release: it got its
+  certificate from Let's Encrypt, its domain record checks out, and it was
+  upgraded from v0.1.0 to v0.1.1 with `sudo mohurd upgrade`, keeping its
+  certificate and data.
 - A proxy in front of the server.
 - A Microsoft Store listing. The Windows package (MSIX) builds and installs;
   see [packaging/windows](../packaging/windows/README.md). Updates will come
   from the Store. Still needed: the privacy page and terms on denyfirst's
   website, a test organization for Microsoft's testers, and published hashes
   of each release's files, so the Store build can be compared with a rebuild.
-- An upgrade from one published release to the next. v0.1.0 was made the
-  way [RELEASING.md](RELEASING.md) describes, after a dry run (v0.1.0-rc1):
-  built from its tag in public, checked, rebuilt and signed on the
-  maintainer's machine, and rebuilt again by Reproduce. The server's update
-  check and `mohurd upgrade` are tested, but have no newer release to find
-  yet.
 - New signed prekeys over time (the first ones are kept), and a server-side
   retry queue for an unreachable partner (the app retries today).
 - More than one device per person, mobile apps, groups.

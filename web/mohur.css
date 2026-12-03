@@ -156,7 +156,7 @@ p { margin: 0 0 12px; }
 .glyph { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .hint { max-width: 42rem; font-size: 15px; color: var(--ink-soft); text-wrap: pretty; }
 .help { max-width: 42rem; margin: 8px 0 0; font-size: 14px; color: var(--ink-faint); }
-.hint code, .help code { padding: 1px 6px; font-family: var(--mono); font-size: 13px; color: var(--ink); background: var(--well); border: 1px solid var(--rule); border-radius: 6px; overflow-wrap: anywhere; }
+.hint code, .help code, .fine-print code { padding: 1px 6px; font-family: var(--mono); font-size: 13px; color: var(--ink); background: var(--well); border: 1px solid var(--rule); border-radius: 6px; overflow-wrap: anywhere; }
 .sub { display: block; font-size: 14px; color: var(--ink-faint); }
 .mono { font-family: var(--mono); font-size: 14px; overflow-wrap: anywhere; }
 .lead { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
@@ -614,6 +614,7 @@ details[open] > summary::before { transform: rotate(45deg) translate(-2px, -1px)
 .stats dd { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .stats dd .sub { font-size: 14px; font-weight: 400; letter-spacing: 0; }
 .status-line { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: center; }
+.backup-card .notice { box-shadow: none; }
 .toggle { display: inline-flex; gap: 12px; align-items: center; margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); cursor: pointer; }
 
 /* ── Dialogs ──────────────────────────────────────────────────────────── */

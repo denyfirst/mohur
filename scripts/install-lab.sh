@@ -2,10 +2,11 @@
 # Installs mohurd with scripts/install.sh on this Linux host, as an operator
 # would, then checks it: refusals, file modes, a setup code kept out of the
 # log, HTTPS, the systemd sandbox, a whole setup through the API, an upgrade
-# that keeps everything, and a new host installed with the lines in
-# docs/INSTALL.md, whose certificate comes from Let's Encrypt, and the lines
-# pasted again. CI runs it on fresh x86-64 and arm64 runners; do not run it on
-# a host that matters (it uses sudo).
+# that keeps everything, the daily copy, a restore on the same host and on a
+# new one with the instance key kept apart, and a new host installed with the
+# lines in docs/INSTALL.md, whose certificate comes from Let's Encrypt, and
+# the lines pasted again. CI runs it on fresh x86-64 and arm64 runners; do
+# not run it on a host that matters (it uses sudo).
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
@@ -94,7 +95,7 @@ systemctl is-active --quiet mohurd || fail 'reset-admin stopped the service'
 
 echo '--- setup, invite, join, sign-in and reset through the sandboxed service'
 grep -q mohur.ci.test /etc/hosts || echo '127.0.0.1 mohur.ci.test' | sudo tee -a /etc/hosts >/dev/null
-MOHUR_LAB_URL="${url}" MOHUR_LAB_CA="${work}/cert.pem" MOHUR_LAB_CODE="${code}" MOHUR_LAB_RESET="${reset}" \
+MOHUR_LAB_URL="${url}" MOHUR_LAB_CA="${work}/cert.pem" MOHUR_LAB_CODE="${code}" MOHUR_LAB_RESET="${reset}" MOHUR_LAB_SEED="${work}/seed" \
   go test -tags=installlab -run '^TestInstalledServer$' -count=1 -v ./internal/server/ > "${work}/flow.out" 2>&1 \
   || { cat "${work}/flow.out" >&2; fail 'the setup flow failed'; }
 grep -q -- '--- PASS: TestInstalledServer' "${work}/flow.out" || { cat "${work}/flow.out" >&2; fail 'the setup flow did not run'; }
@@ -106,10 +107,78 @@ before_key="$(sudo sha256sum /etc/mohur/instance.key)"
 expect_refusal 'Mohur is already installed here, so nothing was changed' --binary="${work}/mohurd" --server=mohur.ci.test
 grep -q 'run sudo mohurd upgrade' "${work}/out" || { cat "${work}/out" >&2; fail 'the refusal does not say how to upgrade'; }
 if grep -q 'Encrypt' "${work}/out"; then cat "${work}/out" >&2; fail 'a server with its own certificate was told about Let'\''s Encrypt'; fi
+# Copies made before now may predate the admin reset; the restores below
+# want one made after this restart.
+sudo rm -rf /var/lib/mohur/backups
 sudo sh scripts/install.sh --binary="${work}/mohurd"
 test "$(sudo sha256sum /etc/mohur/instance.key)" = "${before_key}" || fail 'the upgrade changed the instance key'
 test "$(curl_lab -o /dev/null -w '%{http_code}' "${url}/.well-known/mohur")" = 200 || fail 'the organization is gone after the upgrade'
 sudo test ! -e /var/lib/mohur/setup-code || fail 'a setup code file after a restart with an admin'
+
+echo '--- daily copies of the database'
+# The first copy comes a minute after a start with an admin, here the
+# upgrade's restart.
+i=0
+until sudo sh -c 'ls /var/lib/mohur/backups/mohur-*.db' >/dev/null 2>&1; do
+  i=$((i + 1)); test "${i}" -le 150 || fail 'no copy within 150 seconds of a start'
+  sleep 1
+done
+copy="$(sudo sh -c 'ls /var/lib/mohur/backups/mohur-*.db' | tail -n 1)"
+check_mode /var/lib/mohur/backups '700 mohur mohur'
+check_mode "${copy}" '600 mohur mohur'
+sudo journalctl -u mohurd.service --no-pager -o cat | grep -q 'backup copy made' || fail 'the log does not say a copy was made'
+if sudo ls -A /var/lib/mohur/backups | grep -q '^\.mohur-partial-'; then fail 'a copy cut short is left'; fi
+
+echo '--- restore: only with sudo, only while mohurd is stopped, only a copy'
+wait_https() {
+  i=0
+  until test "$(curl_lab -o /dev/null -w '%{http_code}' "${url}/.well-known/mohur" 2>/dev/null)" = 200; do
+    i=$((i + 1)); test "${i}" -le 30 || fail 'mohurd did not serve its organization after a start'
+    sleep 1
+  done
+}
+doc="$(curl_lab "${url}/.well-known/mohur")"
+if /usr/local/bin/mohurd restore "${copy}" > "${work}/restore.out" 2>&1; then fail 'restore worked without sudo'; fi
+grep -q 'run it with sudo' "${work}/restore.out" || { cat "${work}/restore.out" >&2; fail 'restore without sudo did not say why'; }
+if sudo /usr/local/bin/mohurd restore "${copy}" > "${work}/restore.out" 2>&1; then fail 'restore worked while mohurd runs'; fi
+grep -q 'Stop it first: sudo systemctl stop mohurd' "${work}/restore.out" || { cat "${work}/restore.out" >&2; fail 'restore while running did not say what to do'; }
+sudo systemctl stop mohurd
+db="$(sudo sha256sum /var/lib/mohur/mohur.db)"
+printf 'not a database\n' > "${work}/notes.db"
+if sudo /usr/local/bin/mohurd restore "${work}/notes.db" > "${work}/restore.out" 2>&1; then fail 'restore took a file that is no copy'; fi
+grep -q 'so nothing was changed' "${work}/restore.out" || { cat "${work}/restore.out" >&2; fail 'a refused restore did not say nothing changed'; }
+test "$(sudo sha256sum /var/lib/mohur/mohur.db)" = "${db}" || fail 'a refused restore changed the database'
+
+echo '--- restore on the same server'
+sudo /usr/local/bin/mohurd restore "${copy}" | tee "${work}/restore.out"
+grep -q 'The copy of CI LLC (ci.test) is back in place' "${work}/restore.out" || fail 'restore did not say what it put back'
+check_mode /var/lib/mohur/mohur.db '600 mohur mohur'
+sudo sh -c 'ls /var/lib/mohur/mohur.db.before-restore-*' >/dev/null 2>&1 || fail 'the replaced database is not kept'
+sudo systemctl start mohurd
+wait_https
+test "$(curl_lab "${url}/.well-known/mohur")" = "${doc}" || fail 'the organization changed with the restore'
+
+echo '--- restore on a new server, with the instance key kept apart from the copy'
+sudo install -m 0600 "${copy}" "${work}/kept.db"
+sudo install -m 0600 /etc/mohur/instance.key "${work}/kept.key"
+sudo systemctl disable --now mohurd.service >/dev/null 2>&1
+sudo rm -rf /etc/mohur /var/lib/mohur /etc/systemd/system/mohurd.service
+sudo systemctl daemon-reload
+sudo sh scripts/install.sh --binary="${work}/mohurd" --server=mohur.ci.test --tls-cert="${work}/cert.pem" \
+  --tls-key="${work}/key.pem" --listen=127.0.0.1:8443 > "${work}/install2.out"
+sudo systemctl stop mohurd
+if sudo /usr/local/bin/mohurd restore "${work}/kept.db" > "${work}/restore.out" 2>&1; then fail 'a copy was put back under another instance key'; fi
+grep -q 'made with another instance key, so nothing was changed' "${work}/restore.out" || { cat "${work}/restore.out" >&2; fail 'the other key was not named'; }
+sudo install -m 0640 -o root -g mohur "${work}/kept.key" /etc/mohur/instance.key
+sudo /usr/local/bin/mohurd restore "${work}/kept.db" | tee "${work}/restore.out"
+sudo systemctl start mohurd
+wait_https
+test "$(curl_lab "${url}/.well-known/mohur")" = "${doc}" || fail 'the organization changed on the new server'
+sudo test ! -e /var/lib/mohur/setup-code || fail 'the new install'\''s setup code outlived the restore'
+MOHUR_LAB_URL="${url}" MOHUR_LAB_CA="${work}/cert.pem" MOHUR_LAB_SEED="${work}/seed" \
+  go test -tags=installlab -run '^TestRestoredServer$' -count=1 -v ./internal/server/ > "${work}/restored.out" 2>&1 \
+  || { cat "${work}/restored.out" >&2; fail 'the admin cannot sign in after the restore'; }
+grep -q -- '--- PASS: TestRestoredServer' "${work}/restored.out" || { cat "${work}/restored.out" >&2; fail 'the restored sign-in did not run'; }
 
 echo '--- a new host, installed with the lines in INSTALL.md, with a certificate from Let'\''s Encrypt, which cannot be reached'
 # Let's Encrypt is never asked from CI: its name is pointed at this host, and
