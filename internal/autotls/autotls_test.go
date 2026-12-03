@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -376,6 +377,59 @@ func TestARestartAsksAgainAtOnce(t *testing.T) {
 	}
 	if _, err := st.ACMEGet(name + paceSuffix); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("the failures are still remembered: %v", err)
+	}
+}
+
+// A restart under Let's Encrypt's limits waits only for the limit and says
+// when it asks again. It asks then, not after the wait the failures set.
+func TestARestartUnderALimitAsksWhenItSays(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pace func(now time.Time) pace
+	}{
+		{"the hourly limit of failed checks", func(now time.Time) pace {
+			first := now.Add(-time.Hour + 2*time.Second) // the hour ends in two seconds
+			return pace{Count: 5, Last: now.Add(-time.Minute), Problem: "Port 443 is closed.",
+				Checks: []time.Time{first, now.Add(-30 * time.Minute), now.Add(-20 * time.Minute), now.Add(-time.Minute)}}
+		}},
+		{"a limit Let's Encrypt reported", func(now time.Time) pace {
+			return pace{Count: 5, Last: now.Add(-time.Minute), NotBefore: now.Add(2 * time.Second), Problem: "The limit is reached."}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := NewCAServer(t).ChallengeTypes("tls-alpn-01").Start()
+			st := openStore(t)
+			v, err := json.Marshal(tc.pace(time.Now()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.ACMEPut(name+paceSuffix, v); err != nil {
+				t.Fatal(err)
+			}
+			var logs logBuf
+			m := newManager(t, ca, st, &logs, 6*time.Hour) // the wait after five failures in a row
+			ca.Resolve(name, serve(t, m))
+			wait := m.step(context.Background())
+			if wait <= 0 || wait > 3*time.Second {
+				t.Fatalf("the restart waits %v, want the two seconds left of the limit", wait)
+			}
+			if line := logs.line(`msg="no certificate yet"`); !strings.Contains(line, "Mohur asks Let's Encrypt again at") {
+				t.Fatalf("the log says %q", line)
+			}
+			if n, _, _ := ca.Counts(); n != 0 {
+				t.Fatalf("%d orders asked under the limit", n)
+			}
+			time.Sleep(wait)
+			if wait := m.step(context.Background()); wait < time.Hour {
+				t.Fatalf("after the limit it asks again in %v, with a certificate", wait)
+			}
+			if n, _, _ := ca.Counts(); n != 1 {
+				t.Fatalf("%d orders when the limit ended, want 1: the log promised it\n%s", n, logs.String())
+			}
+			if logs.line(`msg="certificate ready"`) == "" {
+				t.Fatalf("no certificate when the limit ended:\n%s", logs.String())
+			}
+		})
 	}
 }
 

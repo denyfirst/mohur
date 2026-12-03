@@ -102,7 +102,8 @@
   that points nowhere, another server on the port, and what a CAA record in
   the way has to allow. A limit Let's Encrypt reports ends the attempt at
   once and is waited out, also across a restart; failed checks stay at four an
-  hour however short the waits, also across a restart; otherwise a restart
+  hour however short the waits, also across a restart. A restart under either
+  asks as soon as it ends, at the time its log gives; otherwise a restart
   asks again at once. The certificate is kept sealed, served again after a
   restart without asking and renewed before it ends; a kept one for another
   name, or one that has ended, is not served. Let's Encrypt is reached only
@@ -157,7 +158,7 @@
   the 9 refresh-limit and read-mark checks, the 21 blocking and report checks,
   the 16 checks behind the privacy page's promises, the 27 update checks, the
   20 app-version checks, the 8 release-build and release-check checks, the
-  33 automatic-certificate checks, the 9 install-line checks and the 8
+  35 automatic-certificate checks, the 9 install-line checks and the 8
   release-signing checks were switched off the same way; each was caught.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
