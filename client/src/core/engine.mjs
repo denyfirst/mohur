@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import * as Signal from '@signalapp/libsignal-client';
-import { b64, unb64, sign, ContextSession, parseTXT, checkOrgDoc, checkCert, parseAddress, domainOK } from './proto.mjs';
+import { b64, unb64, sign, ContextSession, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK } from './proto.mjs';
 import { HttpError } from './net.mjs';
 
 const PREKEY_BATCH = 100;
@@ -281,6 +281,14 @@ export class Engine extends EventEmitter {
     try {
       res = await this.net.request('POST', this.url('/api/v1/session'), { body: { address: me.address, device: me.device, nonce: ch.nonce, sig }, app: this.appVersion });
     } catch (e) {
+      // The server says this device was removed only once the device proved
+      // its key. The app stops for good; the conversations stay readable.
+      if (e instanceof HttpError && e.status === 410) {
+        this.vault.data.removed = { text: e.message, at: Date.now() };
+        this.running = false;
+        await this.vault.save();
+        this.changed();
+      }
       if (e instanceof HttpError && e.status === 426 && this.outdated !== e.message) {
         this.outdated = e.message;
         this.changed();
@@ -329,6 +337,9 @@ export class Engine extends EventEmitter {
       pin.name = cert.name;
       return 'same';
     }
+    // Someone who left keeps the device they had, for what they sent before;
+    // their address is never given to anyone else, so nothing new is taken.
+    if (this.#left(cert.address)) return 'rejected';
     if (pin && cert.issued < pin.issued) return 'rejected';
     pins[cert.address] = { device: cert.device, identityKey: cert.identityKey, issued: cert.issued, name: cert.name };
     if (pin) {
@@ -344,6 +355,50 @@ export class Engine extends EventEmitter {
   #system(address, text) {
     const conv = (this.vault.data.convs[address] ||= []);
     conv.push({ id: newId(), dir: 'system', kind: 'notice', text, at: Date.now() });
+  }
+
+  #left(address) {
+    const l = this.vault.data.left;
+    return Boolean(l && Object.hasOwn(l, address));
+  }
+
+  #orgName(domain) {
+    const o = this.vault.data.orgs[domain];
+    return domain === this.me.domain ? this.me.orgName : o ? o.name : domain;
+  }
+
+  // #acceptDeparture records that someone this app knew left, when their
+  // own organization signed it. Their conversation stays, closed, with a
+  // notice; what was waiting to go to them is not sent.
+  #acceptDeparture(dep) {
+    let domain;
+    try { ({ domain } = parseAddress(dep && dep.address)); } catch { return false; }
+    const d = this.vault.data;
+    if (dep.address === this.me.address || this.#left(dep.address)) return false;
+    if (!Object.hasOwn(d.convs, dep.address) && !Object.hasOwn(d.pins, dep.address)) return false;
+    const key = this.orgKey(domain);
+    if (!key || !checkDeparture(dep, key, domain)) return false;
+    (d.left ||= {})[dep.address] = { name: dep.name, at: dep.left * 1000 };
+    d.outbox = d.outbox.filter((item) => {
+      if (item.to !== dep.address) return true;
+      this.#markFailed(item);
+      return false;
+    });
+    // A notice only where there is a conversation, which stays listed to be
+    // read; otherwise the person simply leaves the list.
+    if (Array.isArray(d.convs[dep.address])) {
+      this.#system(dep.address, `${dep.name} left ${this.#orgName(domain)} on ${day(dep.left * 1000)}. It was confirmed by ${domain}.`);
+    }
+    return true;
+  }
+
+  #canWrite(address) {
+    if (this.vault.data.removed) throw new Error(this.vault.data.removed.text);
+    if (this.#blocked(address)) throw new Error('You blocked this person. Unblock them to write.');
+    if (this.#left(address)) {
+      const l = this.vault.data.left[address];
+      throw new Error(`${l.name} left ${this.#orgName(parseAddress(address).domain)} on ${day(l.at)}. You can still read your conversation.`);
+    }
   }
 
   // syncContacts reads the directory from our server. Partner keys it reports
@@ -366,12 +421,13 @@ export class Engine extends EventEmitter {
     }
     const people = [];
     for (const p of res.people) {
-      if (p.address === this.me.address) continue;
+      if (p.address === this.me.address || this.#left(p.address)) continue;
       const cert = p.devices[0];
       if (!cert || cert.address !== p.address || this.acceptCert(cert) === 'rejected') continue;
       people.push({ address: p.address, name: p.name, domain: parseAddress(p.address).domain });
     }
     d.people = people;
+    for (const dep of Array.isArray(res.left) ? res.left.slice(0, 2000) : []) this.#acceptDeparture(dep);
     // The server's directory version as of this list; a newer one in the
     // mail means people or partners changed, and the list is read again.
     this.directory = res.directory;
@@ -528,7 +584,7 @@ export class Engine extends EventEmitter {
 
   sendText(to, text) {
     return this.serial(async () => {
-      if (this.#blocked(to)) throw new Error('You blocked this person. Unblock them to write.');
+      this.#canWrite(to);
       text = String(text || '').trim();
       if (!text || text.length > 20000) throw new Error('Messages can be up to 20,000 characters.');
       const msg = { id: newId(), dir: 'out', kind: 'text', text, at: Date.now(), status: 'sending' };
@@ -540,7 +596,7 @@ export class Engine extends EventEmitter {
 
   sendFile(to, { name, type, data }) {
     return this.serial(async () => {
-      if (this.#blocked(to)) throw new Error('You blocked this person. Unblock them to write.');
+      this.#canWrite(to);
       if (!Buffer.isBuffer(data) || data.length === 0 || data.length > MAX_FILE) throw new Error('Files can be up to 100 MB.');
       const key = crypto.randomBytes(32);
       const iv = crypto.randomBytes(12);
@@ -667,6 +723,7 @@ export class Engine extends EventEmitter {
     await this.api('POST', '/api/v1/inbox/ack', { body: { ids: envs.map((e) => e.id) } });
     this.changed();
     for (const [to, ids] of Object.entries(receipts)) {
+      if (this.#left(to)) continue;
       await this.#sendPayload(to, { v: 1, kind: 'receipt', id: newId(), ids }).catch((e) => this.log('receipt not sent: ' + e.message));
     }
     await this.vault.save();
@@ -693,7 +750,7 @@ export class Engine extends EventEmitter {
 
   // start keeps the app in touch with its server until stop().
   async start() {
-    if (this.running) return;
+    if (this.running || this.vault.data.removed) return;
     this.running = true;
     this.online = false;
     const loop = async () => {
@@ -729,12 +786,18 @@ export class Engine extends EventEmitter {
     if (!this.joined) return { joined: false };
     const d = this.vault.data;
     const orgName = (domain) => (domain === this.me.domain ? this.me.orgName : d.orgs[domain] ? d.orgs[domain].name : domain);
-    const people = d.people.map((p) => {
+    // People who left stay listed while there is a conversation with them,
+    // to be read, not written to.
+    const listed = new Set(d.people.map((p) => p.address));
+    const gone = Object.entries(d.left || {}).filter(([a]) => !listed.has(a) && Array.isArray(d.convs[a]) && d.convs[a].length > 0)
+      .map(([address, l]) => ({ address, name: l.name, domain: parseAddress(address).domain, left: l.at }));
+    const people = [...d.people, ...gone].map((p) => {
       const conv = d.convs[p.address] || [];
       const last = conv[conv.length - 1];
       return { address: p.address, name: p.name, org: orgName(p.domain), domain: p.domain, own: p.domain === this.me.domain,
         last: last ? (last.kind === 'file' ? '📎 ' + last.file.name : last.text) : '', lastOut: Boolean(last && last.dir === 'out'),
-        lastAt: last ? last.at : 0, unread: this.#blocked(p.address) ? 0 : this.#unread(p.address, conv), blocked: this.#blocked(p.address) };
+        lastAt: last ? last.at : 0, unread: this.#blocked(p.address) ? 0 : this.#unread(p.address, conv), blocked: this.#blocked(p.address),
+        left: p.left || 0, leftOn: p.left ? day(p.left) : '' };
     });
     const convs = {};
     for (const [a, list] of Object.entries(d.convs)) {
@@ -742,7 +805,7 @@ export class Engine extends EventEmitter {
         file: m.file ? { name: m.file.name, size: m.file.size, type: m.file.type } : undefined }));
     }
     return {
-      joined: true, online: Boolean(this.online), outdated: this.outdated,
+      joined: true, online: Boolean(this.online), outdated: this.outdated, removed: d.removed ? d.removed.text : '',
       me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain },
       people, convs,
       partners: Object.entries(d.orgs).filter(([k]) => k !== this.me.domain).map(([domain, o]) => ({ domain, name: o.name, blocked: Boolean(o.blocked) })),

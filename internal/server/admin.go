@@ -405,6 +405,9 @@ type personView struct {
 	Device        string `json:"device,omitempty"`
 	Joined        int64  `json:"joined,omitempty"`
 	App           string `json:"app,omitempty"`
+	// Known says whether the person ever had a device, so removing them is
+	// recorded and their user name is kept from anyone else.
+	Known bool `json:"known"`
 	// Partners names the connected partners this person may write with;
 	// PartnerDomains lists every partner they are chosen for, in any state.
 	Partners       []string `json:"partners"`
@@ -423,7 +426,7 @@ func (s *Server) peopleList(w http.ResponseWriter, _ *http.Request, _ string) {
 	out := make([]personView, 0, len(people))
 	for _, p := range people {
 		v := personView{Username: p.Username, Address: p.Username + "@" + o.Domain, Name: p.Name, State: p.State, InviteExpires: p.InviteExpires,
-			Partners: []string{}, PartnerDomains: []string{}}
+			Known: p.NextDevice > 1, Partners: []string{}, PartnerDomains: []string{}}
 		if p.Device != nil {
 			v.Device, v.Joined, v.App = p.Device.Label, p.Device.Joined, p.Device.App
 		}
@@ -472,6 +475,11 @@ func (s *Server) peopleInvite(w http.ResponseWriter, r *http.Request, admin stri
 		return
 	}
 	code, p, err := s.st.Invite(user, name)
+	if errors.Is(err, store.ErrLeft) {
+		d, _ := s.st.Departure(user)
+		fail(w, http.StatusConflict, "The user name "+user+" belonged to "+d.Name+", who left on "+day(d.Left)+". Choose another, so no one takes a new person for them.")
+		return
+	}
 	if errors.Is(err, store.ErrRefused) {
 		fail(w, http.StatusConflict, "This person already uses Mohur. To move them to a new computer, choose New device.")
 		return
@@ -577,14 +585,25 @@ func (s *Server) peopleRemove(w http.ResponseWriter, r *http.Request, admin stri
 	var in struct {
 		Username string `json:"username"`
 	}
-	if readJSON(r, 4<<10, &in) != nil || s.st.Remove(in.Username) != nil {
+	if readJSON(r, 4<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "That person could not be removed.")
 		return
 	}
+	d, left, err := s.st.Remove(in.Username, admin)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "That person could not be removed.")
+		return
+	}
+	// Apps here and partners read the directory again at once, and those who
+	// knew the person see that they left.
 	s.changed()
 	s.tellPartners("")
-	s.log.Info("person removed", "admin", admin, "person", in.Username)
-	writeJSON(w, http.StatusOK, map[string]any{})
+	if left {
+		s.log.Info("person removed", "admin", admin, "person", in.Username, "partners told", len(d.Partners))
+	} else {
+		s.log.Info("invite withdrawn", "admin", admin, "person", in.Username)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"left": left})
 }
 
 // peopleReset removes a person's device and makes a new invite, for a lost or

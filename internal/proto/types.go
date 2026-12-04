@@ -228,9 +228,46 @@ type Bundle struct {
 	KyberPreKey    PreKey     `json:"kyberPreKey"`
 }
 
-// Person is one entry in a directory.
+// Person is one entry in a directory. A person who left has no devices and
+// carries their organization's signed Departure instead; servers from before
+// departures skip such an entry, as it has no device.
 type Person struct {
 	Address string       `json:"address"`
 	Name    string       `json:"name"`
 	Devices []DeviceCert `json:"devices"`
+	Left    *Departure   `json:"left,omitempty"`
+}
+
+// Departure is an organization's statement that a person left it. Their
+// address is never given to anyone else, so apps refuse any later
+// certificate for it.
+type Departure struct {
+	Address string `json:"address"`
+	Name    string `json:"name"`
+	Left    int64  `json:"left"`
+	Sig     string `json:"sig"`
+}
+
+func (d Departure) fields() []string {
+	return []string{d.Address, d.Name, strconv.FormatInt(d.Left, 10)}
+}
+
+// SignDeparture fills in the departure's signature.
+func SignDeparture(d *Departure, key ed25519.PrivateKey) {
+	d.Sig = Sign(key, ContextLeft, d.fields()...)
+}
+
+// Check validates the departure against the organization key and domain.
+func (d Departure) Check(org ed25519.PublicKey, domain string) error {
+	_, dom, err := Address(d.Address)
+	if err != nil || dom != domain || d.Left <= 0 {
+		return ErrInvalid
+	}
+	if n, ok := DisplayName(d.Name); !ok || n != d.Name {
+		return ErrInvalid
+	}
+	if !Verify(org, d.Sig, ContextLeft, d.fields()...) {
+		return ErrInvalid
+	}
+	return nil
 }

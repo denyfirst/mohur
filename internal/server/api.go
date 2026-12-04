@@ -170,6 +170,9 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := s.st.Person(user)
+	if errors.Is(err, store.ErrNotFound) && s.removedDevice(w, user, domain, in.Address, in.Device, in.Nonce, in.Sig) {
+		return
+	}
 	if err != nil || p.State != store.Active || p.Device == nil || p.Device.ID != in.Device {
 		fail(w, http.StatusUnauthorized, "This device is no longer part of the organization.")
 		return
@@ -239,10 +242,29 @@ func (s *Server) partnerPeople(ctx context.Context, c store.Connection, fresh bo
 	if s.fedCall(ctx, c, "GET", "/fed/v1/directory", nil, &got) != nil {
 		return cached
 	}
+	valid := checkDirectory(c, got)
+	_ = s.st.SetDirectory(c.Domain, valid)
+	return valid
+}
+
+// checkDirectory keeps the entries of a partner's directory that its own key
+// vouches for: people with certified devices, and people who left with a
+// signed departure. Anything else, or past the bounds, is dropped.
+func checkDirectory(c store.Connection, got []proto.Person) []proto.Person {
 	key, kerr := proto.PublicKey(c.Key)
 	valid := []proto.Person{}
+	departures := 0
 	for _, p := range got {
 		if _, d, err := proto.Address(p.Address); err != nil || d != c.Domain || kerr != nil {
+			continue
+		}
+		// Someone who left comes with the partner's signed departure instead
+		// of devices.
+		if p.Left != nil {
+			if len(p.Devices) == 0 && p.Left.Address == p.Address && departures < maxDepartures && p.Left.Check(key, c.Domain) == nil {
+				valid = append(valid, proto.Person{Address: p.Address, Name: p.Left.Name, Devices: []proto.DeviceCert{}, Left: p.Left})
+				departures++
+			}
 			continue
 		}
 		name, ok := proto.DisplayName(p.Name)
@@ -262,7 +284,6 @@ func (s *Server) partnerPeople(ctx context.Context, c store.Connection, fresh bo
 			break
 		}
 	}
-	_ = s.st.SetDirectory(c.Domain, valid)
 	return valid
 }
 
@@ -279,6 +300,9 @@ func (s *Server) contacts(w http.ResponseWriter, r *http.Request, c clientSessio
 	fresh := r.URL.Query().Get("fresh") == "1" && s.allow(r, "fresh|"+c.user, freshPerMinute)
 	o, _, _ := s.org()
 	people := s.localPeople()
+	// People who left, here and at partners, each signed by their own
+	// organization, so an app checks them as it checks certificates.
+	left := s.departuresFor("")
 	orgs := []orgView{{Domain: o.Domain, Name: o.Name, Key: proto.B64(o.Pub)}}
 	conns, _ := s.st.Connections()
 	for _, conn := range conns {
@@ -286,9 +310,15 @@ func (s *Server) contacts(w http.ResponseWriter, r *http.Request, c clientSessio
 			continue
 		}
 		orgs = append(orgs, orgView{Domain: conn.Domain, Name: conn.Name, Key: conn.Key})
-		people = append(people, s.partnerPeople(r.Context(), conn, fresh)...)
+		for _, p := range s.partnerPeople(r.Context(), conn, fresh) {
+			if p.Left != nil {
+				left = append(left, *p.Left)
+			} else {
+				people = append(people, p)
+			}
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"self": c.user + "@" + o.Domain, "orgs": orgs, "people": people, "directory": version})
+	writeJSON(w, http.StatusOK, map[string]any{"self": c.user + "@" + o.Domain, "orgs": orgs, "people": people, "left": left, "directory": version})
 }
 
 func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
@@ -300,6 +330,9 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 	o, _, _ := s.org()
 	var bundles []proto.Bundle
 	if domain == o.Domain {
+		if s.leftHere(w, user) {
+			return
+		}
 		bundles, err = s.st.TakeBundle(user)
 	} else {
 		conn, cerr := s.st.Connection(domain)
@@ -312,6 +345,10 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 			return
 		}
 		err = s.fedCall(r.Context(), conn, "GET", "/fed/v1/keys?user="+user, nil, &bundles)
+		if partnerLeft(err) {
+			fail(w, http.StatusGone, noLongerAt(conn))
+			return
+		}
 	}
 	if err != nil || len(bundles) == 0 {
 		fail(w, http.StatusNotFound, "That person has no device yet.")
@@ -379,8 +416,11 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 				return
 			}
 		}
-		_, domain, _ := proto.Address(e.To)
+		toUser, domain, _ := proto.Address(e.To)
 		if domain == o.Domain {
+			if s.leftHere(w, toUser) {
+				return
+			}
 			local = append(local, e)
 		} else {
 			remote[domain] = append(remote[domain], e)
@@ -399,6 +439,10 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 		}
 		if err := s.forward(r.Context(), conn, envs); err != nil {
 			s.log.Warn("delivery to partner failed", "partner", domain, "err", err)
+			if partnerLeft(err) {
+				fail(w, http.StatusGone, noLongerAt(conn))
+				return
+			}
 			if unreachablePerson(err) {
 				fail(w, http.StatusForbidden, "That person at "+conn.Name+" cannot receive messages from you. Their admin chooses who can.")
 				return
@@ -481,6 +525,15 @@ func (s *Server) canReach(from, address string) bool {
 func (s *Server) blobUpload(w http.ResponseWriter, r *http.Request, c clientSession) {
 	o, _, _ := s.org()
 	to := r.URL.Query().Get("to")
+	if user, domain, err := proto.Address(to); err == nil {
+		if domain == o.Domain && s.leftHere(w, user) {
+			return
+		}
+		if conn, err := s.st.Connection(domain); err == nil && conn.State == store.Connected && conn.Allows(c.user) && s.leftThere(conn, to) {
+			fail(w, http.StatusGone, noLongerAt(conn))
+			return
+		}
+	}
 	if !s.canReach(c.user, to) || r.ContentLength > proto.MaxBlob {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return

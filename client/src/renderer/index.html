@@ -26,6 +26,7 @@
     <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></symbol>
     <symbol id="i-block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h9"/></symbol>
   </defs>
 </svg>
 
@@ -58,6 +59,7 @@
     <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span class="visually-hidden">Search people</span><input id="search" type="search" placeholder="Search people" autocomplete="off"></label>
     <p class="toast" id="toast" role="status" hidden></p>
     <p class="update-bar" id="update-bar" role="alert" hidden><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span id="update-text"></span></p>
+    <p class="update-bar" id="removed-bar" role="alert" hidden><svg class="i" aria-hidden="true"><use href="#i-left"/></svg><span id="removed-text"></span></p>
     <nav class="people" id="people" aria-label="People"></nav>
     <footer class="me">
       <span class="avatar" id="me-avatar" aria-hidden="true"></span>
@@ -88,6 +90,7 @@
     </header>
     <ol class="messages" id="messages" aria-live="polite" hidden></ol>
     <div class="blocked-bar" id="blocked-bar" hidden><svg class="i" aria-hidden="true"><use href="#i-block"/></svg><span id="blocked-text"></span><button type="button" class="secondary" id="unblock">Unblock</button></div>
+    <div class="blocked-bar left-bar" id="left-bar" hidden><svg class="i" aria-hidden="true"><use href="#i-left"/></svg><span id="left-text"></span></div>
     <form class="composer" id="composer" hidden>
       <div class="composer-box">
         <button type="button" class="icon-button" id="attach" title="Send a file" aria-label="Send a file"><svg class="i" aria-hidden="true"><use href="#i-clip"/></svg></button>

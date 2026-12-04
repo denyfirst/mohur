@@ -236,6 +236,11 @@
     <p class="notice" role="status" data-notice></p>
     <ul class="rows" id="people-list"></ul>
     <p class="empty" id="people-empty" hidden><svg class="glyph" aria-hidden="true"><use href="#i-people"/></svg><span>No one yet. Invite the first person.</span></p>
+    <section class="left-people" id="left-section" aria-labelledby="left-title" hidden>
+      <div class="section-head"><h2 id="left-title">Left</h2><span class="sub" id="left-count"></span></div>
+      <p class="hint">People removed after they joined. Their user names are never given to anyone else, so no colleague or partner takes a new person for them.</p>
+      <ul class="rows" id="left-list"></ul>
+    </section>
   </main>
 
   <main class="page" id="page-partners" hidden>
@@ -415,6 +420,7 @@
   <form method="dialog">
     <h2 id="confirm-title"></h2>
     <p class="hint" id="confirm-text"></p>
+    <ul class="consequences" id="confirm-list" hidden></ul>
     <div class="actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="danger" id="confirm-yes"></button></div>
   </form>
 </dialog>

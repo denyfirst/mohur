@@ -79,11 +79,16 @@ async function refresh() {
   avatar($('me-avatar'), snap.me);
   // The server asks an app too old for it to update; until then it says so.
   const outdated = Boolean(snap.outdated);
-  $('status').toggleAttribute('data-online', snap.online && !outdated);
-  $('status').toggleAttribute('data-outdated', outdated);
-  $('status-text').textContent = outdated ? 'Update needed' : snap.online ? 'Connected' : 'Connecting…';
-  $('update-bar').hidden = !outdated;
+  // A removed app stops for good and says why; its conversations stay.
+  const removed = Boolean(snap.removed);
+  $('status').toggleAttribute('data-online', snap.online && !outdated && !removed);
+  $('status').toggleAttribute('data-outdated', outdated && !removed);
+  $('status').toggleAttribute('data-removed', removed);
+  $('status-text').textContent = removed ? 'Removed' : outdated ? 'Update needed' : snap.online ? 'Connected' : 'Connecting…';
+  $('update-bar').hidden = !outdated || removed;
   $('update-text').textContent = snap.outdated || '';
+  $('removed-bar').hidden = !removed;
+  $('removed-text').textContent = snap.removed || '';
   const unread = snap.people.reduce((n, p) => n + (p.unread || 0), 0);
   document.title = unread ? `(${unread}) Mohur` : 'Mohur';
   drawPeople();
@@ -123,10 +128,12 @@ function drawPeople() {
         el('span', { class: 'who' },
           el('span', { class: 'line' }, el('strong', {}, p.name), el('time', {}, short(p.lastAt))),
           el('span', { class: 'line' }, preview,
-            p.blocked ? el('span', { class: 'tag' }, 'Blocked')
+            p.left ? el('span', { class: 'tag' }, 'Left')
+              : p.blocked ? el('span', { class: 'tag' }, 'Blocked')
               : p.unread ? el('span', { class: 'badge', 'aria-label': `${p.unread} unread` }, p.unread > 99 ? '99+' : String(p.unread)) : null)));
       if (p.unread) b.dataset.unread = '';
       if (p.blocked) b.dataset.blocked = '';
+      if (p.left) b.dataset.left = '';
       b.addEventListener('click', () => {
         current = p.address;
         drawPeople();
@@ -164,19 +171,22 @@ function drawConversation(scroll) {
   $('conv-empty').hidden = Boolean(p);
   $('conv-head').hidden = !p;
   $('messages').hidden = !p;
-  $('composer').hidden = !p || p.blocked;
+  $('composer').hidden = !p || p.blocked || Boolean(p.left) || Boolean(snap.removed);
   $('blocked-bar').hidden = !p || !p.blocked;
+  $('left-bar').hidden = !p || !p.left;
   closeMenu();
   if (!p) return;
   const first = p.name.split(/\s+/)[0];
   $('blocked-text').textContent = `You blocked ${p.name}. They are not told, and nothing they send is kept.`;
+  $('left-text').textContent = p.left ? `${p.name} left ${p.org} on ${p.leftOn}. You can still read this conversation; nothing more can be sent.` : '';
   $('menu-block-text').textContent = p.blocked ? `Unblock ${first}` : `Block ${first}`;
   $('menu-block').toggleAttribute('data-blocked', Boolean(p.blocked));
-  $('conv-chip').toggleAttribute('data-blocked', Boolean(p.blocked));
+  $('conv-chip').toggleAttribute('data-blocked', Boolean(p.blocked || p.left));
   avatar($('conv-avatar'), p);
   $('conv-name').textContent = p.name;
   $('conv-addr').textContent = `${p.address} · ${p.org}`;
-  $('conv-chip-text').textContent = p.blocked ? 'Blocked' : 'Verified by ' + p.domain;
+  $('conv-chip-text').textContent = p.left ? 'Left ' + p.org : p.blocked ? 'Blocked' : 'Verified by ' + p.domain;
+  $('conv-chip').querySelector('use').setAttribute('href', p.left ? '#i-left' : '#i-verified');
   const box = $('messages');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const opened = drawnFor !== p.address;

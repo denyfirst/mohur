@@ -98,6 +98,51 @@ func TestDeviceCertificateCheck(t *testing.T) {
 	}
 }
 
+// A departure verifies only under its organization's key, for an address in
+// its domain, unchanged, and never as a device certificate or the other way.
+func TestDepartureCheck(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	other, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
+	d := Departure{Address: "aylin@example.com", Name: "Aylin Məmmədova", Left: 1700000000}
+	SignDeparture(&d, priv)
+	if err := d.Check(pub, "example.com"); err != nil {
+		t.Fatalf("genuine departure: %v", err)
+	}
+	if d.Check(other, "example.com") == nil {
+		t.Error("departure accepted under another organization's key")
+	}
+	if d.Check(pub, "other.com") == nil {
+		t.Error("departure accepted for another domain")
+	}
+	stolen := d
+	SignDeparture(&stolen, otherPriv)
+	if stolen.Check(other, "other.com") == nil {
+		t.Error("departure for an address outside the signer's domain accepted")
+	}
+	for name, change := range map[string]func(*Departure){
+		"address":  func(d *Departure) { d.Address = "nigar@example.com" },
+		"name":     func(d *Departure) { d.Name = "Nigar" },
+		"left":     func(d *Departure) { d.Left++ },
+		"no time":  func(d *Departure) { d.Left = 0; SignDeparture(d, priv) },
+		"bad name": func(d *Departure) { d.Name = "Aylin\nM"; SignDeparture(d, priv) },
+		"bad addr": func(d *Departure) { d.Address = "Aylin@example.com"; SignDeparture(d, priv) },
+		"no sig":   func(d *Departure) { d.Sig = "" },
+		"bad sig":  func(d *Departure) { d.Sig = "!" },
+	} {
+		c := d
+		change(&c)
+		if c.Check(pub, "example.com") == nil {
+			t.Errorf("departure with %s still verifies", name)
+		}
+	}
+	// The same fields signed as a device certificate's are not a departure.
+	cross := d
+	cross.Sig = Sign(priv, ContextDevice, cross.fields()...)
+	if cross.Check(pub, "example.com") == nil {
+		t.Error("a signature under another context verifies as a departure")
+	}
+}
+
 func TestSignedBytesAreUnambiguous(t *testing.T) {
 	a := SignedBytes("ctx", "ab", "c")
 	b := SignedBytes("ctx", "a", "bc")

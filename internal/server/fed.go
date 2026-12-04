@@ -301,9 +301,14 @@ func (s *Server) fedChanged(w http.ResponseWriter, r *http.Request, c store.Conn
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// fedDirectory gives a partner only the people here who may write with it.
+// fedDirectory gives a partner only the people here who may write with it,
+// and those who could when they left, with a signed departure each.
 func (s *Server) fedDirectory(w http.ResponseWriter, _ *http.Request, c store.Connection, _ []byte) {
-	writeJSON(w, http.StatusOK, s.localPeopleFor(c))
+	people := s.localPeopleFor(c)
+	for _, d := range s.departuresFor(c.Domain) {
+		people = append(people, proto.Person{Address: d.Address, Name: d.Name, Devices: []proto.DeviceCert{}, Left: &d})
+	}
+	writeJSON(w, http.StatusOK, people)
 }
 
 func (s *Server) fedKeys(w http.ResponseWriter, r *http.Request, c store.Connection, _ []byte) {
@@ -313,6 +318,10 @@ func (s *Server) fedKeys(w http.ResponseWriter, r *http.Request, c store.Connect
 		return
 	}
 	if !c.Allows(user) {
+		if s.leftFor(user, c) {
+			fail(w, http.StatusGone, "Refused.")
+			return
+		}
 		fail(w, http.StatusNotFound, "Refused.")
 		return
 	}
@@ -345,6 +354,10 @@ func (s *Server) fedDeliver(w http.ResponseWriter, _ *http.Request, c store.Conn
 			return
 		}
 		if toUser, _, _ := proto.Address(e.To); !c.Allows(toUser) {
+			if s.leftFor(toUser, c) {
+				fail(w, http.StatusGone, "Refused.")
+				return
+			}
 			fail(w, http.StatusNotFound, "Refused.")
 			return
 		}

@@ -64,11 +64,15 @@ func NormalizeCode(code string) string {
 
 // Invite creates a person, or renews the invite of one not yet active, and
 // returns a new one-time code. Any earlier code for the person stops working.
+// A user name that belonged to someone who left is refused with ErrLeft.
 func (s *Store) Invite(username, name string) (string, Person, error) {
 	code := RandomCode(15)
 	now := s.now()
 	var p Person
 	err := s.db.Update(func(tx *bolt.Tx) error {
+		if tx.Bucket(bucketLeft).Get([]byte(username)) != nil {
+			return ErrLeft
+		}
 		existing, err := get[Person](tx, bucketPeople, username)
 		switch {
 		case err == ErrNotFound:
@@ -183,28 +187,6 @@ func (s *Store) People() ([]Person, error) {
 		})
 	})
 	return out, err
-}
-
-// Remove deletes a person, their device, invites, queued messages and their
-// place on partners' chosen lists.
-func (s *Store) Remove(username string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
-		if tx.Bucket(bucketPeople).Get([]byte(username)) == nil {
-			return ErrNotFound
-		}
-		if err := dropInvites(tx, username); err != nil {
-			return err
-		}
-		if q := tx.Bucket(bucketQueue); q.Bucket([]byte(username)) != nil {
-			if err := q.DeleteBucket([]byte(username)); err != nil {
-				return err
-			}
-		}
-		if err := forgetAccess(tx, username); err != nil {
-			return err
-		}
-		return tx.Bucket(bucketPeople).Delete([]byte(username))
-	})
 }
 
 // ResetDevice removes a person's device so they can be invited again, for a

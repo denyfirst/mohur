@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -296,4 +297,111 @@ test("a certificate not signed by the contact's organization is refused", async 
   const forged = { ...aylin.me.cert, address: 'leyla@beta.e2e.test', issued: before.issued + 100 };
   assert.equal(aylin.acceptCert(forged), 'rejected');
   assert.equal(aylin.vault.data.pins['leyla@beta.e2e.test'].identityKey, before.identityKey);
+});
+
+// adminCall signs in to an organization's admin pages, as an admin does in a
+// browser, once per organization, and makes a call there.
+const adminCookies = {};
+async function adminCall(domain, apiPath, body) {
+  const o = lab.orgs[domain];
+  const [host, port] = o.server.split(':');
+  const [ip] = o.listen.split(':');
+  const ca = fs.readFileSync(lab.ca, 'utf8');
+  const call = (p, data, cookie) => new Promise((resolve, reject) => {
+    const payload = data === undefined ? null : Buffer.from(JSON.stringify(data));
+    const req = https.request({ host: ip, port: Number(port), servername: host, ca, method: payload ? 'POST' : 'GET', path: '/admin/api/' + p,
+      headers: { Host: o.server, Origin: 'https://' + o.server, 'X-Mohur': '1', ...(payload ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}) } }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: text ? JSON.parse(text) : null, cookie: (res.headers['set-cookie'] || []).map((c) => c.split(';')[0]).join('; ') }));
+    });
+    req.on('error', reject);
+    req.end(payload);
+  });
+  if (!adminCookies[domain]) {
+    // The next step's code: the lab's setup already spent the current one.
+    const signin = await call('signin', { username: o.admin, password: o.password, code: totp(o.seed, Math.floor(Date.now() / 30000) + 1) });
+    assert.equal(signin.status, 200, JSON.stringify(signin.body));
+    adminCookies[domain] = signin.cookie;
+  }
+  const res = await call(apiPath, body, adminCookies[domain]);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  return res.body;
+}
+
+// totp is RFC 6238 as authenticator apps compute it, for the lab admin.
+function totp(seed, step) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = [...seed].map((c) => alphabet.indexOf(c).toString(2).padStart(5, '0')).join('');
+  const key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(step));
+  const h = crypto.createHmac('sha1', key).update(msg).digest();
+  return String((h.readUInt32BE(h[h.length - 1] & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
+
+test('someone who leaves stays readable but cannot be written to, and their removed app says so and stops', async () => {
+  // Rauf joins Beta and is removed before Aylin's app ever lists him.
+  const raufInvite = await adminCall('beta.e2e.test', 'people/invite', { username: 'rauf', name: 'Rauf Quliyev', partners: ['alpha.e2e.test'] });
+  await (await engine('rauf')).join(raufInvite.invite);
+  assert.equal((await adminCall('beta.e2e.test', 'people/remove', { username: 'rauf' })).left, true);
+  // Kamran, her colleague, has her in his list but never writes to her.
+  await kamran.syncContacts();
+  assert.ok(kamran.snapshot().people.some((x) => x.address === 'leyla@beta.e2e.test'));
+  // Leyla writes once more, and her admin removes her before Aylin reads it.
+  await leyla.sendText('aylin@alpha.e2e.test', 'My last day today. Goodbye!');
+  const removed = await adminCall('beta.e2e.test', 'people/remove', { username: 'leyla' });
+  assert.equal(removed.left, true);
+  await aylin.syncContacts(true);
+  // Aylin's app keeps only the departures of people it knew.
+  assert.deepEqual(Object.keys(aylin.vault.data.left), ['leyla@beta.e2e.test']);
+  const today = new Date();
+  const on = `${today.getUTCDate()} ${today.toLocaleString('en-GB', { month: 'long', timeZone: 'UTC' })} ${today.getUTCFullYear()}`;
+  // What she sent before leaving still opens.
+  await aylin.pollOnce();
+  const snap = aylin.snapshot();
+  const conv = snap.convs['leyla@beta.e2e.test'];
+  assert.ok(conv.some((m) => m.dir === 'in' && m.text === 'My last day today. Goodbye!'), 'her last message was opened');
+  assert.ok(conv.some((m) => m.dir === 'system' && m.text === `Leyla Həsənova left Beta LLC on ${on}. It was confirmed by beta.e2e.test.`), 'a notice says she left');
+  const p = snap.people.find((x) => x.address === 'leyla@beta.e2e.test');
+  assert.ok(p && p.left > 0 && p.leftOn === on && p.org === 'Beta LLC', 'she is listed as left');
+  await assert.rejects(aylin.sendText('leyla@beta.e2e.test', 'Good luck!'), /Leyla Həsənova left Beta LLC on .*You can still read your conversation/);
+  // The device she had stays known, for what she sent before; any other
+  // certificate for her address is refused, even one Beta signed.
+  const pins = aylin.vault.data.pins;
+  assert.equal(aylin.acceptCert(leyla.me.cert), 'same');
+  const pin = pins['leyla@beta.e2e.test'];
+  delete pins['leyla@beta.e2e.test'];
+  assert.equal(aylin.acceptCert(leyla.me.cert), 'rejected');
+  pins['leyla@beta.e2e.test'] = pin;
+  // A server that still lists her, with that device, does not bring her back.
+  const api = aylin.api;
+  aylin.api = async (...args) => {
+    const res = await api.apply(aylin, args);
+    if (args[1].startsWith('/api/v1/contacts')) res.people.push({ address: 'leyla@beta.e2e.test', name: 'Leyla Həsənova', devices: [leyla.me.cert] });
+    return res;
+  };
+  try { await aylin.syncContacts(); } finally { aylin.api = api; }
+  assert.deepEqual(aylin.snapshot().people.filter((x) => x.address === 'leyla@beta.e2e.test').map((x) => x.leftOn), [on]);
+  // Kamran never wrote to her: she simply leaves his list, with no notice.
+  await kamran.syncContacts();
+  assert.ok(Object.hasOwn(kamran.vault.data.left, 'leyla@beta.e2e.test'), 'Kamran knew her and was told');
+  assert.equal(kamran.snapshot().people.some((x) => x.address === 'leyla@beta.e2e.test'), false);
+  assert.equal(kamran.snapshot().convs['leyla@beta.e2e.test'], undefined);
+
+  // Her own app is told once it signs in, stops, and keeps her conversations.
+  leyla.token = null;
+  await assert.rejects(leyla.syncContacts(), /Beta LLC removed you from Mohur on .*Your conversations stay on this computer\.$/);
+  const mine = leyla.snapshot();
+  assert.match(mine.removed, /^Beta LLC removed you from Mohur on /);
+  assert.ok(mine.convs['aylin@alpha.e2e.test'].some((m) => m.text === 'first'), 'her conversations stay');
+  await assert.rejects(leyla.sendText('aylin@alpha.e2e.test', 'still here?'), /removed you from Mohur/);
+  assert.ok(!leyla.snapshot().convs['aylin@alpha.e2e.test'].some((m) => m.text === 'still here?'), 'a message was written after the removal');
+  // Opened again, it stays stopped.
+  leyla = await engine('leyla');
+  assert.match(leyla.snapshot().removed, /removed you from Mohur/);
+  await leyla.start();
+  const started = leyla.running;
+  await leyla.stop();
+  assert.ok(!started, 'a removed app started again');
 });
