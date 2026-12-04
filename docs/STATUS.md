@@ -1,6 +1,6 @@
 # Status
 
-4 December 2026. v0.1.3 is released; no users yet.
+4 December 2026. v0.1.4 is released; no users yet.
 
 ## Works, with tests
 
@@ -238,13 +238,19 @@
   The 53 offboarding checks were switched off the same way, and
   each was caught. So were the 51 retention checks.
 
+## Tried on real servers
+
+- Two organizations on two separate machines with real domains, both on
+  v0.1.4 as released. Each got its certificate from Let's Encrypt and its
+  domain record checks out. Their admins compared keys and connected them
+  as partners, and a person in each wrote to the other from the desktop app
+  0.1.4, run from source.
+- One of the two has run the releases since v0.1.0. `sudo mohurd upgrade`
+  took it from v0.1.0 to v0.1.1 and from v0.1.3 to v0.1.4, keeping its
+  certificate and data, and after the second it made its first daily copy.
+
 ## Not yet
 
-- A test on two separate machines with real domains, messaging between two
-  organizations. One server on a real domain runs each release: it got its
-  certificate from Let's Encrypt, its domain record checks out, and it was
-  upgraded from v0.1.0 to v0.1.1 with `sudo mohurd upgrade`, keeping its
-  certificate and data.
 - A proxy in front of the server.
 - A Microsoft Store listing. The Windows package (MSIX) builds and installs;
   see [packaging/windows](../packaging/windows/README.md). Updates will come
