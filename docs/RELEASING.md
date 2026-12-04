@@ -170,8 +170,9 @@ git checkout main
    Server page's **Check now** shows it, and `sudo mohurd upgrade` installs it
    and restarts the service.
 2. Build the Store package from the same tag with
-   [packaging/windows](../packaging/windows/README.md), version `0.1.0.0`, and
-   submit it in Partner Center.
+   [packaging/windows](../packaging/windows/README.md) and submit it in
+   Partner Center. Its version is the app's, with a fourth `.0`: `0.1.0.0`
+   for app `0.1.0`.
 
 ## What each step is for
 
@@ -199,7 +200,10 @@ therefore keep working with the app version before it, and a release that
 needs a newer app says so in its notes.
 
 The app's version is `version` in `client/package.json`; the app gives it to
-its server when it joins and signs in. A server refuses apps older than
+its server when it joins and signs in. A release that changes the app raises
+it to the release's own number before the tag, so the People page and the
+Store package tell the new app from the old; a release that leaves the app
+alone leaves it. A server refuses apps older than
 `OldestApp` in `internal/server/apps.go`, and asks them to update. Raise it
 only in a server release that needs the newer app, and only once that app is
 in the Store.
