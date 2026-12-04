@@ -1,6 +1,6 @@
 # Mohur privacy
 
-Last changed 27 November 2026.
+Last changed 4 December 2026.
 
 Mohur lets people at organizations that each run their own server write to each other, end to end encrypted. It is two programs: the Mohur app for Windows, and the Mohur server, `mohurd`, which each organization runs for itself. denyfirst writes both and publishes them as free software under the AGPL-3.0. denyfirst runs no Mohur server for you.
 
@@ -64,6 +64,7 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 
 - The app keeps your keys, your conversations, how far you have read them and whom you blocked in one encrypted file. Its key is protected by Windows for your Windows account.
 - A file someone sends you stays encrypted on your organization's server until you save it, for up to 30 days. Mohur keeps no copy of the files you save or send.
+- If your organization removes you, the app says so and stops. Your conversations stay in the encrypted file on your computer.
 - Uninstalling Mohur removes the app. The encrypted file may remain in your AppData folder, under Mohur, until you delete it.
 
 ## What the app sends
@@ -79,6 +80,7 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 - The reports you send.
 - The partners your admin connected, and those of their people you may write to.
 - A log of events, such as a device joining, a person being removed or a report arriving, with user names. It holds no message content and not the IP address of anyone who connects. Your organization decides how long the log is kept.
+- If you leave, once your admin removes you: your keys, your device and everything waiting for you are deleted. The server keeps, for good, your user name, your display name, the day you left, which admin removed you and which partners you could write with then, so that your user name is never given to anyone else and no one is taken for you.
 - In memory only: the IP addresses of recent requests, for at most eleven minutes, to limit how often anyone may call.
 
 The server sees who writes to whom, when, and how large each message is. It never sees what is written. Your organization's admin sees the People, Partners and Reports pages. In the database, the organization's key, the admins' authenticator secrets and report notes are sealed with a key kept in a separate file, so a copy of the database alone does not reveal them.
@@ -92,7 +94,7 @@ Your admin can reset your device, so that you, or someone else, can join again a
 
 ## What a partner's server receives
 
-Only if your admin lets you write with that partner: your address, your display name, your device's public keys and certificate, and the encrypted messages and files you send to their people, with sender, recipient, time and size. A partner never hears of your reports, whom you block or which version of the app you use. What a partner's server keeps is up to that organization.
+Only if your admin lets you write with that partner: your address, your display name, your device's public keys and certificate, and the encrypted messages and files you send to their people, with sender, recipient, time and size. If you leave, those partners receive a note, signed by your organization, with your address, display name and the day you left; their people's apps show it in their conversations with you for 90 days. A partner never hears of your reports, whom you block or which version of the app you use. What a partner's server keeps is up to that organization.
 
 ## Microsoft Store
 

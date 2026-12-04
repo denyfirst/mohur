@@ -113,6 +113,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/api/people/remove", s.admin(s.peopleRemove))
 	mux.HandleFunc("POST /admin/api/people/reset", s.admin(s.peopleReset))
 	mux.HandleFunc("POST /admin/api/people/partners", s.admin(s.peoplePartners))
+	mux.HandleFunc("GET /admin/api/people/left", s.admin(s.peopleLeft))
 	mux.HandleFunc("GET /admin/api/partners", s.admin(s.partnersList))
 	mux.HandleFunc("GET /admin/api/partners/choices", s.admin(s.partnerChoices))
 	mux.HandleFunc("POST /admin/api/partners/preview", s.admin(s.partnersPreview))

@@ -293,7 +293,9 @@ func TestRemovedPersonsAccessIsNotInherited(t *testing.T) {
 	l := newLab(t)
 	alpha, beta := l.start("alpha.e2e.test"), l.start("beta.e2e.test")
 	alpha.join(alpha.invite("aylin", "Aylin"), 200)
-	alpha.join(alpha.invite("murad", "Murad"), 200)
+	// Murad is only invited, so his user name is free again once removed;
+	// someone who joined keeps theirs for good (left_test.go).
+	alpha.invite("murad", "Murad")
 	kamran := beta.join(beta.invite("kamran", "Kamran"), 200)
 	connect(t, alpha, beta)
 	alpha.access("beta.e2e.test", []string{"aylin", "murad"}, 200)

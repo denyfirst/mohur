@@ -24,6 +24,7 @@ const (
 	ContextDevice  = "mohur/device/v1"
 	ContextFed     = "mohur/fed/v1"
 	ContextSession = "mohur/session/v1"
+	ContextLeft    = "mohur/left/v1"
 )
 
 // ErrInvalid is returned for any value that fails validation. Callers never

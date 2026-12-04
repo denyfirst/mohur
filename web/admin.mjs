@@ -346,7 +346,7 @@ function appOlder(a, b) {
 
 async function people() {
   $('people-title').textContent = 'People in ' + state.org.name;
-  const [list, choices, upd] = await Promise.all([api('people'), api('partners/choices'), api('updates')]);
+  const [list, choices, upd, left] = await Promise.all([api('people'), api('partners/choices'), api('updates'), api('people/left')]);
   partnerChoices = choices;
   const ul = $('people-list');
   ul.replaceChildren();
@@ -363,7 +363,7 @@ async function people() {
       side.append(pill(expired ? 'Invite expired' : 'Invited', expired ? 'warn' : 'none'));
       side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => openInvite(p) }, 'New invite'));
     }
-    side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => removePerson(p) }, 'Remove'));
+    side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => removePerson(p) }, p.known ? 'Remove' : 'Withdraw'));
     const app = p.app ? ` · Mohur ${p.app}` : '';
     const sub = p.state === 'active' ? `${p.address} · ${p.device}${app} · joined ${when(p.joined)}` : `${p.address} · invite works until ${when(p.inviteExpires)}`;
     const writes = el('span', { class: 'access-line' }, writesWith(p));
@@ -371,6 +371,24 @@ async function people() {
     ul.append(el('li', { class: 'row' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(p.name)),
       el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), writes), side));
   }
+  drawLeft(left);
+}
+
+// drawLeft lists the people who left, the most recent first.
+function drawLeft(left) {
+  $('left-section').hidden = left.length === 0;
+  $('left-count').textContent = left.length === 1 ? '1 person' : `${left.length} people`;
+  $('left-list').replaceChildren(...left.map((p) => {
+    const told = p.partners === 0 ? 'colleagues were told' : p.partners === 1 ? 'colleagues and 1 partner were told' : `colleagues and ${p.partners} partners were told`;
+    return el('li', { class: 'row', 'data-left': '' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(p.name)),
+      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, `${p.address} · removed by ${p.by} on ${longDay(p.left)} · ${told}`)),
+      el('div', { class: 'row-side' }, pill('Left', 'none')));
+  }));
+}
+
+// longDay says a date in full, such as 3 December 2026.
+function longDay(unix) {
+  return new Date(unix * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 }
 
 let personFor = null;
@@ -418,12 +436,24 @@ async function resetDevice(p) {
   } catch (e) { notice($('page-people'), e.message, 'bad'); }
 }
 
+// removePerson takes someone out in one step. Someone who joined leaves for
+// good, and those who wrote with them are told; an invite that was never
+// used is simply withdrawn.
 async function removePerson(p) {
-  if (!await confirmAction(`Remove ${p.name}?`, 'They can no longer send or receive messages. Messages already on their computer stay there.', 'Remove')) return;
+  const first = p.name.split(/\s+/)[0];
+  const asked = p.known
+    ? confirmAction(`Remove ${p.name}?`, `${first} leaves ${state.org.name} on Mohur. This cannot be undone.`, `Remove ${first}`, [
+      `${first}'s app is signed out at once, says it was removed and stops. Their conversations stay on their computer.`,
+      `Messages and files waiting for ${first} are deleted.`,
+      `Colleagues${p.partners.length ? ' and people at ' + listWords(p.partners) : ''} who wrote with ${first} see that ${first} left. Their conversations stay, closed.`,
+      `The user name ${p.username} is never given to anyone else, so no one is taken for ${first}.`,
+    ])
+    : confirmAction(`Withdraw ${p.name}'s invite?`, `The invite stops working. ${first} never joined, so nothing else changes, and the user name ${p.username} is free again.`, 'Withdraw invite');
+  if (!await asked) return;
   try {
     await api('people/remove', { username: p.username });
     await people();
-    notice($('page-people'), `${p.name} was removed.`);
+    notice($('page-people'), p.known ? `${p.name} was removed. Everyone who wrote with ${first} sees that ${first} left.` : `${p.name}'s invite was withdrawn.`);
   } catch (e) { notice($('page-people'), e.message, 'bad'); }
 }
 
@@ -602,10 +632,14 @@ function domain() {
   $('dom-check').className = ok ? 'secondary' : '';
 }
 
-function confirmAction(title, text, yes) {
+// confirmAction asks before a change, saying what it does; items, when
+// given, list what follows from it.
+function confirmAction(title, text, yes, items = []) {
   const d = $('confirm-dialog');
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = text;
+  $('confirm-list').replaceChildren(...items.map((t) => el('li', {}, t)));
+  $('confirm-list').hidden = items.length === 0;
   $('confirm-yes').textContent = yes;
   return new Promise((resolve) => {
     d.onclose = () => resolve(d.returnValue === 'yes');

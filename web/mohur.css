@@ -731,3 +731,15 @@ fieldset.picker legend { padding: 0; font-size: 14px; font-weight: 600; color: v
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* What follows from a change, listed in its confirm dialog. */
+.consequences { display: grid; gap: 10px; margin: 4px 0 22px; padding: 0; list-style: none; font-size: 15px; line-height: 1.5; color: var(--ink-soft); }
+.consequences li { position: relative; padding-left: 22px; }
+.consequences li::before { content: ""; position: absolute; left: 4px; top: 0.62em; width: 7px; height: 7px; border-radius: 50%; background: var(--rule-strong); }
+
+/* People who left: below the people, quieter. */
+.left-people { margin-top: 40px; }
+.left-people > .hint { margin: 0 0 14px; }
+.row[data-left] { box-shadow: none; background: transparent; }
+.row[data-left] .avatar { color: var(--ink-faint); background: transparent; box-shadow: inset 0 0 0 1px var(--rule-strong); }
+.row[data-left] strong { color: var(--ink-soft); font-weight: 600; }

@@ -233,3 +233,9 @@ dialog.policy .sheet-actions { margin: 0; padding: 14px 24px 18px; border-top: 1
 .policy-body code { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
 .policy-body .url { color: var(--faint); font-size: 12.5px; overflow-wrap: anywhere; }
 .sheet-actions button { min-height: 40px; }
+/* Someone who left: listed while their conversation is kept, to be read. */
+.person[data-left] { opacity: 0.62; }
+.chip[data-blocked] .i { color: var(--soft); }
+.left-bar .i { color: var(--soft); }
+.status[data-removed] { color: var(--soft); background: color-mix(in srgb, var(--faint) 14%, transparent); }
+.status[data-removed] .dot { animation: none; opacity: 0.5; }

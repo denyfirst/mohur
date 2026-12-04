@@ -65,8 +65,9 @@ admins allow it.
 The server enforces the choice, not the app. A partner receives only the
 chosen people in its directory; this server refuses keys, messages and files
 for anyone else here, and refuses to forward anything from them. Removing a
-person also takes them off every chosen list, so a later person with the same
-user name does not inherit it.
+person also takes them off every chosen list, so nothing is inherited by a later
+person with the same user name; a user name that someone joined with is never
+given again (see Leaving).
 
 Apps learn about changes at once. Each mail check carries a directory version;
 it changes when people join or leave, a partner connects, disconnects or
@@ -89,6 +90,43 @@ were in a vault before the app counted them are taken as read.
 A partner's key change pauses the connection until an admin accepts the new,
 again verified, key. A person's new device is shown in their conversations as a
 notice; a device without a valid certificate is refused outright.
+
+## Leaving
+
+An admin removes a person from the People page in one step. Someone who only
+had an invite leaves nothing behind: the invite stops working and the user name
+is free again. For someone who joined:
+- Their device is signed out at once, and their place on every chosen list,
+  their invites and everything waiting for them (messages and files) are
+  deleted. Files they sent before stay until they expire, so the people they
+  sent them to can still save them.
+- The server keeps a departure for good: user name, display name, the day, the
+  admin who removed them and the partners that could write with them then. The
+  user name is never given again, so no one is taken for them.
+- When their app next signs in with the key it had, the server answers 410 and
+  says that the organization removed them and on which day. The app says so,
+  stops for good and keeps its conversations on that computer. Any other key
+  for that address gets the same refusal as before.
+- For 90 days, the server gives its own apps, and each partner in the departure
+  (only those), the departure signed with the organization key
+  (`mohur/left/v1`). A partner's directory carries it as an entry with no
+  devices, which an older server simply skips. A server takes a partner's
+  departure only for that partner's domain, checked against its pinned key, and
+  at most 1,000 per directory. A partner never hears of someone it was not
+  shown.
+- An app takes a departure only for an address it has a conversation or a pin
+  for, checks the signature against the pinned organization key, adds a notice
+  to the conversation if there is one, keeps it readable (the pinned device
+  stays, so earlier messages still open) and refuses to send. The person is no
+  longer offered as a contact, even by a server that still lists them.
+- After the 90 days, and for an app that missed the departure, servers still
+  refuse keys, messages and files for that person with 410 and a plain answer:
+  their own server says who left and when; a sending server says only that the
+  person is no longer at that partner, never the partner's own words. A partner
+  answers 410 only to partners in the departure, and 404 to anyone else, as for
+  someone it never had. A partner's file endpoint answers before it checks the
+  signature, so it says nothing of departures; the sending server refuses a
+  file itself when the partner's last directory carried the departure.
 
 ## Messages
 
@@ -124,6 +162,7 @@ build the same bytes; there is no JSON canonicalization.
 | `mohur/device/v1` | address, name, device id, identity key, auth key, issued | organization key |
 | `mohur/fed/v1` | method, path, from, to, time, nonce, SHA-256 of body | organization key |
 | `mohur/session/v1` | domain, address, device id, nonce | device auth key |
+| `mohur/left/v1` | address, name, day left (Unix seconds) | organization key |
 
 Federation requests older than five minutes, or with a nonce already seen, are
 refused.
@@ -158,7 +197,9 @@ not see message text, file contents, file names or keys. A report that a
 person sends to their own admin is the one place where their own words, not a
 message, reach the server. An organization's
 admin can add a device for their own employee; the employee's partners then see
-the new-device notice, so it cannot happen silently.
+the new-device notice, so it cannot happen silently. When a person leaves,
+the partners they could write with learn that, with their name and the day,
+signed by the organization key.
 
 ## Privacy page, terms and crashes
 

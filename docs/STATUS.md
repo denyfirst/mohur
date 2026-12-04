@@ -23,6 +23,10 @@
   day and keeps the newest seven, which the Server page shows;
   `sudo mohurd restore` puts one back. The People page shows which app version
   each person runs, and an app too old for the server is asked to update.
+  Removing someone who joined takes one step: their app is signed out and
+  told, what waits for them is deleted, their user name is never given again,
+  and for 90 days colleagues' apps and the partners they could write with are
+  told, signed by the organization key; the People page lists who left.
   The admin pages follow the system's light or dark scheme until the admin
   picks light, dark or the system again; the admin account keeps the choice.
 - **Desktop app**: join with an invite after verifying the organization, a
@@ -32,7 +36,10 @@
   survive a restart, a Refresh button for the contact list, blocking a
   person on this computer and reporting someone to one's own admin, the
   privacy page and terms of use shown in the app (joining accepts them),
-  and crash reports that stay on the computer and go at the next start.
+  crash reports that stay on the computer and go at the next start, and a
+  colleague or partner who left: the conversation stays readable, says so and
+  takes no new message. An app whose organization removed it says so, stops
+  and keeps its conversations.
 - **Tests**: Go end-to-end tests run three organizations over real TLS and DNS
   and check refusals: an unconnected organization, a replayed or altered
   request, an old request, a forged device certificate, a sender outside the
@@ -172,6 +179,23 @@
   after a start and its modes, those refusals, a restore on the same server,
   and one on a new server where the admin signs in with the password and
   authenticator from before.
+  Leaving: the departure is kept only for someone who joined, keeps their user
+  name from any new invite, and lists only partners that were connected and
+  allowed them; files waiting for them go, and files they sent stay. Only their
+  last device, signing with the key it had, is told it was removed; a forged
+  key is refused as before. Colleagues and those partners get the signed
+  departure for 90 days, newest first and bounded; a partner that was not
+  allowed them, and a third organization, learn nothing, and get 403 or 404,
+  not 410. Keys, messages and files for them are refused with 410, here and
+  by a partner, and files also from the partner's cached directory; the
+  partner's own words are never shown. Someone between devices still counts
+  as joined. A partner's departure is refused when it is forged, signed by
+  another key, for another domain, for another address, has devices, or comes
+  past the bound. The app takes a departure only with a valid signature and a
+  conversation or pin, adds a notice only where there is a conversation,
+  keeps earlier messages readable, refuses to send and refuses any other
+  device for that address, even when a server still lists them; a removed app
+  writes nothing and stays stopped when opened again.
 - **Sabotage**: each of those checks was switched off in turn and a test
   failed every time, except the sender-domain check on delivery, which the
   device-certificate check already covers. The 17 partner-access and
@@ -189,6 +213,8 @@
   The 34 backup and restore checks, and 8 more on Linux (files left open,
   the lock, links, modes, the free room and sudo), were switched off the
   same way, and each was caught.
+  The 53 offboarding checks were switched off the same way, and
+  each was caught.
 
 ## Not yet
 
@@ -203,6 +229,8 @@
   from the Store. Still needed: the privacy page and terms on denyfirst's
   website, a test organization for Microsoft's testers, and published hashes
   of each release's files, so the Store build can be compared with a rebuild.
+- Retention settings: how long a server keeps its log, and what an app whose
+  organization removed it keeps.
 - New signed prekeys over time (the first ones are kept), and a server-side
   retry queue for an unreachable partner (the app retries today).
 - More than one device per person, mobile apps, groups.

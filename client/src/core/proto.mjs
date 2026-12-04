@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 export const ContextOrg = 'mohur/org/v1';
 export const ContextDevice = 'mohur/device/v1';
 export const ContextSession = 'mohur/session/v1';
+export const ContextLeft = 'mohur/left/v1';
 
 export const b64 = (buf) => Buffer.from(buf).toString('base64url');
 
@@ -100,4 +101,24 @@ export function checkCert(c, orgKey, domain) {
   } catch {
     return false;
   }
+}
+
+// checkDeparture mirrors proto.Departure.Check: an organization's signed
+// statement that someone at its domain left.
+export function checkDeparture(d, orgKey, domain) {
+  try {
+    if (!d || typeof d.name !== 'string' || !d.name || d.name.length > 200 || !Number.isSafeInteger(d.left) || d.left <= 0) return false;
+    if (parseAddress(d.address).domain !== domain) return false;
+    return verify(orgKey, d.sig, ContextLeft, d.address, d.name, String(d.left));
+  } catch {
+    return false;
+  }
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+// day says a date as the server does, such as 3 December 2026.
+export function day(ms) {
+  const d = new Date(ms);
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }

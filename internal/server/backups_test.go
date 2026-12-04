@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/denyfirst/mohur/internal/backups"
 )
@@ -47,6 +48,9 @@ func TestAdminsSeeTheBackupCopies(t *testing.T) {
 		t.Fatalf("before any copy: %+v", st)
 	}
 
+	// The second copy below must fall in the same second as the first, so
+	// they start at the top of one.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 	c, err := svc.Make()
 	if err != nil {
 		t.Fatal(err)

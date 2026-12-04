@@ -449,7 +449,8 @@ func TestInvitesWorkOnceAndRemovedPeopleLoseAccess(t *testing.T) {
 	aylin.call("GET", "/api/v1/contacts", nil, nil, 200)
 	alpha.adminCall("people/remove", map[string]any{"username": "aylin"}, nil, 200)
 	aylin.call("GET", "/api/v1/contacts", nil, nil, 401)
-	aylin.signIn(401)
+	// Her device is told it was removed; see left_test.go.
+	aylin.signIn(410)
 }
 
 func TestSessionNeedsTheDeviceKey(t *testing.T) {
