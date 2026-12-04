@@ -14,6 +14,10 @@ const MAX_FILE = 100 * 1024 * 1024;
 const FILE_AAD = Buffer.from('mohur/file/v1');
 // The reasons a person can give their admin, as the server knows them.
 const REPORT_REASONS = ['spam', 'abuse', 'illegal', 'other'];
+// How long an organization may have its apps keep messages, in days; 0 is no
+// limit. Anything else from a server is ignored.
+const RETENTION_DAYS = [0, 365, 180, 90, 30, 7];
+const DAY = 24 * 60 * 60 * 1000;
 // The app gives its version to its own server, which asks an app too old for
 // it to update. Nothing else learns it.
 const APP_VERSION = /^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/;
@@ -284,6 +288,8 @@ export class Engine extends EventEmitter {
       // The server says this device was removed only once the device proved
       // its key. The app stops for good; the conversations stay readable.
       if (e instanceof HttpError && e.status === 410) {
+        // The organization may have chosen that this app deletes what it holds.
+        if (e.body.erase === true) this.#erase();
         this.vault.data.removed = { text: e.message, at: Date.now() };
         this.running = false;
         await this.vault.save();
@@ -303,6 +309,8 @@ export class Engine extends EventEmitter {
   }
 
   async api(method, path, opts = {}) {
+    // A removed app asks its server nothing more.
+    if (this.vault.data.removed) throw new Error(this.vault.data.removed.text);
     if (!this.token) await this.signIn();
     try {
       return await this.net.request(method, this.url(path), { ...opts, token: this.token });
@@ -355,6 +363,51 @@ export class Engine extends EventEmitter {
   #system(address, text) {
     const conv = (this.vault.data.convs[address] ||= []);
     conv.push({ id: newId(), dir: 'system', kind: 'notice', text, at: Date.now() });
+  }
+
+  // #erase deletes what this app holds, as a removed person's organization
+  // chose: conversations, contacts and keys. Only who it was stays, to say
+  // what happened.
+  #erase() {
+    const d = this.vault.data;
+    const me = d.me;
+    const own = d.orgs[me.domain];
+    this.vault.data = {
+      v: d.v,
+      me: { address: me.address, name: me.name, device: me.device, domain: me.domain, server: me.server, orgKey: me.orgKey, orgName: me.orgName, joined: me.joined },
+      signal: { sessions: {}, prekeys: {}, signed: {}, kyber: {}, kyberUsed: [], nextPreKey: 1 },
+      pins: {},
+      orgs: own ? { [me.domain]: own } : {},
+      people: [],
+      convs: {},
+      read: {},
+      outbox: [],
+      notices: [],
+    };
+  }
+
+  // #prune deletes messages older than the organization lets its apps keep
+  // them, by when they reached this computer, with anything still waiting to
+  // go out. It reports whether anything went.
+  #prune(now = Date.now()) {
+    const d = this.vault.data;
+    if (!RETENTION_DAYS.includes(d.retention) || d.retention === 0) return false;
+    const cutoff = now - d.retention * DAY;
+    let gone = false;
+    for (const [address, conv] of Object.entries(d.convs)) {
+      const kept = conv.filter((m) => (m.dir === 'in' ? m.received || m.at : m.at) >= cutoff);
+      if (kept.length === conv.length) continue;
+      gone = true;
+      if (kept.length) d.convs[address] = kept; else delete d.convs[address];
+    }
+    const outbox = d.outbox.filter((item) => typeof item.payload.at !== 'number' || item.payload.at >= cutoff);
+    if (outbox.length !== d.outbox.length) { d.outbox = outbox; gone = true; }
+    return gone;
+  }
+
+  // #tidy prunes and saves, if anything went.
+  async #tidy() {
+    await this.serial(async () => { if (this.#prune()) { await this.vault.save(); this.changed(); } });
   }
 
   #left(address) {
@@ -428,6 +481,9 @@ export class Engine extends EventEmitter {
     }
     d.people = people;
     for (const dep of Array.isArray(res.left) ? res.left.slice(0, 2000) : []) this.#acceptDeparture(dep);
+    // The organization's choice of how long to keep messages applies at once.
+    if (RETENTION_DAYS.includes(res.retention)) d.retention = res.retention;
+    this.#prune();
     // The server's directory version as of this list; a newer one in the
     // mail means people or partners changed, and the list is read again.
     this.directory = res.directory;
@@ -750,7 +806,17 @@ export class Engine extends EventEmitter {
 
   // start keeps the app in touch with its server until stop().
   async start() {
-    if (this.running || this.vault.data.removed) return;
+    if (this.running) return;
+    // What the organization no longer keeps goes first, and every ten minutes
+    // after, even while the server cannot be reached or once this app was
+    // removed.
+    const tidy = () => this.#tidy().catch((e) => this.log('old messages stay for now: ' + e.message));
+    if (!this.pruner) {
+      this.pruner = setInterval(tidy, 10 * 60000);
+      this.pruner.unref?.();
+    }
+    await tidy();
+    if (this.vault.data.removed) return;
     this.running = true;
     this.online = false;
     const loop = async () => {
@@ -778,6 +844,8 @@ export class Engine extends EventEmitter {
 
   async stop() {
     this.running = false;
+    clearInterval(this.pruner);
+    this.pruner = null;
   }
 
   // ── What the window sees ──
@@ -806,6 +874,7 @@ export class Engine extends EventEmitter {
     }
     return {
       joined: true, online: Boolean(this.online), outdated: this.outdated, removed: d.removed ? d.removed.text : '',
+      retention: RETENTION_DAYS.includes(d.retention) ? d.retention : 0,
       me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain },
       people, convs,
       partners: Object.entries(d.orgs).filter(([k]) => k !== this.me.domain).map(([domain, o]) => ({ domain, name: o.name, blocked: Boolean(o.blocked) })),

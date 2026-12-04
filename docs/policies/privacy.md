@@ -63,8 +63,9 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 ## On your computer
 
 - The app keeps your keys, your conversations, how far you have read them and whom you blocked in one encrypted file. Its key is protected by Windows for your Windows account.
+- Your organization may choose that the app deletes messages after a time: a year, 180, 90, 30 or 7 days after a message reached your computer, or after you wrote it. Messages that old still waiting to go out are deleted too. Every conversation then says how long messages stay. Your partners' people keep theirs as their own organization chooses.
 - A file someone sends you stays encrypted on your organization's server until you save it, for up to 30 days. Mohur keeps no copy of the files you save or send.
-- If your organization removes you, the app says so and stops. Your conversations stay in the encrypted file on your computer.
+- If your organization removes you, the app says so and stops. Your conversations stay in the encrypted file on your computer, unless your organization chose, when it removed you, that your app deletes them: then the app deletes your conversations, contacts and keys the next time it connects, and says so.
 - Uninstalling Mohur removes the app. The encrypted file may remain in your AppData folder, under Mohur, until you delete it.
 
 ## What the app sends
@@ -77,10 +78,12 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 
 - About you: your user name and display name, which your admin gives you, when you joined, the device name, the version of the Mohur app on it, your public keys and your device's certificate.
 - Encrypted messages and files waiting for you, with their sender, recipient, time and size.
-- The reports you send.
+- The reports you send, until 90 days after your admin handled them.
 - The partners your admin connected, and those of their people you may write to.
+- How long your organization's apps keep messages, and whether a removed person's app deletes them, as your admin chose.
 - A log of events, such as a device joining, a person being removed or a report arriving, with user names. It holds no message content and not the IP address of anyone who connects. Your organization decides how long the log is kept.
-- If you leave, once your admin removes you: your keys, your device and everything waiting for you are deleted. The server keeps, for good, your user name, your display name, the day you left, which admin removed you and which partners you could write with then, so that your user name is never given to anyone else and no one is taken for you.
+- If you leave, once your admin removes you: your keys, your device and everything waiting for you are deleted. The server keeps, for good, your user name, your display name, the day you left, which admin removed you, which partners you could write with then and whether your app was to delete your conversations, so that your user name is never given to anyone else and no one is taken for you.
+- A copy of its database each day, of which it keeps the newest seven. Something deleted from the server stays in those copies for up to seven days. Encrypted files waiting to be collected are kept beside the database, not in the copies.
 - In memory only: the IP addresses of recent requests, for at most eleven minutes, to limit how often anyone may call.
 
 The server sees who writes to whom, when, and how large each message is. It never sees what is written. Your organization's admin sees the People, Partners and Reports pages. In the database, the organization's key, the admins' authenticator secrets and report notes are sealed with a key kept in a separate file, so a copy of the database alone does not reveal them.

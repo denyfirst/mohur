@@ -79,7 +79,8 @@ async function refresh() {
   avatar($('me-avatar'), snap.me);
   // The server asks an app too old for it to update; until then it says so.
   const outdated = Boolean(snap.outdated);
-  // A removed app stops for good and says why; its conversations stay.
+  // A removed app stops for good and says why; its conversations stay,
+  // unless its organization chose that it deletes them.
   const removed = Boolean(snap.removed);
   $('status').toggleAttribute('data-online', snap.online && !outdated && !removed);
   $('status').toggleAttribute('data-outdated', outdated && !removed);
@@ -144,7 +145,8 @@ function drawPeople() {
       list.append(b);
     }
   }
-  if (!people.length) {
+  // A removed app has no one to write to; the bar above says why.
+  if (!people.length && (q || !snap.removed)) {
     list.append(el('p', { class: 'empty-list' }, q ? 'No one matches.' : "No one to write to yet. Colleagues appear here when they join, and a partner's people once your admin lets you write to them."));
   }
 }
@@ -169,6 +171,14 @@ function meta(msg) {
 function drawConversation(scroll) {
   const p = snap.people.find((x) => x.address === current);
   $('conv-empty').hidden = Boolean(p);
+  if (!p) {
+    // A removed app can only show what it kept, if anything.
+    const empty = $('conv-empty');
+    empty.querySelector('.title').textContent = !snap.removed ? 'Choose someone to write to.'
+      : snap.people.length ? 'Choose a conversation to read.' : 'No conversations are kept on this computer.';
+    empty.querySelector('.sub-text').textContent = snap.removed ? 'This app can no longer send or receive messages.' : 'Everyone in the list is verified by their organization.';
+    empty.querySelector('use').setAttribute('href', snap.removed ? '#i-left' : '#i-verified');
+  }
   $('conv-head').hidden = !p;
   $('messages').hidden = !p;
   $('composer').hidden = !p || p.blocked || Boolean(p.left) || Boolean(snap.removed);
@@ -191,8 +201,10 @@ function drawConversation(scroll) {
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const opened = drawnFor !== p.address;
   if (opened) { drawnFor = p.address; drawn.clear(); }
+  // The organization's choice of how long messages stay is said where they are.
+  const kept = snap.retention ? ` ${snap.me.org} deletes messages on this computer after ${snap.retention === 365 ? 'a year' : snap.retention + ' days'}.` : '';
   box.replaceChildren(el('li', { class: 'e2e' }, icon('i-lock'),
-    `Encrypted end to end. Only you and ${p.name} can read these messages; no server can.`));
+    `Encrypted end to end. Only you and ${p.name} can read these messages; no server can.${kept}`));
   const list = snap.convs[p.address] || [];
   let lastDay = '';
   list.forEach((msg, i) => {

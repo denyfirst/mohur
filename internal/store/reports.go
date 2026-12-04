@@ -127,3 +127,24 @@ func (s *Store) CloseReport(id, admin string) error {
 		return put(tx, bucketReports, id, rec)
 	})
 }
+
+// dropHandledReports deletes reports handled more than ReportKeep ago, so
+// they go even when no new report arrives. A record that does not read is
+// left for AddReport to refuse, as before.
+func (s *Store) dropHandledReports(tx *bolt.Tx) error {
+	b := tx.Bucket(bucketReports)
+	var stale [][]byte
+	_ = b.ForEach(func(k, v []byte) error {
+		var rec reportRecord
+		if jsonUnmarshal(v, &rec) == nil && rec.Closed != 0 && s.now().Sub(time.Unix(rec.Closed, 0)) > ReportKeep {
+			stale = append(stale, append([]byte(nil), k...))
+		}
+		return nil
+	})
+	for _, k := range stale {
+		if err := b.Delete(k); err != nil {
+			return err
+		}
+	}
+	return nil
+}

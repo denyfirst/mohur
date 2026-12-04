@@ -30,6 +30,9 @@ type Departure struct {
 	// be told it was removed.
 	Device  uint32 `json:"device,omitempty"`
 	AuthKey string `json:"authKey,omitempty"`
+	// Erase is whether, as the organization chose when they left, their app
+	// deletes what it holds. A later choice does not change it.
+	Erase bool `json:"erase,omitempty"`
 }
 
 // Remove takes a person out of the organization: their device, invites,
@@ -47,7 +50,7 @@ func (s *Store) Remove(username, by string) (Departure, bool, error) {
 			return err
 		}
 		if p.NextDevice > 1 {
-			d = Departure{Username: username, Name: p.Name, Left: s.now().Unix(), By: by, Partners: []string{}}
+			d = Departure{Username: username, Name: p.Name, Left: s.now().Unix(), By: by, Partners: []string{}, Erase: retentionIn(tx).EraseOnRemoval}
 			if p.Device != nil {
 				d.Name, d.Device, d.AuthKey = p.Device.Cert.Name, p.Device.ID, p.Device.Cert.AuthKey
 			}

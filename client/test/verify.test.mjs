@@ -80,3 +80,79 @@ test('a departure counts only as its own organization signed it', () => {
     assert.equal(checkDeparture(dep, alpha.doc.key, domain), false, name);
   }
 });
+
+test('an app deletes what its organization no longer keeps as it starts, even offline', async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const hour = 60 * 60 * 1000;
+  const now = Date.now();
+  const data = {
+    v: 1, retention: 30, orgs: {}, pins: {}, people: [], read: {}, notices: [],
+    me: { address: 'aylin@alpha.example', name: 'Aylin', domain: 'alpha.example', server: 'mohur.alpha.example', orgName: 'Alpha LLC', device: 1 },
+    convs: {
+      'kamran@beta.example': [
+        { id: 'a', dir: 'out', kind: 'text', text: 'written 31 days ago', at: now - 31 * day, status: 'delivered' },
+        { id: 'b', dir: 'in', kind: 'text', text: 'dated long ago, arrived yesterday', at: now - 400 * day, received: now - day },
+        { id: 'c', dir: 'system', kind: 'notice', text: 'a notice from 40 days ago', at: now - 40 * day },
+        // The day itself is the line: an hour past it goes, an hour before stays.
+        { id: 'f', dir: 'in', kind: 'text', text: 'arrived 30 days and an hour ago', at: now - day, received: now - 30 * day - hour },
+        { id: 'g', dir: 'in', kind: 'text', text: 'arrived an hour short of 30 days ago', at: now - 40 * day, received: now - 30 * day + hour },
+      ],
+      'murad@alpha.example': [{ id: 'd', dir: 'in', kind: 'text', text: 'arrived 60 days ago', at: now - day, received: now - 60 * day }],
+    },
+    outbox: [{ to: 'kamran@beta.example', payload: { v: 1, kind: 'text', id: 'e', text: 'waiting 31 days', at: now - 31 * day } }],
+  };
+  let saved = 0;
+  const offline = { request: async () => { throw new Error('offline'); }, txt: async () => { throw new Error('offline'); } };
+  const app = new Engine({ data, save: async () => { saved++; } }, offline, { appVersion: '0.1.4' });
+  await app.start();
+  for (let i = 0; i < 50 && !saved; i++) await new Promise((r) => setTimeout(r, 20));
+  await app.stop();
+  assert.ok(saved > 0, 'nothing was saved');
+  assert.deepEqual(Object.keys(data.convs), ['kamran@beta.example']);
+  assert.deepEqual(data.convs['kamran@beta.example'].map((m) => m.id), ['b', 'g']);
+  assert.deepEqual(data.outbox, []);
+});
+
+test('a removed app that keeps its conversations still deletes what its organization no longer keeps', async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const data = {
+    v: 1, retention: 7, orgs: {}, pins: {}, people: [], read: {}, notices: [], outbox: [],
+    removed: { text: 'Alpha LLC removed you from Mohur on 1 December 2026. This app can no longer send or receive messages. Your conversations stay on this computer.', at: now - 2 * day },
+    me: { address: 'aylin@alpha.example', name: 'Aylin', domain: 'alpha.example', server: 'mohur.alpha.example', orgName: 'Alpha LLC', device: 1 },
+    convs: {
+      'kamran@beta.example': [
+        { id: 'a', dir: 'in', kind: 'text', text: 'arrived 8 days ago', at: now - 8 * day, received: now - 8 * day },
+        { id: 'b', dir: 'out', kind: 'text', text: 'written 3 days ago', at: now - 3 * day, status: 'delivered' },
+      ],
+    },
+  };
+  let asked = 0;
+  const net = { request: async () => { asked++; throw new Error('not asked'); }, txt: async () => { asked++; throw new Error('not asked'); } };
+  const app = new Engine({ data, save: async () => {} }, net, { appVersion: '0.1.4' });
+  await app.start();
+  assert.equal(app.running, false, 'a removed app started');
+  await assert.rejects(app.syncContacts(), /^Error: Alpha LLC removed you from Mohur/);
+  await app.stop();
+  assert.equal(asked, 0, 'a removed app asked its server');
+  assert.deepEqual(data.convs['kamran@beta.example'].map((m) => m.id), ['b']);
+  assert.equal(app.snapshot().retention, 7);
+});
+
+test('an odd retention in the vault deletes nothing', async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  for (const odd of [1, 3, -30, '30', 30.5, 1e9]) {
+    const data = {
+      v: 1, retention: odd, orgs: {}, pins: {}, people: [], read: {}, notices: [], outbox: [],
+      me: { address: 'aylin@alpha.example', name: 'Aylin', domain: 'alpha.example', server: 'mohur.alpha.example', orgName: 'Alpha LLC', device: 1 },
+      convs: { 'kamran@beta.example': [{ id: 'a', dir: 'in', kind: 'text', text: 'arrived 400 days ago', at: now - 400 * day, received: now - 400 * day }] },
+    };
+    const offline = { request: async () => { throw new Error('offline'); }, txt: async () => { throw new Error('offline'); } };
+    const app = new Engine({ data, save: async () => {} }, offline, { appVersion: '0.1.4' });
+    await app.start();
+    await app.stop();
+    assert.equal(data.convs['kamran@beta.example'].length, 1, String(odd));
+    assert.equal(app.snapshot().retention, 0, String(odd));
+  }
+});

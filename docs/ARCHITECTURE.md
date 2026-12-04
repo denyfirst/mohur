@@ -101,12 +101,14 @@ is free again. For someone who joined:
   deleted. Files they sent before stay until they expire, so the people they
   sent them to can still save them.
 - The server keeps a departure for good: user name, display name, the day, the
-  admin who removed them and the partners that could write with them then. The
-  user name is never given again, so no one is taken for them.
+  admin who removed them, the partners that could write with them then and
+  whether their app is to delete what it holds, as chosen then. The user name
+  is never given again, so no one is taken for them.
 - When their app next signs in with the key it had, the server answers 410 and
   says that the organization removed them and on which day. The app says so,
-  stops for good and keeps its conversations on that computer. Any other key
-  for that address gets the same refusal as before.
+  stops for good and keeps its conversations on that computer, unless the
+  organization chose that a removed app deletes them (see Retention). Any
+  other key for that address gets the same refusal as before.
 - For 90 days, the server gives its own apps, and each partner in the departure
   (only those), the departure signed with the organization key
   (`mohur/left/v1`). A partner's directory carries it as an entry with no
@@ -127,6 +129,43 @@ is free again. For someone who joined:
   someone it never had. A partner's file endpoint answers before it checks the
   signature, so it says nothing of departures; the sending server refuses a
   file itself when the partner's last directory carried the departure.
+
+## Retention
+
+An admin makes two choices on the Server page, both off until chosen. They
+are kept in the database and apply only to the organization's own apps; a
+partner's people keep their copies as their own organization chooses.
+
+- How long apps keep messages: no limit, a year, 180, 90, 30 or 7 days. The
+  server gives the choice to its apps with their contacts, and tells them to
+  read their contacts again at once. An app takes only one of those values
+  and ignores anything else. It deletes a message once it is older than that,
+  counted from when it reached this computer for a message received (so a
+  sender's clock cannot keep it longer) and from when it was written for one
+  sent. A conversation left empty goes with it, and so does anything older
+  still waiting to go out, since that is the message in plain text. An app
+  does this as it starts, every ten minutes and when the choice changes, even
+  while it cannot reach its server and after it was removed, and says the
+  time in every conversation.
+  A received file goes with its message: the message holds the only key to it.
+- Whether a removed person's app deletes what it holds. If so, the 410 that
+  tells their app it was removed, which the server gives only once the app
+  proves its key, also says to delete. The app keeps only who it was, to say
+  what happened: its conversations, contacts, pins, outbox and private keys
+  are gone. An app that never connects again keeps what it had; the Server
+  page says so. The choice is kept with each departure when the person is
+  removed, so a later choice neither spares nor reaches anyone removed
+  before.
+
+Making the time shorter asks first, since it cannot be undone. Choosing either
+is recorded in the event log. The server's own times are fixed and the Server
+page shows them: messages and files no one collected are dropped after 30
+days and handled reports after 90 days, both by the sweep the server runs
+every ten minutes; the newest seven daily copies of the database are kept,
+and departures are kept for good.
+
+Deleting is housekeeping, not a guarantee: whoever saw a message could have
+copied it, and a saved file stays where it was saved.
 
 ## Messages
 

@@ -258,7 +258,7 @@
   </main>
 
   <main class="page" id="page-server" hidden>
-    <header class="page-head"><p class="eyebrow">Server</p><h1>This server</h1><p class="hint">Which Mohur runs here, whether a newer release is out, and the daily copies of its database. denyfirst signs every release, and this server believes a release list only when that signature verifies.</p></header>
+    <header class="page-head"><p class="eyebrow">Server</p><h1>This server</h1><p class="hint">Which Mohur runs here, whether a newer release is out, the daily copies of its database, and what is kept. denyfirst signs every release, and this server believes a release list only when that signature verifies.</p></header>
     <p class="notice" role="status" data-notice></p>
     <section class="card update-card" id="upd-new" hidden>
       <div class="card-head"><span class="pill" data-kind="warn">Update</span><strong id="upd-new-title"></strong></div>
@@ -299,6 +299,27 @@
         <p class="fine-print">Every day this server copies its database while it keeps working, checks the copy, and keeps the newest seven. To put one back, stop Mohur and run <code id="bak-command"></code> with the copy's file. What changed after a copy is not in it.</p>
       </div>
       <p class="hint" id="bak-off" hidden>This server does not make copies of its database.</p>
+    </section>
+    <section class="card keep-card" id="ret" aria-labelledby="ret-title">
+      <h2 id="ret-title">What is kept</h2>
+      <fieldset class="keep-choice">
+        <legend>Messages on your people's computers</legend>
+        <div class="segmented" id="ret-days"></div>
+        <p class="hint" id="ret-days-hint"></p>
+      </fieldset>
+      <fieldset class="keep-choice">
+        <legend>When you remove someone</legend>
+        <label class="toggle"><input type="checkbox" class="switch" id="ret-erase">Their app deletes their conversations</label>
+        <p class="hint" id="ret-erase-hint"></p>
+      </fieldset>
+      <dl class="kept">
+        <div><dt>Messages and files no one collected</dt><dd id="ret-queue"></dd></div>
+        <div><dt>Handled reports</dt><dd id="ret-reports"></dd></div>
+        <div><dt>People who left</dt><dd id="ret-left"></dd></div>
+        <div><dt>Copies of the database</dt><dd id="ret-copies"></dd></div>
+        <div><dt>Event log</dt><dd>In the server's system journal, for as long as its operator set the journal to keep it.</dd></div>
+      </dl>
+      <p class="fine-print">Partners keep their own people's copies as they choose. A file someone saved stays where they saved it. Deleting is housekeeping, not a guarantee: anyone could have copied what they saw before.</p>
     </section>
     <section class="card">
       <h2>Apps</h2>

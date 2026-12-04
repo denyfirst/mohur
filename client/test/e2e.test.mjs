@@ -405,3 +405,76 @@ test('someone who leaves stays readable but cannot be written to, and their remo
   await leyla.stop();
   assert.ok(!started, 'a removed app started again');
 });
+
+test('an organization chooses how long its apps keep messages, and whether a removed app deletes them', async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  // Aylin's app holds messages of every age; Kamran's, at Beta, one old one.
+  const conv = aylin.vault.data.convs['kamran@beta.e2e.test'];
+  const kept = conv.length;
+  conv.push({ id: 'r1', dir: 'out', kind: 'text', text: 'written 31 days ago', at: now - 31 * day, status: 'delivered' },
+    { id: 'r2', dir: 'in', kind: 'text', text: 'arrived 31 days ago', at: now - day, received: now - 31 * day },
+    { id: 'r3', dir: 'in', kind: 'text', text: 'dated long ago, arrived today', at: now - 400 * day, received: now });
+  aylin.vault.data.convs['nobody@beta.e2e.test'] = [{ id: 'r4', dir: 'system', kind: 'notice', text: 'an old notice', at: now - 90 * day }];
+  aylin.vault.data.outbox.push({ to: 'kamran@beta.e2e.test', payload: { v: 1, kind: 'text', id: 'r5', text: 'waiting 31 days', at: now - 31 * day } });
+  kamran.vault.data.convs['aylin@alpha.e2e.test'][0].received = now - 400 * day;
+
+  // Nothing goes until Alpha chooses; then Alpha's apps apply it at once.
+  await aylin.syncContacts();
+  assert.equal(aylin.snapshot().retention, 0);
+  assert.equal(aylin.vault.data.convs['kamran@beta.e2e.test'].length, kept + 3);
+  const view = await adminCall('alpha.e2e.test', 'retention', { days: 30, eraseOnRemoval: false });
+  assert.equal(view.days, 30);
+  await aylin.syncContacts();
+  assert.equal(aylin.snapshot().retention, 30);
+  const left = aylin.vault.data.convs['kamran@beta.e2e.test'].map((m) => m.id);
+  assert.equal(left.length, kept + 1);
+  assert.ok(left.includes('r3') && !left.includes('r1') && !left.includes('r2'), left.join(','));
+  assert.equal(aylin.vault.data.convs['nobody@beta.e2e.test'], undefined);
+  assert.equal(aylin.vault.data.outbox.some((item) => item.payload.id === 'r5'), false);
+  // It holds after a restart; Beta's apps follow Beta, not Alpha.
+  aylin = await engine('aylin');
+  assert.equal(aylin.snapshot().retention, 30);
+  await kamran.syncContacts();
+  assert.equal(kamran.snapshot().retention, 0);
+  assert.equal(kamran.vault.data.convs['aylin@alpha.e2e.test'][0].received, now - 400 * day);
+
+  // A server's odd answer changes nothing.
+  for (const odd of [-30, 3, 31, '30', 30.5, null, 1e9]) {
+    const api = aylin.api;
+    aylin.api = async (...args) => {
+      const res = await api.apply(aylin, args);
+      if (args[1].startsWith('/api/v1/contacts')) res.retention = odd;
+      return res;
+    };
+    try { await aylin.syncContacts(); } finally { aylin.api = api; }
+    assert.equal(aylin.snapshot().retention, 30, String(odd));
+  }
+
+  // When Alpha chose so, a removed person's app deletes what it holds.
+  const tural = await engine('tural');
+  await tural.join((await adminCall('alpha.e2e.test', 'people/invite', { username: 'tural', name: 'Tural Babayev', partners: ['beta.e2e.test'] })).invite);
+  await tural.syncContacts();
+  await tural.sendText('aylin@alpha.e2e.test', 'See you tomorrow.');
+  assert.ok(Object.keys(tural.vault.data.convs).length > 0);
+  assert.ok(Object.hasOwn(tural.vault.data.orgs, 'beta.e2e.test'), 'Tural has no partner to forget');
+  // Something waiting to go out, a read mark and a notice, to be erased too.
+  tural.vault.data.outbox.push({ to: 'aylin@alpha.e2e.test', payload: { v: 1, kind: 'text', id: 't1', text: 'not sent yet', at: Date.now() } });
+  tural.vault.data.read['aylin@alpha.e2e.test'] = Date.now();
+  tural.vault.data.notices.push({ at: Date.now() });
+  await tural.vault.save();
+  await adminCall('alpha.e2e.test', 'retention', { days: 30, eraseOnRemoval: true });
+  await adminCall('alpha.e2e.test', 'people/remove', { username: 'tural' });
+  tural.token = null;
+  await assert.rejects(tural.syncContacts(), /^Error: Alpha LLC removed you from Mohur on .*as Alpha LLC chose, it deleted your conversations from this computer\.$/);
+  const gone = await engine('tural');
+  const d = gone.vault.data;
+  assert.deepEqual([Object.keys(d.convs), d.people, Object.keys(d.pins), d.outbox, Object.keys(d.read), d.notices, Object.keys(d.orgs)],
+    [[], [], [], [], [], [], ['alpha.e2e.test']]);
+  // No private key of any kind stays: only who it was.
+  assert.deepEqual(d.signal, { sessions: {}, prekeys: {}, signed: {}, kyber: {}, kyberUsed: [], nextPreKey: 1 });
+  assert.deepEqual(Object.keys(d.me).sort(), ['address', 'device', 'domain', 'joined', 'name', 'orgKey', 'orgName', 'server']);
+  assert.match(gone.snapshot().removed, /deleted your conversations/);
+  await assert.rejects(gone.syncContacts(), /deleted your conversations/);
+  await adminCall('alpha.e2e.test', 'retention', { days: 0, eraseOnRemoval: false });
+});

@@ -85,6 +85,13 @@ func (s *Server) removedDevice(w http.ResponseWriter, user, domain, address stri
 		return false
 	}
 	o, _, _ := s.org()
+	// The organization may have chosen, when it removed them, that this app
+	// deletes what it holds; the app does, then shows these words.
+	if d.Erase {
+		writeJSON(w, http.StatusGone, map[string]any{"erase": true,
+			"error": o.Name + " removed you from Mohur on " + day(d.Left) + ". This app can no longer send or receive messages, and, as " + o.Name + " chose, it deleted your conversations from this computer."})
+		return true
+	}
 	fail(w, http.StatusGone, o.Name+" removed you from Mohur on "+day(d.Left)+". This app can no longer send or receive messages. Your conversations stay on this computer.")
 	return true
 }

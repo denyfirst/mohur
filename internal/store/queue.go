@@ -202,7 +202,8 @@ func (s *Store) FreshNonce(nonce string) bool {
 	return fresh
 }
 
-// Sweep deletes expired envelopes, blobs and nonces.
+// Sweep deletes expired envelopes, blobs and nonces, and reports handled
+// more than ReportKeep ago.
 func (s *Store) Sweep() error {
 	now := s.now().Unix()
 	var oldBlobs []string
@@ -219,6 +220,9 @@ func (s *Store) Sweep() error {
 			if err := n.Delete(k); err != nil {
 				return err
 			}
+		}
+		if err := s.dropHandledReports(tx); err != nil {
+			return err
 		}
 		q := tx.Bucket(bucketQueue)
 		err := q.ForEachBucket(func(user []byte) error {
