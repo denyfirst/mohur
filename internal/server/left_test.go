@@ -17,9 +17,23 @@ import (
 	"github.com/denyfirst/mohur/internal/store"
 )
 
+// answer is what a refusal carries: its words, and whether a removed app
+// must delete what it holds.
+type answer struct {
+	Error string `json:"error"`
+	Erase bool   `json:"erase"`
+}
+
 // raw makes a client call and returns its status and error text, whatever
 // they are.
 func (d *device) raw(method, path string, in any) (int, string) {
+	d.org.lab.t.Helper()
+	code, a := d.answer(method, path, in)
+	return code, a.Error
+}
+
+// answer makes a client call and returns its status and what it carried.
+func (d *device) answer(method, path string, in any) (int, answer) {
 	d.org.lab.t.Helper()
 	var body io.Reader
 	if in != nil {
@@ -39,13 +53,20 @@ func (d *device) raw(method, path string, in any) (int, string) {
 		d.org.lab.t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	var p Problem
-	_ = json.NewDecoder(resp.Body).Decode(&p)
-	return resp.StatusCode, p.Error
+	var a answer
+	_ = json.NewDecoder(resp.Body).Decode(&a)
+	return resp.StatusCode, a
 }
 
 // signInRaw signs in with the device's key and returns what the server said.
 func (d *device) signInRaw() (int, string) {
+	d.org.lab.t.Helper()
+	code, a := d.signInAnswer()
+	return code, a.Error
+}
+
+// signInAnswer signs in with the device's key and returns all it was told.
+func (d *device) signInAnswer() (int, answer) {
 	d.org.lab.t.Helper()
 	var ch struct {
 		Nonce string `json:"nonce"`
@@ -55,7 +76,7 @@ func (d *device) signInRaw() (int, string) {
 	if d.id != 1 {
 		d.org.lab.t.Fatal("signInRaw signs for device 1")
 	}
-	return d.raw("POST", "/api/v1/session", map[string]any{"address": d.address, "device": d.id, "nonce": ch.Nonce, "sig": sig})
+	return d.answer("POST", "/api/v1/session", map[string]any{"address": d.address, "device": d.id, "nonce": ch.Nonce, "sig": sig})
 }
 
 // leftSeen returns the departures a device's contacts carry.

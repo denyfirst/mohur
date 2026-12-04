@@ -6,9 +6,11 @@ import https from 'node:https';
 import tls from 'node:tls';
 
 export class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, body = {}) {
     super(message);
     this.status = status;
+    // body is the answer's JSON object, when it was one.
+    this.body = body;
   }
 }
 
@@ -70,8 +72,13 @@ export class Net {
           const buf = Buffer.concat(chunks);
           if (res.statusCode !== 200) {
             let msg = `server answered ${res.statusCode}`;
-            try { msg = JSON.parse(buf.toString('utf8')).error || msg; } catch { /* keep */ }
-            return reject(new HttpError(res.statusCode, msg));
+            let body = {};
+            try {
+              const parsed = JSON.parse(buf.toString('utf8'));
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed;
+            } catch { /* keep */ }
+            if (typeof body.error === 'string' && body.error) msg = body.error;
+            return reject(new HttpError(res.statusCode, msg, body));
           }
           if (raw) return resolve(buf);
           try { resolve(JSON.parse(buf.toString('utf8'))); } catch (e) { reject(e); }

@@ -318,7 +318,9 @@ func (s *Server) contacts(w http.ResponseWriter, r *http.Request, c clientSessio
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"self": c.user + "@" + o.Domain, "orgs": orgs, "people": people, "left": left, "directory": version})
+	writeJSON(w, http.StatusOK, map[string]any{"self": c.user + "@" + o.Domain, "orgs": orgs, "people": people, "left": left, "directory": version,
+		// How long this organization's apps keep messages; 0 is no limit.
+		"retention": s.st.Retention().Days})
 }
 
 func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {

@@ -1,6 +1,6 @@
 # Status
 
-3 December 2026. v0.1.3 is released; no users yet.
+4 December 2026. v0.1.3 is released; no users yet.
 
 ## Works, with tests
 
@@ -27,6 +27,10 @@
   told, what waits for them is deleted, their user name is never given again,
   and for 90 days colleagues' apps and the partners they could write with are
   told, signed by the organization key; the People page lists who left.
+  On the Server page an admin chooses how long the organization's apps keep
+  messages (no limit, a year, 180, 90, 30 or 7 days) and whether a removed
+  person's app deletes its conversations, and sees what the server itself
+  keeps and for how long; handled reports go after 90 days.
   The admin pages follow the system's light or dark scheme until the admin
   picks light, dark or the system again; the admin account keeps the choice.
 - **Desktop app**: join with an invite after verifying the organization, a
@@ -39,7 +43,9 @@
   crash reports that stay on the computer and go at the next start, and a
   colleague or partner who left: the conversation stays readable, says so and
   takes no new message. An app whose organization removed it says so, stops
-  and keeps its conversations.
+  and keeps its conversations, unless the organization chose that it deletes
+  them. An app deletes messages older than its organization keeps them,
+  counted from when they reached it, and says so in every conversation.
 - **Tests**: Go end-to-end tests run three organizations over real TLS and DNS
   and check refusals: an unconnected organization, a replayed or altered
   request, an old request, a forged device certificate, a sender outside the
@@ -196,6 +202,22 @@
   keeps earlier messages readable, refuses to send and refuses any other
   device for that address, even when a server still lists them; a removed app
   writes nothing and stays stopped when opened again.
+  Retention: nothing is deleted until an admin chooses; only an admin can
+  read or choose, only the times offered and both choices together are
+  taken, and an odd stored value keeps everything. The choice reaches the
+  organization's own apps at once and no partner's. An app takes only an
+  offered time, counts from when a message reached it, so a message dated
+  long ago that arrived today stays, and deletes from the day on, not a day
+  later; an emptied conversation and anything that old waiting to go out go
+  too. It does so as it starts, offline, and after it was removed, without
+  asking its server. A removed app is told to delete only when its
+  organization chose so when it removed them, whatever it chose later, and
+  only once it proves its key; it then keeps no
+  conversation, contact, pin, partner, read mark, notice, outbox item,
+  session, prekey or private key, and it stays that way when opened again.
+  The sweep drops handled reports after 90 days without a new report, keeps
+  open ones and those handled since, and an unreadable record does not stop
+  it.
 - **Sabotage**: each of those checks was switched off in turn and a test
   failed every time, except the sender-domain check on delivery, which the
   device-certificate check already covers. The 17 partner-access and
@@ -214,7 +236,7 @@
   the lock, links, modes, the free room and sudo), were switched off the
   same way, and each was caught.
   The 53 offboarding checks were switched off the same way, and
-  each was caught.
+  each was caught. So were the 51 retention checks.
 
 ## Not yet
 
@@ -229,8 +251,6 @@
   from the Store. Still needed: the privacy page and terms on denyfirst's
   website, a test organization for Microsoft's testers, and published hashes
   of each release's files, so the Store build can be compared with a rebuild.
-- Retention settings: how long a server keeps its log, and what an app whose
-  organization removed it keeps.
 - New signed prekeys over time (the first ones are kept), and a server-side
   retry queue for an unreachable partner (the app retries today).
 - More than one device per person, mobile apps, groups.

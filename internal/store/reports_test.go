@@ -3,6 +3,8 @@ package store
 import (
 	"bytes"
 	"errors"
+	"slices"
+	"sort"
 	"testing"
 	"time"
 
@@ -93,5 +95,49 @@ func TestReportNotesAreSealedAndReportsCapped(t *testing.T) {
 	}
 	if open != MaxOpenReports || len(list) != MaxOpenReports+1 || list[len(list)-1].ID != other.ID {
 		t.Fatalf("%d reports kept (%d open), want %d with the handled one last", len(list), open, MaxOpenReports+1)
+	}
+}
+
+// A handled report goes ReportKeep after it was handled, by the server's
+// regular sweep, even when no new report comes. Open ones stay, and so does
+// one handled since; a record that does not read stops nothing.
+func TestHandledReportsGoWithTheSweep(t *testing.T) {
+	s, _, _ := setUpAdmin(t, "a long enough admin password")
+	now := time.Now()
+	s.SetClock(func() time.Time { return now })
+	add := func() Report {
+		r, err := s.AddReport(Report{From: "aylin", About: "kamran@beta.e2e.test", Reason: "spam", Note: "A note."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	old, recent, open := add(), add(), add()
+	if err := s.CloseReport(old.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(ReportKeep - time.Hour)
+	if err := s.CloseReport(recent.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucketReports).Put([]byte("odd"), []byte("{")) })
+	ids := func() []string {
+		var out []string
+		_ = s.db.View(func(tx *bolt.Tx) error {
+			return tx.Bucket(bucketReports).ForEach(func(k, _ []byte) error { out = append(out, string(k)); return nil })
+		})
+		sort.Strings(out)
+		return out
+	}
+	want := []string{"odd", old.ID, open.ID, recent.ID}
+	sort.Strings(want)
+	if err := s.Sweep(); err != nil || !slices.Equal(ids(), want) {
+		t.Fatalf("before ReportKeep: %v %v", ids(), err)
+	}
+	now = now.Add(2 * time.Hour)
+	want = []string{"odd", open.ID, recent.ID}
+	sort.Strings(want)
+	if err := s.Sweep(); err != nil || !slices.Equal(ids(), want) {
+		t.Fatalf("after ReportKeep: %v %v", ids(), err)
 	}
 }

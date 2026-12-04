@@ -256,10 +256,67 @@ function mib(n) {
   return n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KiB` : `${(n / 1024 / 1024).toFixed(1)} MiB`;
 }
 
+// ── What is kept ─────────────────────────────────────────────────────────
+
+// keptFor says a retention choice in words: 0 is no limit.
+function keptFor(days) {
+  return days === 0 ? 'No limit' : days === 365 ? '1 year' : `${days} days`;
+}
+
+let retention = { days: 0, eraseOnRemoval: false };
+
+// drawRetention shows the two choices and what is kept for a fixed time.
+function drawRetention(r) {
+  retention = r;
+  const group = $('ret-days');
+  group.replaceChildren(...r.choices.map((d) => el('label', {},
+    el('input', { type: 'radio', name: 'ret-days', value: String(d), class: 'visually-hidden', onchange: () => chooseDays(d) }), el('span', {}, keptFor(d)))));
+  for (const input of group.querySelectorAll('input')) input.checked = Number(input.value) === r.days;
+  $('ret-days-hint').textContent = r.days === 0
+    ? 'Apps keep messages until Mohur is removed from the computer.'
+    : `Each app deletes messages ${r.days === 365 ? 'a year' : r.days + ' days'} after they reached it, and says so in every conversation.`;
+  $('ret-erase').checked = r.eraseOnRemoval;
+  $('ret-erase-hint').textContent = r.eraseOnRemoval
+    ? 'Their app deletes their conversations, contacts and keys the next time it connects, and says so. It cannot do this while it stays offline.'
+    : 'Their app says they were removed and stops, and their conversations stay on their computer.';
+  $('ret-queue').textContent = `${r.queueDays} days on this server, encrypted, then dropped.`;
+  $('ret-reports').textContent = `${r.reportDays} days after they are handled.`;
+  $('ret-left').textContent = `User name, name and day, for good, so the name is never given again. Those who wrote with them are told for ${r.leftDays} days.`;
+  $('ret-copies').textContent = `The newest ${r.copies}, one a day. What is deleted stays in them for up to ${r.copies} days.`;
+}
+
+async function saveRetention(next, said) {
+  try {
+    drawRetention(await api('retention', next));
+    notice($('page-server'), said, 'good');
+  } catch (e) {
+    drawRetention(retention);
+    notice($('page-server'), e.message, 'bad');
+  }
+}
+
+// chooseDays asks before anything is deleted: a shorter time deletes older
+// messages from every computer.
+async function chooseDays(days) {
+  const shorter = days !== 0 && (retention.days === 0 || days < retention.days);
+  if (shorter) {
+    const words = days === 365 ? 'a year' : `${days} days`;
+    const yes = await confirmAction(`Keep messages for ${words}?`, `Each of your people's apps deletes messages older than ${words} the next time it connects. This cannot be undone.`, `Keep ${words}`, [
+      'It counts from when a message reached the computer, and says so in every conversation.',
+      'Messages still waiting to go out that are older are deleted too.',
+      "Partners' people keep their own copies, as their organization chooses.",
+    ]);
+    if (!yes) { drawRetention(retention); return; }
+  }
+  await saveRetention({ days, eraseOnRemoval: retention.eraseOnRemoval },
+    days === 0 ? 'Apps now keep messages with no limit.' : `Apps now keep messages for ${days === 365 ? 'a year' : days + ' days'}.`);
+}
+
 async function server() {
-  const [u, b] = await Promise.all([api('updates'), api('backups')]);
+  const [u, b, r] = await Promise.all([api('updates'), api('backups'), api('retention')]);
   drawServer(u);
   drawBackups(b);
+  drawRetention(r);
 }
 
 async function overview() {
@@ -346,8 +403,9 @@ function appOlder(a, b) {
 
 async function people() {
   $('people-title').textContent = 'People in ' + state.org.name;
-  const [list, choices, upd, left] = await Promise.all([api('people'), api('partners/choices'), api('updates'), api('people/left')]);
+  const [list, choices, upd, left, kept] = await Promise.all([api('people'), api('partners/choices'), api('updates'), api('people/left'), api('retention')]);
   partnerChoices = choices;
+  retention = kept;
   const ul = $('people-list');
   ul.replaceChildren();
   $('people-empty').hidden = list.length > 0;
@@ -443,7 +501,9 @@ async function removePerson(p) {
   const first = p.name.split(/\s+/)[0];
   const asked = p.known
     ? confirmAction(`Remove ${p.name}?`, `${first} leaves ${state.org.name} on Mohur. This cannot be undone.`, `Remove ${first}`, [
-      `${first}'s app is signed out at once, says it was removed and stops. Their conversations stay on their computer.`,
+      retention.eraseOnRemoval
+        ? `${first}'s app is signed out at once, says it was removed and stops. It deletes their conversations the next time it connects, as you chose.`
+        : `${first}'s app is signed out at once, says it was removed and stops. Their conversations stay on their computer.`,
       `Messages and files waiting for ${first} are deleted.`,
       `Colleagues${p.partners.length ? ' and people at ' + listWords(p.partners) : ''} who wrote with ${first} see that ${first} left. Their conversations stay, closed.`,
       `The user name ${p.username} is never given to anyone else, so no one is taken for ${first}.`,
@@ -937,6 +997,12 @@ function wire() {
       drawServer(u);
       if (!u.error) notice($('page-server'), u.newer ? `Mohur ${u.latest} is out.` : 'This server runs the latest release.', u.newer ? 'warn' : 'good');
     } catch (e) { notice($('page-server'), e.message, 'bad'); }
+  });
+  $('ret-erase').addEventListener('change', (ev) => {
+    const on = ev.target.checked;
+    saveRetention({ days: retention.days, eraseOnRemoval: on }, on
+      ? 'From now on, when you remove someone, their app deletes their conversations the next time it connects.'
+      : "From now on, a removed person's app keeps their conversations.");
   });
   $('upd-daily').addEventListener('change', async (ev) => {
     const on = ev.target.checked;
