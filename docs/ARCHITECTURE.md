@@ -178,7 +178,17 @@ copied it, and a saved file stays where it was saved.
   its organization key. The partner's server checks the signature against the
   pinned key, the connection, the sender's domain and the recipient.
 - The recipient's app decrypts, then returns an encrypted delivery receipt the
-  same way.
+  same way. When the person sees the conversation in a window that has focus,
+  their app returns a read receipt for the messages that arrived since they
+  last looked; never to someone they blocked or who left, and not from an app
+  its organization removed. Both name messages by id, at most 500 to a
+  receipt, and carry the time on the recipient's side.
+- The sender's app believes that time only between when it sent the message
+  and when the receipt arrived, so a wrong clock or a false time stays within
+  what it saw itself. Read is never earlier than delivered, the first time
+  given stays, no receipt moves a message back, and a message that was not
+  sent takes none. Apps from before read receipts send delivery receipts with
+  no time, which counts as the moment they arrive, and ignore read receipts.
 - Servers drop ciphertext that nobody fetched after 30 days.
 
 ## Files
@@ -233,7 +243,7 @@ refused.
 A person can block someone from the conversation menu. Blocking happens on
 their own computer:
 - Messages from a blocked person are still opened, so the conversation keys
-  stay in step, but they are not kept and get no delivery receipt.
+  stay in step, but they are not kept and get no delivery or read receipt.
 - The blocked person is not told.
 - Unblocking picks the conversation up where the keys are.
 

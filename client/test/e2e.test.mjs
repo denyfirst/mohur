@@ -256,6 +256,52 @@ test("a blocked person's messages are neither kept nor answered", async () => {
   assert.deepEqual(Object.keys(kamran.vault.data.blocked), []);
 });
 
+test('a message is marked read only once it is seen, with when it arrived and when it was read', async () => {
+  while (await kamran.pollOnce() > 0) { /* drain */ }
+  await kamran.markRead('aylin@alpha.e2e.test');
+  while (await aylin.pollOnce() > 0) { /* drain */ }
+  const id = await aylin.sendText('kamran@beta.e2e.test', 'Read me when you can.');
+  const mine = () => aylin.snapshot().convs['kamran@beta.e2e.test'].find((m) => m.id === id);
+  const sentAt = mine().at;
+  assert.equal(await kamran.pollOnce(), 1);
+  assert.equal(await aylin.pollOnce(), 1);
+  assert.equal(mine().status, 'delivered');
+  assert.ok(mine().deliveredAt >= sentAt && mine().deliveredAt <= Date.now(), 'delivered between sending and now');
+  assert.equal(mine().readAt, undefined);
+  // Nothing more goes until Kamran's window shows the conversation.
+  assert.equal(await aylin.pollOnce(), 0);
+  assert.equal(await kamran.markRead('aylin@alpha.e2e.test'), true);
+  assert.equal(await aylin.pollOnce(), 1);
+  assert.equal(mine().status, 'read');
+  assert.ok(mine().readAt >= mine().deliveredAt && mine().readAt <= Date.now(), 'read between delivery and now');
+  // Seen again, nothing more goes; the times hold after a restart.
+  assert.equal(await kamran.markRead('aylin@alpha.e2e.test'), false);
+  assert.equal(await aylin.pollOnce(), 0);
+  const times = [mine().deliveredAt, mine().readAt];
+  aylin = await engine('aylin');
+  assert.deepEqual([mine().status, mine().deliveredAt, mine().readAt], ['read', ...times]);
+
+  // Someone blocked is not told: a message kept before the block and read
+  // while it lasts stays delivered on the sender's side.
+  const before = await aylin.sendText('kamran@beta.e2e.test', 'Before the block.');
+  while (await kamran.pollOnce() > 0) { /* drain */ }
+  while (await aylin.pollOnce() > 0) { /* drain the delivery receipt */ }
+  await kamran.block('aylin@alpha.e2e.test');
+  const asked = [];
+  const api = kamran.api;
+  kamran.api = (...args) => { asked.push(args[1]); return api.apply(kamran, args); };
+  try {
+    assert.equal(await kamran.markRead('aylin@alpha.e2e.test'), true);
+  } finally {
+    kamran.api = api;
+  }
+  assert.deepEqual(asked, [], 'a blocked person was told');
+  await kamran.unblock('aylin@alpha.e2e.test');
+  assert.equal(await kamran.markRead('aylin@alpha.e2e.test'), false);
+  assert.equal(await aylin.pollOnce(), 0);
+  assert.equal(aylin.snapshot().convs['kamran@beta.e2e.test'].find((m) => m.id === before).status, 'delivered');
+});
+
 test('a report goes to the reporter\'s own admin, with a reason and a note only', async () => {
   await kamran.report('aylin@alpha.e2e.test', 'spam', 'Testing the report button.');
   await kamran.report('aylin@alpha.e2e.test', 'other');
@@ -403,6 +449,16 @@ test('someone who leaves stays readable but cannot be written to, and their remo
   const snap = aylin.snapshot();
   const conv = snap.convs['leyla@beta.e2e.test'];
   assert.ok(conv.some((m) => m.dir === 'in' && m.text === 'My last day today. Goodbye!'), 'her last message was opened');
+  // Reading it tells her nothing: she is gone.
+  const told = [];
+  const aylinApi = aylin.api;
+  aylin.api = (...args) => { told.push(args[1]); return aylinApi.apply(aylin, args); };
+  try {
+    assert.equal(await aylin.markRead('leyla@beta.e2e.test'), true);
+  } finally {
+    aylin.api = aylinApi;
+  }
+  assert.deepEqual(told, [], 'someone who left was told');
   assert.ok(conv.some((m) => m.dir === 'system' && m.text === `Leyla Həsənova left Beta LLC on ${on}. It was confirmed by beta.e2e.test.`), 'a notice says she left');
   const p = snap.people.find((x) => x.address === 'leyla@beta.e2e.test');
   assert.ok(p && p.left > 0 && p.leftOn === on && p.org === 'Beta LLC', 'she is listed as left');

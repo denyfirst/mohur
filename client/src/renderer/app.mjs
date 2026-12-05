@@ -88,8 +88,20 @@ function size(n) {
   if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
-const statusWords = { sending: 'Sending…', sent: 'Sent', delivered: 'Delivered', waiting: 'Waiting for their server', failed: 'Not sent' };
-const statusIcons = { sending: 'i-clock', waiting: 'i-clock', sent: 'i-check', delivered: 'i-checks', failed: 'i-alert' };
+const statusWords = { sending: 'Sending…', sent: 'Sent', delivered: 'Delivered', read: 'Read', waiting: 'Waiting for their server', failed: 'Not sent' };
+const statusIcons = { sending: 'i-clock', waiting: 'i-clock', sent: 'i-check', delivered: 'i-checks', read: 'i-checks', failed: 'i-alert' };
+// when says a time, with its day when that is not the day of since.
+function when(t, since = t) {
+  const d = new Date(t);
+  return d.toDateString() === new Date(since).toDateString() ? time(t) : `${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}, ${time(t)}`;
+}
+// times says when one's own message was sent, delivered and read.
+function times(msg) {
+  const lines = [`Sent ${time(msg.at)}`];
+  if (msg.deliveredAt) lines.push(`Delivered ${when(msg.deliveredAt, msg.at)}`);
+  if (msg.readAt) lines.push(`Read ${when(msg.readAt, msg.at)}`);
+  return lines.join('\n');
+}
 
 async function refresh() {
   snap = await m.state();
@@ -128,7 +140,7 @@ async function refresh() {
 // markSeen tells the engine the open conversation was read, when the window
 // is actually in front of the person.
 function markSeen() {
-  if (!snap.joined || !current || !document.hasFocus()) return;
+  if (!snap.joined || !current || !document.hasFocus() || document.visibilityState !== 'visible') return;
   const p = snap.people.find((x) => x.address === current);
   if (p && p.unread) m.read(p.address).catch(() => {});
 }
@@ -189,10 +201,11 @@ function meta(msg) {
   const words = msg.dir === 'out' ? statusWords[msg.status] || '' : '';
   const out = el('span', { class: 'meta' }, time(msg.at));
   if (msg.dir === 'out' && statusIcons[msg.status]) {
-    out.title = words;
+    const sent = ['sent', 'delivered', 'read'].includes(msg.status);
+    out.title = sent ? times(msg) : words;
     out.append(icon(statusIcons[msg.status]));
     if (msg.status === 'failed') out.append(words);
-    else out.append(el('span', { class: 'visually-hidden' }, words));
+    else out.append(el('span', { class: 'visually-hidden' }, sent ? times(msg).replaceAll('\n', ', ') : words));
   }
   return out;
 }
@@ -237,6 +250,9 @@ function drawConversation(scroll) {
   box.replaceChildren(el('li', { class: 'e2e' }, icon('i-lock'),
     `Encrypted end to end. Only you and ${p.name} can read these messages; no server can.${kept}`));
   const list = snap.convs[p.address] || [];
+  // When the newest message is one's own and was read, it says when.
+  const newest = list.findLast((x) => x.dir !== 'system');
+  const seen = newest && newest.dir === 'out' && newest.status === 'read' && newest.readAt ? newest : null;
   let lastDay = '';
   list.forEach((msg, i) => {
     const d = day(msg.at);
@@ -270,6 +286,7 @@ function drawConversation(scroll) {
       body = el('span', { class: 'text' }, msg.text);
     }
     box.append(el('li', { class: cls, 'data-status': msg.status || '' }, body, meta(msg)));
+    if (msg === seen) box.append(el('li', { class: 'seen' }, `Read ${when(msg.readAt, Date.now())}`));
   });
   if (scroll || atBottom || opened) box.scrollTop = box.scrollHeight;
 }

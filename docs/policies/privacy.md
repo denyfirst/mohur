@@ -67,12 +67,13 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 - A file someone sends you stays encrypted on your organization's server for 30 days, and you can save it until then. A file you send stays encrypted in the app's folder on your computer for 30 days, so that you can save it again from the conversation; it goes sooner if its message does. Mohur keeps no copy of the files you save.
 - File names are shown without invisible and direction characters, so a name cannot pretend to be another kind of file. The icon for each file comes from its name alone; the app asks neither Windows nor the internet about it.
 - If your organization removes you, the app says so and stops. Your conversations stay in the encrypted file on your computer, unless your organization chose, when it removed you, that your app deletes them: then the app deletes your conversations, contacts, keys and the copies of files you sent the next time it connects, and says so.
+- When a message reaches you, your app tells the sender's app; when you look at the conversation, it tells which of their messages you have now seen, and when. Neither goes to someone you blocked or who left. These receipts are end-to-end encrypted like messages: servers see only that something passed between you.
 - Uninstalling Mohur removes the app. The encrypted file and the encrypted copies of files you sent may remain in your AppData folder, under Mohur, until you delete them.
 
 ## What the app sends
 
 - **To your organization's server, when you join:** the invite code, this computer's name (your admin sees it as the device name), your public keys and the app's version number.
-- **To your organization's server, after that:** encrypted messages, files and delivery receipts, requests for your contacts and their public keys, the reports you choose to send, and the app's version number each time it signs in.
+- **To your organization's server, after that:** encrypted messages, files, and delivery and read receipts, requests for your contacts and their public keys, the reports you choose to send, and the app's version number each time it signs in.
 - **To the DNS servers your computer uses:** the names it looks up, which are your organization's and your partners' domains.
 
 ## What your organization's server keeps
