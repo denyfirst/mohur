@@ -92,6 +92,12 @@
     <div class="blocked-bar" id="blocked-bar" hidden><svg class="i" aria-hidden="true"><use href="#i-block"/></svg><span id="blocked-text"></span><button type="button" class="secondary" id="unblock">Unblock</button></div>
     <div class="blocked-bar left-bar" id="left-bar" hidden><svg class="i" aria-hidden="true"><use href="#i-left"/></svg><span id="left-text"></span></div>
     <form class="composer" id="composer" hidden>
+      <div class="pending" id="pending" role="group" aria-label="File ready to send" hidden>
+        <span class="pending-icon" id="pending-icon"></span>
+        <div class="pending-who"><strong id="pending-name"></strong><span class="sub" id="pending-to"></span></div>
+        <button type="button" class="secondary" id="pending-cancel">Cancel</button>
+        <button type="button" id="pending-send">Send file</button>
+      </div>
       <div class="composer-box">
         <button type="button" class="icon-button" id="attach" title="Send a file" aria-label="Send a file"><svg class="i" aria-hidden="true"><use href="#i-clip"/></svg></button>
         <label class="visually-hidden" for="text">Message</label>

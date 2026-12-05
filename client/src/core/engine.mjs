@@ -4,14 +4,22 @@
 // and in plain Node for tests; the window only ever sees snapshot().
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import * as Signal from '@signalapp/libsignal-client';
 import { b64, unb64, sign, ContextSession, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK } from './proto.mjs';
 import { HttpError } from './net.mjs';
+import { cleanFileName } from './files.mjs';
 
 const PREKEY_BATCH = 100;
 const PREKEY_LOW = 20;
 const MAX_FILE = 100 * 1024 * 1024;
 const FILE_AAD = Buffer.from('mohur/file/v1');
+// A file can be saved for as long as servers keep it: the person it was sent
+// to, from their server; the sender, from the copy their app kept.
+const FILE_DAYS = 30;
+// Message and file ids, as apps and servers make them.
+const ID = /^[A-Za-z0-9_-]{16,64}$/;
 // The reasons a person can give their admin, as the server knows them.
 const REPORT_REASONS = ['spam', 'abuse', 'illegal', 'other'];
 // How long an organization may have its apps keep messages, in days; 0 is no
@@ -294,6 +302,7 @@ export class Engine extends EventEmitter {
         this.running = false;
         await this.vault.save();
         this.changed();
+        await this.#sweepSent();
       }
       if (e instanceof HttpError && e.status === 426 && this.outdated !== e.message) {
         this.outdated = e.message;
@@ -407,7 +416,70 @@ export class Engine extends EventEmitter {
 
   // #tidy prunes and saves, if anything went.
   async #tidy() {
-    await this.serial(async () => { if (this.#prune()) { await this.vault.save(); this.changed(); } });
+    await this.serial(async () => {
+      if (this.#prune()) { await this.vault.save(); this.changed(); }
+      await this.#sweepSent();
+    });
+  }
+
+  // ── Copies of sent files ──
+  //
+  // The sender's app keeps the sealed copy of each file it sends, next to the
+  // vault, so the file can be saved again from the conversation. A copy is
+  // useless without the file's key, which only the vault holds, and it is
+  // deleted with its message, or after FILE_DAYS.
+
+  #sending = new Set();
+
+  #sentDir() {
+    return typeof this.vault.file === 'string' ? path.join(path.dirname(this.vault.file), 'sent') : null;
+  }
+
+  #sentPath(id) {
+    const dir = this.#sentDir();
+    return dir && typeof id === 'string' && ID.test(id) ? path.join(dir, id) : null;
+  }
+
+  // #keepSent writes a copy and reports whether it was kept. A file goes
+  // even if its copy could not be written.
+  async #keepSent(id, sealed) {
+    const file = this.#sentPath(id);
+    if (!file) return false;
+    const tmp = file + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
+    try {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(tmp, sealed, { mode: 0o600, flag: 'wx' });
+      await fs.rename(tmp, file);
+      return true;
+    } catch (e) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      this.log('a sent file is not kept on this computer: ' + e.message);
+      return false;
+    }
+  }
+
+  // #saveable says whether a file message can still be saved.
+  #saveable(m, now = Date.now()) {
+    if (m.kind !== 'file' || !m.file) return false;
+    if (m.dir === 'out' && !m.file.local) return false;
+    return (m.dir === 'in' ? m.received || m.at : m.at) >= now - FILE_DAYS * DAY;
+  }
+
+  // #sweepSent deletes every copy whose message is gone or too old, and
+  // anything else left in the folder.
+  async #sweepSent() {
+    const dir = this.#sentDir();
+    if (!dir) return;
+    let names;
+    try { names = await fs.readdir(dir); } catch { return; }
+    const keep = new Set();
+    for (const conv of Object.values(this.vault.data.convs || {})) {
+      for (const m of conv) if (m.dir === 'out' && this.#saveable(m)) keep.add(m.id);
+    }
+    for (const n of names) {
+      if (keep.has(n) || [...this.#sending].some((id) => n.startsWith(id))) continue;
+      await fs.rm(path.join(dir, n), { force: true, recursive: true }).catch((e) => this.log('a sent file stays for now: ' + e.message));
+    }
   }
 
   #left(address) {
@@ -483,7 +555,7 @@ export class Engine extends EventEmitter {
     for (const dep of Array.isArray(res.left) ? res.left.slice(0, 2000) : []) this.#acceptDeparture(dep);
     // The organization's choice of how long to keep messages applies at once.
     if (RETENTION_DAYS.includes(res.retention)) d.retention = res.retention;
-    this.#prune();
+    const pruned = this.#prune();
     // The server's directory version as of this list; a newer one in the
     // mail means people or partners changed, and the list is read again.
     this.directory = res.directory;
@@ -491,6 +563,7 @@ export class Engine extends EventEmitter {
     this.syncedAt = Date.now();
     await this.vault.save();
     this.changed();
+    if (pruned) await this.#sweepSent();
   }
 
   // refreshIfStale reads the contacts again when they are older than maxAge.
@@ -653,7 +726,7 @@ export class Engine extends EventEmitter {
   sendFile(to, { name, type, data }) {
     return this.serial(async () => {
       this.#canWrite(to);
-      if (!Buffer.isBuffer(data) || data.length === 0 || data.length > MAX_FILE) throw new Error('Files can be up to 100 MB.');
+      if (!Buffer.isBuffer(data) || data.length > MAX_FILE) throw new Error('Files can be up to 100 MB.');
       const key = crypto.randomBytes(32);
       const iv = crypto.randomBytes(12);
       const c = crypto.createCipheriv('aes-256-gcm', key, iv);
@@ -661,28 +734,49 @@ export class Engine extends EventEmitter {
       const sealed = Buffer.concat([c.update(data), c.final(), c.getAuthTag()]);
       const sha256 = b64(crypto.createHash('sha256').update(sealed).digest());
       const { id: blob } = await this.api('POST', '/api/v1/blobs?to=' + encodeURIComponent(to), { body: sealed, timeout: 10 * 60000 });
+      if (typeof blob !== 'string' || !ID.test(blob)) throw new Error('Your server did not take the file.');
       const file = { blob, name: String(name).slice(0, 255), type: String(type || 'application/octet-stream').slice(0, 127), size: data.length, key: b64(key), iv: b64(iv), sha256 };
-      const msg = { id: newId(), dir: 'out', kind: 'file', file, at: Date.now(), status: 'sending' };
-      this.#store(to, msg);
+      const id = newId();
+      let msg;
+      this.#sending.add(id);
+      try {
+        // Whether a copy was kept is this app's own business; the payload
+        // below carries the file without it.
+        const local = await this.#keepSent(id, sealed);
+        msg = { id, dir: 'out', kind: 'file', file: { ...file, local }, at: Date.now(), status: 'sending' };
+        this.#store(to, msg);
+      } finally {
+        this.#sending.delete(id);
+      }
       await this.#settle(msg, this.#sendPayload(to, { v: 1, kind: 'file', id: msg.id, file, at: msg.at }, [blob]));
       return msg.id;
     });
   }
 
-  // openFile downloads a received file, checks it and returns its bytes.
+  // openFile fetches a file, checks it and returns its bytes: a received one
+  // from our server, a sent one from the copy this app kept.
   openFile(address, msgId) {
     return this.serial(async () => {
       const msg = (this.vault.data.convs[address] || []).find((m) => m.id === msgId && m.kind === 'file');
       if (!msg) throw new Error('That file is not in this conversation.');
       const f = msg.file;
-      if (msg.dir === 'out') throw new Error('Files you sent are not kept on the server.');
-      const sealed = await this.api('GET', '/api/v1/blobs/' + encodeURIComponent(f.blob), { raw: true, timeout: 10 * 60000, limit: MAX_FILE + 64 });
-      if (b64(crypto.createHash('sha256').update(sealed).digest()) !== f.sha256) throw new Error('The file was changed on the way and was not opened.');
+      if (!this.#saveable(msg)) throw new Error('That file is no longer available.');
+      let sealed;
+      if (msg.dir === 'out') {
+        const file = this.#sentPath(msg.id);
+        try { sealed = file && await fs.readFile(file); } catch { sealed = null; }
+        if (!sealed) throw new Error('That file is no longer available.');
+      } else {
+        sealed = await this.api('GET', '/api/v1/blobs/' + encodeURIComponent(f.blob), { raw: true, timeout: 10 * 60000, limit: MAX_FILE + 64 });
+      }
+      if (b64(crypto.createHash('sha256').update(sealed).digest()) !== f.sha256) {
+        throw new Error(msg.dir === 'out' ? 'The copy of this file was changed and was not opened.' : 'The file was changed on the way and was not opened.');
+      }
       const d = crypto.createDecipheriv('aes-256-gcm', unb64(f.key), unb64(f.iv));
       d.setAAD(FILE_AAD);
       d.setAuthTag(sealed.subarray(sealed.length - 16));
       const data = Buffer.concat([d.update(sealed.subarray(0, sealed.length - 16)), d.final()]);
-      return { name: f.name, type: f.type, data };
+      return { name: cleanFileName(f.name), type: f.type, data };
     });
   }
 
@@ -863,14 +957,15 @@ export class Engine extends EventEmitter {
       const conv = d.convs[p.address] || [];
       const last = conv[conv.length - 1];
       return { address: p.address, name: p.name, org: orgName(p.domain), domain: p.domain, own: p.domain === this.me.domain,
-        last: last ? (last.kind === 'file' ? '📎 ' + last.file.name : last.text) : '', lastOut: Boolean(last && last.dir === 'out'),
+        last: last ? (last.kind === 'file' ? '📎 ' + cleanFileName(last.file.name) : last.text) : '', lastOut: Boolean(last && last.dir === 'out'),
         lastAt: last ? last.at : 0, unread: this.#blocked(p.address) ? 0 : this.#unread(p.address, conv), blocked: this.#blocked(p.address),
         left: p.left || 0, leftOn: p.left ? day(p.left) : '' };
     });
     const convs = {};
+    const now = Date.now();
     for (const [a, list] of Object.entries(d.convs)) {
       convs[a] = list.map((m) => ({ id: m.id, dir: m.dir, kind: m.kind, text: m.text, at: m.at, status: m.status,
-        file: m.file ? { name: m.file.name, size: m.file.size, type: m.file.type } : undefined }));
+        file: m.file ? { name: cleanFileName(m.file.name), size: m.file.size, type: m.file.type, saveable: this.#saveable(m, now) } : undefined }));
     }
     return {
       joined: true, online: Boolean(this.online), outdated: this.outdated, removed: d.removed ? d.removed.text : '',

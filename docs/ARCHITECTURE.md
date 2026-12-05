@@ -148,11 +148,12 @@ partner's people keep their copies as their own organization chooses.
   while it cannot reach its server and after it was removed, and says the
   time in every conversation.
   A received file goes with its message: the message holds the only key to it.
+  A sent file's kept copy is deleted with its message.
 - Whether a removed person's app deletes what it holds. If so, the 410 that
   tells their app it was removed, which the server gives only once the app
   proves its key, also says to delete. The app keeps only who it was, to say
-  what happened: its conversations, contacts, pins, outbox and private keys
-  are gone. An app that never connects again keeps what it had; the Server
+  what happened: its conversations, contacts, pins, outbox, private keys
+  and copies of sent files are gone. An app that never connects again keeps what it had; the Server
   page says so. The choice is kept with each departure when the person is
   removed, so a later choice neither spares nor reaches anyone removed
   before.
@@ -188,6 +189,27 @@ copied it, and a saved file stays where it was saved.
   server. The key, the file name, its type and the SHA-256 of the ciphertext
   travel inside the encrypted message.
 - The recipient's app checks the hash and the GCM tag before it offers to save.
+- Sending takes two steps. The main process reads the picked file once, holds
+  its bytes with a one-use token for that conversation, and sends them only
+  when the person presses Send; the window gets the token, the name and the
+  size, and can name no file on disk. Switching conversations or Cancel drops
+  it. Empty files go like any other.
+- The sender's app keeps the encrypted file it sent in a `sent` folder beside
+  its vault, named by the message's id, so the sender can save it again from
+  the conversation. Only the vault holds its key, and the copy is checked by
+  hash and GCM tag like a received file. A copy can be saved for 30 days, as
+  long as the recipient's server keeps the file, and is deleted with its
+  message, after those 30 days, or when a removed app erases. The app sweeps
+  the folder as it starts, every ten minutes and when its organization's time
+  for messages gets shorter, and deletes anything in it that is not a copy it
+  still offers.
+- File names are shown and saved without control, invisible and direction
+  characters, without the characters Windows reserves, and with Windows'
+  device names and trailing dots made harmless, so "invoice[RLO]fdp.exe"
+  cannot read as a PDF. A program from someone else says so.
+- The window draws each file's kind from its name's extension only. It does
+  not ask Windows for the file's icon, which would load whatever icon handler
+  another program installed for an extension a stranger chose.
 
 ## Signatures
 
