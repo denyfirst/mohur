@@ -10,6 +10,7 @@ import * as Signal from '@signalapp/libsignal-client';
 import { b64, unb64, sign, ContextSession, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK } from './proto.mjs';
 import { HttpError } from './net.mjs';
 import { cleanFileName } from './files.mjs';
+import { applyReceipt, batches } from './receipts.mjs';
 
 const PREKEY_BATCH = 100;
 const PREKEY_LOW = 20;
@@ -632,16 +633,26 @@ export class Engine extends EventEmitter {
   }
 
   // markRead records that a conversation was seen up to its newest message
-  // from the other side.
+  // from the other side, and tells the other person's app which messages
+  // were seen, and when: never someone blocked or gone, and not from an app
+  // its organization removed.
   markRead(address) {
     return this.serial(async () => {
       const d = this.vault.data;
       if (!this.joined || !Object.hasOwn(d.convs, address) || !Array.isArray(d.convs[address])) return false;
+      const mark = this.#readMark(address);
       const newest = d.convs[address].reduce((t, m) => (m.dir === 'in' ? Math.max(t, m.received || m.at || 0) : t), 0);
-      if (newest <= this.#readMark(address)) return false;
+      if (newest <= mark) return false;
+      const seen = d.convs[address].filter((m) => m.dir === 'in' && (m.received || m.at || 0) > mark).map((m) => m.id);
       (d.read ||= {})[address] = newest;
       await this.vault.save();
       this.changed();
+      if (!d.removed && !this.#blocked(address) && !this.#left(address)) {
+        const at = Date.now();
+        for (const ids of batches(seen)) {
+          await this.#sendPayload(address, { v: 1, kind: 'read', id: newId(), ids, at }).catch((e) => this.log('read receipt not sent: ' + e.message));
+        }
+      }
       return true;
     });
   }
@@ -802,7 +813,7 @@ export class Engine extends EventEmitter {
 
   #markSent(item) {
     const m = (this.vault.data.convs[item.to] || []).find((x) => x.id === item.payload.id);
-    if (m && m.status !== 'delivered') m.status = 'sent';
+    if (m && m.status !== 'delivered' && m.status !== 'read') m.status = 'sent';
   }
   #markFailed(item) {
     const m = (this.vault.data.convs[item.to] || []).find((x) => x.id === item.payload.id);
@@ -840,6 +851,7 @@ export class Engine extends EventEmitter {
 
   async #receive(envs) {
     const receipts = {};
+    const arrived = Date.now();
     for (const env of envs) {
       try {
         const p = await this.#open(env);
@@ -856,10 +868,8 @@ export class Engine extends EventEmitter {
           if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'file', file, at: p.at || Date.now(), received: Date.now() })) {
             (receipts[env.from] ||= []).push(p.id);
           }
-        } else if (p.kind === 'receipt' && Array.isArray(p.ids)) {
-          for (const m of this.vault.data.convs[env.from] || []) {
-            if (m.dir === 'out' && p.ids.includes(m.id)) m.status = 'delivered';
-          }
+        } else if (p.kind === 'receipt' || p.kind === 'read') {
+          applyReceipt(this.vault.data.convs[env.from], p.kind === 'read' ? 'read' : 'delivered', p.ids, p.at, Date.now());
         }
       } catch (e) {
         if (e && e.code === Signal.ErrorCode.DuplicatedMessage) continue;
@@ -874,7 +884,9 @@ export class Engine extends EventEmitter {
     this.changed();
     for (const [to, ids] of Object.entries(receipts)) {
       if (this.#left(to)) continue;
-      await this.#sendPayload(to, { v: 1, kind: 'receipt', id: newId(), ids }).catch((e) => this.log('receipt not sent: ' + e.message));
+      for (const batch of batches(ids)) {
+        await this.#sendPayload(to, { v: 1, kind: 'receipt', id: newId(), ids: batch, at: arrived }).catch((e) => this.log('receipt not sent: ' + e.message));
+      }
     }
     await this.vault.save();
   }
@@ -964,7 +976,7 @@ export class Engine extends EventEmitter {
     const convs = {};
     const now = Date.now();
     for (const [a, list] of Object.entries(d.convs)) {
-      convs[a] = list.map((m) => ({ id: m.id, dir: m.dir, kind: m.kind, text: m.text, at: m.at, status: m.status,
+      convs[a] = list.map((m) => ({ id: m.id, dir: m.dir, kind: m.kind, text: m.text, at: m.at, status: m.status, deliveredAt: m.deliveredAt, readAt: m.readAt,
         file: m.file ? { name: cleanFileName(m.file.name), size: m.file.size, type: m.file.type, saveable: this.#saveable(m, now) } : undefined }));
     }
     return {
