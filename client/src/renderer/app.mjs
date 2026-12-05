@@ -1,11 +1,16 @@
 // The Mohur window. It draws what the engine reports and asks it to act; it
 // has no keys and no network. Every text from elsewhere is set as text.
+import { fileKind } from './filetypes.mjs';
+
 const m = window.mohur;
 const $ = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
 let snap = { joined: false };
 let current = null;
 let checked = null;
+// A file the person picked and has not sent yet: what the main process
+// showed of it, and for whom.
+let pending = null;
 // Messages already on screen, so only new ones animate in.
 let drawnFor = null;
 const drawn = new Set();
@@ -29,6 +34,29 @@ function icon(name, cls = 'i') {
   const use = document.createElementNS(SVG, 'use');
   use.setAttribute('href', '#' + name);
   s.append(use);
+  return s;
+}
+
+// fileIcon draws a page with the file's kind on it, from its name alone.
+function fileIcon(name) {
+  const { kind, label } = fileKind(name);
+  const s = document.createElementNS(SVG, 'svg');
+  s.setAttribute('class', 'ft');
+  s.setAttribute('viewBox', '0 0 38 46');
+  s.setAttribute('aria-hidden', 'true');
+  s.dataset.kind = kind;
+  const part = (tag, attrs) => {
+    const n = document.createElementNS(SVG, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    s.append(n);
+    return n;
+  };
+  part('path', { class: 'ft-page', d: 'M8 1.5h16.5L35.5 12.5v28a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-35a4 4 0 0 1 4-4z' });
+  part('path', { class: 'ft-fold', d: 'M24.5 1.5V8.5a4 4 0 0 0 4 4h7' });
+  part('rect', { class: 'ft-band', x: '0.5', y: '24', width: '30', height: '13', rx: '3.5' });
+  const t = part('text', { class: 'ft-label', x: '15.5', y: '33.4', 'text-anchor': 'middle' });
+  if (label.length > 3) t.setAttribute('font-size', '7.2');
+  t.textContent = label;
   return s;
 }
 
@@ -136,6 +164,7 @@ function drawPeople() {
       if (p.blocked) b.dataset.blocked = '';
       if (p.left) b.dataset.left = '';
       b.addEventListener('click', () => {
+        if (pending && pending.to !== p.address) dropPending();
         current = p.address;
         drawPeople();
         drawConversation(true);
@@ -182,6 +211,8 @@ function drawConversation(scroll) {
   $('conv-head').hidden = !p;
   $('messages').hidden = !p;
   $('composer').hidden = !p || p.blocked || Boolean(p.left) || Boolean(snap.removed);
+  // A file waits only while it can still be sent to the one it was picked for.
+  if (pending && ($('composer').hidden || pending.to !== current)) dropPending();
   $('blocked-bar').hidden = !p || !p.blocked;
   $('left-bar').hidden = !p || !p.left;
   closeMenu();
@@ -218,8 +249,14 @@ function drawConversation(scroll) {
     drawn.add(msg.id);
     let body;
     if (msg.kind === 'file') {
-      body = el('div', { class: 'file' }, icon('i-file'), el('div', {}, el('strong', {}, msg.file.name), el('span', { class: 'size' }, size(msg.file.size))));
-      if (msg.dir === 'in') {
+      const about = el('div', { class: 'file-about' }, el('strong', {}, msg.file.name), el('span', { class: 'size' }, size(msg.file.size)));
+      // A program from someone else runs with the person's own rights.
+      if (msg.dir === 'in' && fileKind(msg.file.name).kind === 'program') {
+        about.append(el('span', { class: 'file-warn' }, 'A program. Open it only if you expected it.'));
+      }
+      if (msg.dir === 'in' && !msg.file.saveable) about.append(el('span', { class: 'file-gone' }, 'No longer available'));
+      body = el('div', { class: 'file' }, fileIcon(msg.file.name), about);
+      if (msg.file.saveable) {
         const save = el('button', { type: 'button', class: 'secondary' }, 'Save');
         save.addEventListener('click', async () => {
           save.disabled = true;
@@ -235,6 +272,41 @@ function drawConversation(scroll) {
     box.append(el('li', { class: cls, 'data-status': msg.status || '' }, body, meta(msg)));
   });
   if (scroll || atBottom || opened) box.scrollTop = box.scrollHeight;
+}
+
+// ── A picked file, waiting for Send or Cancel ──
+
+function showPending(p, held) {
+  pending = { to: p.address, token: held.token };
+  $('pending-icon').replaceChildren(fileIcon(held.name));
+  $('pending-name').textContent = held.name;
+  $('pending-name').title = held.name;
+  $('pending-to').textContent = `${size(held.size)} · to ${p.name}`;
+  $('pending-send').disabled = false;
+  $('pending-send').textContent = 'Send file';
+  $('pending').hidden = false;
+  $('pending-send').focus();
+}
+
+function dropPending() {
+  if (pending) m.cancelPicked(pending.token).catch(() => {});
+  pending = null;
+  $('pending').hidden = true;
+}
+
+async function sendPending() {
+  if (!pending) return;
+  const { to, token } = pending;
+  $('pending-send').disabled = true;
+  $('pending-send').textContent = 'Sending…';
+  try {
+    await m.sendPicked(to, token);
+  } catch (e) {
+    alertIn(e.message);
+  }
+  // The main process gives a picked file away once, so either way it is gone.
+  if (pending && pending.token === token) { pending = null; $('pending').hidden = true; }
+  $('text').focus();
 }
 
 function alertIn(text) {
@@ -413,8 +485,20 @@ function wire() {
   });
   $('attach').addEventListener('click', async () => {
     if (!current) return;
-    try { await m.sendFile(current); } catch (e) { alertIn(e.message); }
+    const to = current;
+    try {
+      const held = await m.pickFile(to);
+      const p = snap.people.find((x) => x.address === to);
+      if (!held) return;
+      if (current !== to || !p) { m.cancelPicked(held.token).catch(() => {}); return; }
+      showPending(p, held);
+    } catch (e) {
+      alertIn(e.message);
+    }
   });
+  $('pending-send').addEventListener('click', sendPending);
+  $('pending-cancel').addEventListener('click', () => { dropPending(); $('text').focus(); });
+  $('pending').addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); dropPending(); $('text').focus(); } });
   $('conv-more').addEventListener('click', (ev) => {
     ev.stopPropagation();
     const open = $('conv-menu').hidden;

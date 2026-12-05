@@ -9,7 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Engine } from './core/engine.mjs';
+import { cleanFileName } from './core/files.mjs';
 import { Net } from './core/net.mjs';
+import { Picked } from './core/picked.mjs';
 import { parsePolicy, POLICIES } from './core/policy.mjs';
 import { Vault } from './core/vault.mjs';
 
@@ -85,6 +87,9 @@ const str = (v, max) => {
   return v;
 };
 
+const MAX_FILE = 100 * 1024 * 1024;
+const picked = new Picked();
+
 function wire() {
   handle('state', () => engine.snapshot());
   handle('preview-invite', (text) => engine.previewInvite(str(text, 300)));
@@ -95,15 +100,27 @@ function wire() {
     return me;
   });
   handle('send', ({ to, text } = {}) => engine.sendText(str(to, 300), str(text, 20000)));
-  handle('send-file', async ({ to } = {}) => {
+  // Sending a file takes two steps: the person picks it, sees what they
+  // picked, and only then sends it. The bytes stay here in between.
+  handle('pick-file', async ({ to } = {}) => {
     str(to, 300);
-    const pick = await dialog.showOpenDialog(win, { title: 'Send a file', properties: ['openFile'] });
+    const pick = await dialog.showOpenDialog(win, { title: 'Choose a file to send', properties: ['openFile'] });
     if (pick.canceled || !pick.filePaths[0]) return null;
     const file = pick.filePaths[0];
     const st = await fs.stat(file);
-    if (st.size > 100 * 1024 * 1024) throw new Error('Files can be up to 100 MB.');
+    if (!st.isFile()) throw new Error('Choose a file.');
+    if (st.size > MAX_FILE) throw new Error('Files can be up to 100 MB.');
     const data = await fs.readFile(file);
-    return engine.sendFile(to, { name: path.basename(file), type: '', data });
+    if (data.length > MAX_FILE) throw new Error('Files can be up to 100 MB.');
+    return picked.hold(to, cleanFileName(path.basename(file)), data);
+  });
+  handle('send-picked', ({ to, token } = {}) => {
+    const f = picked.take(str(to, 300), str(token, 64));
+    return engine.sendFile(to, { name: f.name, type: '', data: f.data });
+  });
+  handle('cancel-picked', ({ token } = {}) => {
+    picked.cancel(str(token, 64));
+    return true;
   });
   handle('save-file', async ({ address, id } = {}) => {
     const f = await engine.openFile(str(address, 300), str(id, 64));

@@ -122,6 +122,47 @@ test('a file arrives whole and is checked before it opens', async () => {
   assert.ok(opened.data.equals(data));
 });
 
+test('an empty file goes too, a name cannot hide its kind, and the sender saves again what it sent', async () => {
+  await aylin.sendFile('kamran@beta.e2e.test', { name: 'empty.txt', type: '', data: Buffer.alloc(0) });
+  await aylin.sendFile('kamran@beta.e2e.test', { name: 'invoice' + String.fromCodePoint(0x202e) + 'fdp.exe', type: '', data: Buffer.from('MZ') });
+  await kamran.pollOnce();
+  const got = kamran.snapshot().convs['aylin@alpha.e2e.test'].slice(-2);
+  assert.deepEqual(got.map((m) => [m.file.name, m.file.size, m.file.saveable]), [['empty.txt', 0, true], ['invoicefdp.exe', 2, true]]);
+  assert.equal((await kamran.openFile('aylin@alpha.e2e.test', got[0].id)).data.length, 0);
+  assert.equal((await kamran.openFile('aylin@alpha.e2e.test', got[1].id)).name, 'invoicefdp.exe');
+
+  // Aylin's app kept what it sent, sealed, and opens it with no server.
+  const mine = aylin.snapshot().convs['kamran@beta.e2e.test'].filter((m) => m.kind === 'file');
+  assert.deepEqual(mine.map((m) => m.file.saveable), [true, true, true]);
+  const contract = mine.find((m) => m.file.name === 'contract.pdf');
+  const copy = path.join(tmp, 'aylin', 'sent', contract.id);
+  const sealed = fs.readFileSync(copy);
+  assert.equal(sealed.length, fileData.length + 16);
+  assert.equal(sealed.includes(fileData.subarray(4096, 4160)), false, 'the copy holds the file in the clear');
+  const api = aylin.api;
+  aylin.api = async () => { throw new Error('the server was asked'); };
+  try {
+    assert.ok((await aylin.openFile('kamran@beta.e2e.test', contract.id)).data.equals(fileData));
+    // A copy changed on disk is refused.
+    const flipped = Buffer.from(sealed);
+    flipped[100] ^= 1;
+    fs.writeFileSync(copy, flipped);
+    await assert.rejects(aylin.openFile('kamran@beta.e2e.test', contract.id), /copy of this file was changed/);
+  } finally {
+    fs.writeFileSync(copy, sealed);
+    aylin.api = api;
+  }
+  // A server that names the file oddly is refused before anything is kept.
+  aylin.api = async (method, p, opts) => (p.startsWith('/api/v1/blobs') ? { id: '../../vault.bin' } : api.call(aylin, method, p, opts));
+  try {
+    await assert.rejects(aylin.sendFile('kamran@beta.e2e.test', { name: 'x.txt', type: '', data: Buffer.from('x') }), /did not take the file/);
+  } finally {
+    aylin.api = api;
+  }
+  assert.deepEqual(fs.readdirSync(path.join(tmp, 'aylin', 'sent')).sort(), mine.map((m) => m.id).sort());
+  assert.ok(fs.existsSync(path.join(tmp, 'aylin', 'vault.bin')));
+});
+
 test('many messages both ways, and sessions survive a restart', async () => {
   for (let i = 0; i < 10; i++) {
     await aylin.sendText('kamran@beta.e2e.test', 'a' + i);
@@ -416,20 +457,28 @@ test('an organization chooses how long its apps keep messages, and whether a rem
     { id: 'r2', dir: 'in', kind: 'text', text: 'arrived 31 days ago', at: now - day, received: now - 31 * day },
     { id: 'r3', dir: 'in', kind: 'text', text: 'dated long ago, arrived today', at: now - 400 * day, received: now });
   aylin.vault.data.convs['nobody@beta.e2e.test'] = [{ id: 'r4', dir: 'system', kind: 'notice', text: 'an old notice', at: now - 90 * day }];
+  // A file sent 31 days ago, with the copy Aylin's app kept.
+  const oldFile = 'r6' + 'o'.repeat(20);
+  const sentDir = path.join(tmp, 'aylin', 'sent');
+  const copies = fs.readdirSync(sentDir);
+  fs.copyFileSync(path.join(sentDir, copies[0]), path.join(sentDir, oldFile));
+  conv.push({ id: oldFile, dir: 'out', kind: 'file', file: { ...conv.find((m) => m.id === copies[0]).file }, at: now - 31 * day, status: 'delivered' });
   aylin.vault.data.outbox.push({ to: 'kamran@beta.e2e.test', payload: { v: 1, kind: 'text', id: 'r5', text: 'waiting 31 days', at: now - 31 * day } });
   kamran.vault.data.convs['aylin@alpha.e2e.test'][0].received = now - 400 * day;
 
   // Nothing goes until Alpha chooses; then Alpha's apps apply it at once.
   await aylin.syncContacts();
   assert.equal(aylin.snapshot().retention, 0);
-  assert.equal(aylin.vault.data.convs['kamran@beta.e2e.test'].length, kept + 3);
+  assert.equal(aylin.vault.data.convs['kamran@beta.e2e.test'].length, kept + 4);
+  assert.ok(fs.existsSync(path.join(sentDir, oldFile)));
   const view = await adminCall('alpha.e2e.test', 'retention', { days: 30, eraseOnRemoval: false });
   assert.equal(view.days, 30);
   await aylin.syncContacts();
   assert.equal(aylin.snapshot().retention, 30);
   const left = aylin.vault.data.convs['kamran@beta.e2e.test'].map((m) => m.id);
   assert.equal(left.length, kept + 1);
-  assert.ok(left.includes('r3') && !left.includes('r1') && !left.includes('r2'), left.join(','));
+  assert.ok(left.includes('r3') && !left.includes('r1') && !left.includes('r2') && !left.includes(oldFile), left.join(','));
+  assert.deepEqual(fs.readdirSync(sentDir).sort(), copies.sort());
   assert.equal(aylin.vault.data.convs['nobody@beta.e2e.test'], undefined);
   assert.equal(aylin.vault.data.outbox.some((item) => item.payload.id === 'r5'), false);
   // It holds after a restart; Beta's apps follow Beta, not Alpha.
@@ -456,6 +505,8 @@ test('an organization chooses how long its apps keep messages, and whether a rem
   await tural.join((await adminCall('alpha.e2e.test', 'people/invite', { username: 'tural', name: 'Tural Babayev', partners: ['beta.e2e.test'] })).invite);
   await tural.syncContacts();
   await tural.sendText('aylin@alpha.e2e.test', 'See you tomorrow.');
+  await tural.sendFile('aylin@alpha.e2e.test', { name: 'agenda.txt', type: '', data: Buffer.from('agenda') });
+  assert.equal(fs.readdirSync(path.join(tmp, 'tural', 'sent')).length, 1);
   assert.ok(Object.keys(tural.vault.data.convs).length > 0);
   assert.ok(Object.hasOwn(tural.vault.data.orgs, 'beta.e2e.test'), 'Tural has no partner to forget');
   // Something waiting to go out, a read mark and a notice, to be erased too.
@@ -467,6 +518,7 @@ test('an organization chooses how long its apps keep messages, and whether a rem
   await adminCall('alpha.e2e.test', 'people/remove', { username: 'tural' });
   tural.token = null;
   await assert.rejects(tural.syncContacts(), /^Error: Alpha LLC removed you from Mohur on .*as Alpha LLC chose, it deleted your conversations from this computer\.$/);
+  assert.deepEqual(fs.readdirSync(path.join(tmp, 'tural', 'sent')), []);
   const gone = await engine('tural');
   const d = gone.vault.data;
   assert.deepEqual([Object.keys(d.convs), d.people, Object.keys(d.pins), d.outbox, Object.keys(d.read), d.notices, Object.keys(d.orgs)],

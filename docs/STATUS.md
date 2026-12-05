@@ -1,6 +1,6 @@
 # Status
 
-4 December 2026. v0.1.4 is released; no users yet.
+5 December 2026. v0.1.4 is released; no users yet.
 
 ## Works, with tests
 
@@ -35,7 +35,9 @@
   picks light, dark or the system again; the admin account keeps the choice.
 - **Desktop app**: join with an invite after verifying the organization, a
   contact list of colleagues and partners, one-to-one messages with delivery
-  receipts, files up to 100 MB, an encrypted local vault protected by the
+  receipts, files up to 100 MB (each shown before it goes, drawn by its kind
+  from its name alone, and saveable again by its sender for 30 days), an
+  encrypted local vault protected by the
   operating system, retry when a partner's server is away, unread counts that
   survive a restart, a Refresh button for the contact list, blocking a
   person on this computer and reporting someone to one's own admin, the
@@ -93,8 +95,18 @@
   search of both servers' databases, files and log for a message, a file
   and a report note, a
   certificate from the wrong organization, and an app too old for its server,
-  which is asked to update without spending its invite; further tests check the
+  which is asked to update without spending its invite; an empty file, a file
+  name with a direction mark, and the sender saving its own file again with no
+  server (a changed copy and a server's odd file name refused, nothing written
+  outside the copies' folder), its copy deleted with its message and when a
+  removed app erases; further tests check the
   organization check, invite parsing and that sessions are post-quantum.
+  Without servers: file names (control, invisible and direction characters,
+  Windows' reserved characters and device names, trailing dots, long names),
+  a picked file that goes once, only with its token and only to whom it was
+  picked for, kinds and labels from names, the kept copies (checked, offered
+  for 30 days, swept as the app starts, ids that are not ids name nothing),
+  and no hidden or direction character anywhere in the app's code.
   The store deletes collected mail at once and mail and files after 30 days.
   The policies use only what the app can show, every promise names a test
   that exists, and the app holds no address of denyfirst's.
@@ -236,7 +248,7 @@
   the lock, links, modes, the free room and sudo), were switched off the
   same way, and each was caught.
   The 53 offboarding checks were switched off the same way, and
-  each was caught. So were the 51 retention checks.
+  each was caught. So were the 51 retention checks and the 33 file checks.
 
 ## Tried on real servers
 
@@ -244,7 +256,7 @@
   v0.1.4 as released. Each got its certificate from Let's Encrypt and its
   domain record checks out. Their admins compared keys and connected them
   as partners, and a person in each wrote to the other from the desktop app
-  0.1.4, run from source.
+  0.1.4, run from source. A file sent from one opened in the other.
 - One of the two has run the releases since v0.1.0. `sudo mohurd upgrade`
   took it from v0.1.0 to v0.1.1 and from v0.1.3 to v0.1.4, keeping its
   certificate and data, and after the second it made its first daily copy.

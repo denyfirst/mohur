@@ -1,6 +1,6 @@
 # Mohur privacy
 
-Last changed 4 December 2026.
+Last changed 5 December 2026.
 
 Mohur lets people at organizations that each run their own server write to each other, end to end encrypted. It is two programs: the Mohur app for Windows, and the Mohur server, `mohurd`, which each organization runs for itself. denyfirst writes both and publishes them as free software under the AGPL-3.0. denyfirst runs no Mohur server for you.
 
@@ -64,9 +64,10 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 
 - The app keeps your keys, your conversations, how far you have read them and whom you blocked in one encrypted file. Its key is protected by Windows for your Windows account.
 - Your organization may choose that the app deletes messages after a time: a year, 180, 90, 30 or 7 days after a message reached your computer, or after you wrote it. Messages that old still waiting to go out are deleted too. Every conversation then says how long messages stay. Your partners' people keep theirs as their own organization chooses.
-- A file someone sends you stays encrypted on your organization's server until you save it, for up to 30 days. Mohur keeps no copy of the files you save or send.
-- If your organization removes you, the app says so and stops. Your conversations stay in the encrypted file on your computer, unless your organization chose, when it removed you, that your app deletes them: then the app deletes your conversations, contacts and keys the next time it connects, and says so.
-- Uninstalling Mohur removes the app. The encrypted file may remain in your AppData folder, under Mohur, until you delete it.
+- A file someone sends you stays encrypted on your organization's server for 30 days, and you can save it until then. A file you send stays encrypted in the app's folder on your computer for 30 days, so that you can save it again from the conversation; it goes sooner if its message does. Mohur keeps no copy of the files you save.
+- File names are shown without invisible and direction characters, so a name cannot pretend to be another kind of file. The icon for each file comes from its name alone; the app asks neither Windows nor the internet about it.
+- If your organization removes you, the app says so and stops. Your conversations stay in the encrypted file on your computer, unless your organization chose, when it removed you, that your app deletes them: then the app deletes your conversations, contacts, keys and the copies of files you sent the next time it connects, and says so.
+- Uninstalling Mohur removes the app. The encrypted file and the encrypted copies of files you sent may remain in your AppData folder, under Mohur, until you delete them.
 
 ## What the app sends
 
