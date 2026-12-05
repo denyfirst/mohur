@@ -35,7 +35,7 @@
   picks light, dark or the system again; the admin account keeps the choice.
 - **Desktop app**: join with an invite after verifying the organization, a
   contact list of colleagues and partners, one-to-one messages with delivery
-  receipts, files up to 100 MB (each shown before it goes, drawn by its kind
+  and read receipts and their times, files up to 100 MB (each shown before it goes, drawn by its kind
   from its name alone, and saveable again by its sender for 30 days), an
   encrypted local vault protected by the
   operating system, retry when a partner's server is away, unread counts that
@@ -99,7 +99,9 @@
   name with a direction mark, and the sender saving its own file again with no
   server (a changed copy and a server's odd file name refused, nothing written
   outside the copies' folder), its copy deleted with its message and when a
-  removed app erases; further tests check the
+  removed app erases; a message marked read only once it is seen, with when
+  it arrived and when it was read (both kept across a restart), and no read
+  receipt to someone blocked or who left; further tests check the
   organization check, invite parsing and that sessions are post-quantum.
   Without servers: file names (control, invisible and direction characters,
   Windows' reserved characters and device names, trailing dots, long names),
@@ -107,6 +109,11 @@
   picked for, kinds and labels from names, the kept copies (checked, offered
   for 30 days, swept as the app starts, ids that are not ids name nothing),
   and no hidden or direction character anywhere in the app's code.
+  Receipts without servers: a time is believed only between sending and
+  arrival (future, past and malformed times), read never before delivered,
+  the first time stays, nothing moves back, only one's own sent messages that
+  are named change, at most 500 ids count, reading is told once and in
+  batches, and never to someone blocked or gone or by a removed app.
   The store deletes collected mail at once and mail and files after 30 days.
   The policies use only what the app can show, every promise names a test
   that exists, and the app holds no address of denyfirst's.
@@ -248,7 +255,8 @@
   the lock, links, modes, the free room and sudo), were switched off the
   same way, and each was caught.
   The 53 offboarding checks were switched off the same way, and
-  each was caught. So were the 51 retention checks and the 33 file checks.
+  each was caught. So were the 51 retention checks, the 33 file checks and
+  the 22 receipt checks.
 
 ## Tried on real servers
 
