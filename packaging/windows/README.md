@@ -53,6 +53,25 @@ advisories:
 On 3 December 2026 the package was built before and after this change. Its 78
 files were byte for byte the same.
 
+One advisory has no fix that this build can take, and the build never reaches
+it:
+
+- **`glob`** 7.2.3 (GHSA-c6wh-w8c3-cv3g): an absolute `ignore` pattern is
+  skipped when the search's `root` or `cwd` contains braces, so files meant to
+  be left out are listed. It is fixed only in 14.0.6, whose API is not 7's.
+  `@electron/asar` and `rimraf` ask for `^7`, so an override would break them.
+  - `@electron/asar` loads glob as it starts, but only its `crawl` calls it,
+    to pack a folder. Only the macOS universal build packs a folder.
+    electron-builder writes `app.asar` from streams and reads it back with
+    `statFile`.
+  - `rimraf` comes only through `temp` and `electron-winstaller`, which make
+    Squirrel installers. The MSIX build never loads it.
+  - On 6 December 2026 v0.1.5's package was built with every load and call of
+    glob and rimraf recorded. glob was loaded and never called, and rimraf was
+    not loaded.
+  - The package itself holds no glob. It carries the app's only dependency,
+    libsignal, and the packages libsignal needs.
+
 ## Trying a build before the Store
 
 Windows installs only signed packages. To test locally:
