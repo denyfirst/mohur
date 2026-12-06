@@ -1,7 +1,7 @@
 {
   "name": "mohur-desktop",
   "productName": "Mohur",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Mohur desktop app: end-to-end encrypted messages and files between verified organizations.",
   "license": "AGPL-3.0-only",
   "private": true,
