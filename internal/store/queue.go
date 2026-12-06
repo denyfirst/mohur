@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/denyfirst/mohur/internal/proto"
 	bolt "go.etcd.io/bbolt"
@@ -121,9 +120,8 @@ func (s *Store) PutBlob(id, from, to string, r io.Reader) (Blob, error) {
 	if !proto.ID(id) {
 		return Blob{}, ErrRefused
 	}
-	path := filepath.Join(s.blobDir, id)
-	tmp := path + ".part"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- id is validated base64url
+	tmp := id + ".part"
+	f, err := s.blobs.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return Blob{}, ErrRefused
 	}
@@ -135,11 +133,11 @@ func (s *Store) PutBlob(id, from, to string, r io.Reader) (Blob, error) {
 		err = cerr
 	}
 	if err != nil || n == 0 || n > proto.MaxBlob {
-		_ = os.Remove(tmp)
+		_ = s.blobs.Remove(tmp)
 		return Blob{}, ErrRefused
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := s.blobs.Rename(tmp, id); err != nil {
+		_ = s.blobs.Remove(tmp)
 		return Blob{}, err
 	}
 	b := Blob{ID: id, To: to, From: from, Size: n, Created: s.now().Unix()}
@@ -150,7 +148,7 @@ func (s *Store) PutBlob(id, from, to string, r io.Reader) (Blob, error) {
 		return put(tx, bucketBlobs, id, b)
 	})
 	if err != nil {
-		_ = os.Remove(path)
+		_ = s.blobs.Remove(id)
 	}
 	return b, err
 }
@@ -166,12 +164,13 @@ func (s *Store) Blob(id string) (Blob, error) {
 	return b, err
 }
 
-// OpenBlob opens a blob's bytes.
+// OpenBlob opens a blob's bytes. A link in the files' folder that leads out of
+// it is refused.
 func (s *Store) OpenBlob(id string) (*os.File, error) {
 	if !proto.ID(id) {
 		return nil, ErrRefused
 	}
-	return os.Open(filepath.Join(s.blobDir, id)) // #nosec G304 -- id is validated base64url
+	return s.blobs.Open(id)
 }
 
 // DeleteBlob removes a blob.
@@ -180,7 +179,7 @@ func (s *Store) DeleteBlob(id string) error {
 		return ErrRefused
 	}
 	err := s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucketBlobs).Delete([]byte(id)) })
-	if rerr := os.Remove(filepath.Join(s.blobDir, id)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
+	if rerr := s.blobs.Remove(id); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
 		err = rerr
 	}
 	return err

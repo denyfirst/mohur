@@ -52,8 +52,10 @@ type Store struct {
 	macKey   []byte
 	resetKey []byte
 	dir      string
-	blobDir  string
-	clock    atomic.Pointer[func() time.Time]
+	// blobs holds the files' bytes. Every name is opened inside it, so no
+	// name or link can reach anything outside the folder.
+	blobs *os.Root
+	clock atomic.Pointer[func() time.Time]
 }
 
 // Open opens or creates the database in dir. keyFile holds the 32-byte
@@ -101,7 +103,12 @@ func Open(dir, keyFile string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	st := &Store{db: db, aead: aead, macKey: macKey, resetKey: resetKey, dir: dir, blobDir: blobDir}
+	blobs, err := os.OpenRoot(blobDir)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	st := &Store{db: db, aead: aead, macKey: macKey, resetKey: resetKey, dir: dir, blobs: blobs}
 	st.SetClock(time.Now)
 	if st.HasAdmin() {
 		// Left over if the server stopped between setup and removing it; the
@@ -111,8 +118,8 @@ func Open(dir, keyFile string) (*Store, error) {
 	return st, nil
 }
 
-// Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+// Close closes the database and the files' folder.
+func (s *Store) Close() error { return errors.Join(s.db.Close(), s.blobs.Close()) }
 
 // SetClock replaces the clock; tests only. It is safe while requests run.
 func (s *Store) SetClock(now func() time.Time) { s.clock.Store(&now) }

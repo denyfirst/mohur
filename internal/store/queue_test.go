@@ -2,8 +2,10 @@ package store
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -81,7 +83,139 @@ func TestMailAndFilesGoAfterThirtyDays(t *testing.T) {
 	if _, err := s.Blob(file); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a file older than 30 days kept: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(s.blobDir, file)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(s.dir, "blobs", file)); !os.IsNotExist(err) {
 		t.Fatalf("the file's bytes stayed on disk: %v", err)
 	}
+}
+
+func openStore(t *testing.T) (*Store, string) {
+	t.Helper()
+	dir := t.TempDir()
+	s, err := Open(dir, filepath.Join(dir, "instance.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s, dir
+}
+
+func readBlob(s *Store, id string) (string, error) {
+	f, err := s.OpenBlob(id)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(f)
+	return string(b), err
+}
+
+// A file's name comes from the request, so the store takes only names the
+// server made and never reaches past the files' folder with one.
+func TestFileNamesAreOnlyServerMade(t *testing.T) {
+	s, dir := openStore(t)
+	id := blobID("kept")
+	putBlob(t, s, id)
+	if got, err := readBlob(s, id); err != nil || got != "sealed bytes of "+id {
+		t.Fatalf("read back %q, %v", got, err)
+	}
+
+	for _, name := range []string{
+		"", ".", "..", "../mohur.db", "../instance.key", "../blobs/" + id, "./" + id,
+		filepath.Join(dir, "mohur.db"), filepath.Join(dir, "blobs", id),
+		id + ".part", id + "/", id + "==", id[:21],
+		proto.B64([]byte("fifteen bytes..")), proto.B64([]byte("seventeen bytes..")),
+	} {
+		if _, err := s.PutBlob(name, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", strings.NewReader("x")); !errors.Is(err, ErrRefused) {
+			t.Errorf("stored a file named %q: %v", name, err)
+		}
+		if f, err := s.OpenBlob(name); !errors.Is(err, ErrRefused) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Errorf("opened %q: %v", name, err)
+		}
+		if err := s.DeleteBlob(name); !errors.Is(err, ErrRefused) {
+			t.Errorf("deleted %q: %v", name, err)
+		}
+	}
+	for _, kept := range []string{"mohur.db", "instance.key"} {
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Fatalf("%s is gone: %v", kept, err)
+		}
+	}
+	if got, err := readBlob(s, id); err != nil || got != "sealed bytes of "+id {
+		t.Fatalf("the kept file changed: %q, %v", got, err)
+	}
+
+	if err := s.DeleteBlob(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBlob(s, id); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a deleted file still opens: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "blobs", id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a deleted file's bytes stayed on disk: %v", err)
+	}
+}
+
+// Someone who can put a link in the files' folder must not turn a file's name
+// into a way to read, replace or delete anything outside it.
+func TestALinkCannotLeadOutOfTheFilesFolder(t *testing.T) {
+	s, dir := openStore(t)
+	outside := filepath.Join(dir, "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside the folder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := func(name, target string) {
+		t.Helper()
+		if err := os.Symlink(target, filepath.Join(dir, "blobs", name)); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("this account cannot make links: %v", err)
+			}
+			t.Fatal(err)
+		}
+	}
+	unchanged := func() {
+		t.Helper()
+		if b, err := os.ReadFile(outside); err != nil || string(b) != "outside the folder" {
+			t.Fatalf("the file outside changed: %q, %v", b, err)
+		}
+	}
+
+	for name, target := range map[string]string{
+		"absolute": outside,
+		"relative": filepath.Join("..", "outside.txt"),
+		"database": filepath.Join(dir, "mohur.db"),
+	} {
+		id := blobID(name)
+		link(id, target)
+		if got, err := readBlob(s, id); err == nil {
+			t.Fatalf("read %s through a link: %d bytes", target, len(got))
+		}
+		if err := s.DeleteBlob(id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "blobs", id)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the link to %s stayed: %v", target, err)
+		}
+	}
+	unchanged()
+	if _, err := os.Stat(filepath.Join(dir, "mohur.db")); err != nil {
+		t.Fatalf("the database is gone: %v", err)
+	}
+
+	// A new file replaces a link in its place and never writes through it,
+	// and a link where the file is being written stops the upload.
+	replaced := blobID("replaced")
+	link(replaced, outside)
+	putBlob(t, s, replaced)
+	if got, err := readBlob(s, replaced); err != nil || got != "sealed bytes of "+replaced {
+		t.Fatalf("the new file reads %q, %v", got, err)
+	}
+	stopped := blobID("stopped")
+	link(stopped+".part", outside)
+	if _, err := s.PutBlob(stopped, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", strings.NewReader("over the link")); !errors.Is(err, ErrRefused) {
+		t.Fatalf("an upload went through a link: %v", err)
+	}
+	unchanged()
 }

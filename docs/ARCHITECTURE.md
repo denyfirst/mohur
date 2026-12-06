@@ -401,6 +401,9 @@ device ids so that more devices can come later without a new protocol.
 - `mohurd` keeps one bbolt file. The organization key, the TOTP seeds and the
   Let's Encrypt account key and certificates are sealed with an instance key
   that lives in a separate root-only file.
+- Files in transit wait in `blobs` beside the database, each under a name the
+  server made. The folder is opened as an `os.Root`, so neither a name from a
+  request nor a link in the folder reaches anything outside it.
 - The app keeps one encrypted vault per profile. Its key is protected with the
   operating system's user store (DPAPI on Windows, Keychain on macOS, libsecret
   on Linux) through Electron `safeStorage`. Writes go to a temporary file and

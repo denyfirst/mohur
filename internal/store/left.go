@@ -2,8 +2,6 @@ package store
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"sort"
 
 	"github.com/denyfirst/mohur/internal/proto"
@@ -95,7 +93,7 @@ func (s *Store) Remove(username, by string) (Departure, bool, error) {
 		return Departure{}, false, err
 	}
 	for _, id := range files {
-		_ = os.Remove(filepath.Join(s.blobDir, id))
+		_ = s.blobs.Remove(id)
 	}
 	return d, left, nil
 }
