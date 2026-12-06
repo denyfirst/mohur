@@ -140,7 +140,7 @@ func TestRemovingSomeoneDropsOnlyTheFilesWaitingForThem(t *testing.T) {
 	}
 	for id, ft := range files {
 		_, err := s.Blob(id)
-		_, ferr := os.Stat(filepath.Join(s.blobDir, id))
+		_, ferr := os.Stat(filepath.Join(s.dir, "blobs", id))
 		gone := ft[1] == "aylin@alpha.e2e.test"
 		if gone != errors.Is(err, ErrNotFound) || gone != errors.Is(ferr, os.ErrNotExist) {
 			t.Fatalf("file %s → %s: record %v, file %v", ft[0], ft[1], err, ferr)
