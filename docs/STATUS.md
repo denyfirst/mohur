@@ -1,6 +1,6 @@
 # Status
 
-5 December 2026. v0.1.4 is released; no users yet.
+6 December 2026. v0.1.5 is released; no users yet.
 
 ## Works, with tests
 
