@@ -29,6 +29,8 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrRefused means the change is not allowed in the record's current state.
 	ErrRefused = errors.New("refused")
+	// ErrExpired means a message arrived after its time was over.
+	ErrExpired = errors.New("expired")
 )
 
 var (
@@ -43,6 +45,7 @@ var (
 	bucketDirectory   = []byte("directory")
 	bucketReports     = []byte("reports")
 	bucketLeft        = []byte("left")
+	bucketHeld        = []byte("held")
 )
 
 // Store is the server's database.
@@ -92,7 +95,7 @@ func Open(dir, keyFile string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketMeta, bucketAdmins, bucketPeople, bucketInvites, bucketConnections, bucketQueue, bucketBlobs, bucketNonces, bucketDirectory, bucketReports, bucketACME, bucketLeft} {
+		for _, b := range [][]byte{bucketMeta, bucketAdmins, bucketPeople, bucketInvites, bucketConnections, bucketQueue, bucketBlobs, bucketNonces, bucketDirectory, bucketReports, bucketACME, bucketLeft, bucketHeld} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}

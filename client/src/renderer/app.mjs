@@ -88,7 +88,7 @@ function size(n) {
   if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
-const statusWords = { sending: 'Sending…', sent: 'Sent', delivered: 'Delivered', read: 'Read', waiting: 'Waiting for their server', failed: 'Not sent' };
+const statusWords = { sending: 'Sending…', sent: 'Sent', delivered: 'Delivered', read: 'Read', waiting: 'Waiting to send', failed: 'Not sent' };
 const statusIcons = { sending: 'i-clock', waiting: 'i-clock', sent: 'i-check', delivered: 'i-checks', read: 'i-checks', failed: 'i-alert' };
 // when says a time, with its day when that is not the day of since.
 function when(t, since = t) {

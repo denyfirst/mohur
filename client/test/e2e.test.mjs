@@ -755,3 +755,121 @@ test('a pair the server did not take is offered again, and a server that lost th
     nigar.api = api;
   }
 });
+
+// A wrapped api whose sends get the answers in `answers`, one each, then
+// `rest`; 0 means the server cannot be reached and 200 lets the send through.
+function sendAnswers(app) {
+  const api = app.api;
+  const s = { answers: [], rest: 200, tries: 0, restore: () => { app.api = api; } };
+  app.api = async function (method, apiPath, opts) {
+    if (method === 'POST' && apiPath === '/api/v1/send') {
+      s.tries++;
+      const how = s.answers.length ? s.answers.shift() : s.rest;
+      if (how === 0) throw new Error('connect ECONNREFUSED');
+      if (how !== 200) throw new HttpError(how, how === 403 ? 'Refused.' : 'beta.e2e.test could not be reached. Mohur will try again.');
+    }
+    return api.call(this, method, apiPath, opts);
+  };
+  return s;
+}
+
+test('a message that cannot go yet is tried less and less often, and one the server then refuses is not sent', async () => {
+  let now = Date.now();
+  const elnur = await engine('elnur', appVersion, () => now);
+  await joinAs(elnur, 'alpha.e2e.test', 'elnur', 'Elnur Hüseynov', 'beta.e2e.test');
+  const status = (id) => elnur.snapshot().convs['nigar@beta.e2e.test'].find((m) => m.id === id).status;
+  const send = sendAnswers(elnur);
+  try {
+    send.rest = 502;
+    const first = await elnur.sendText('nigar@beta.e2e.test', 'Waited.');
+    assert.equal(status(first), 'waiting');
+    await elnur.flushOutbox();
+    assert.equal(send.tries, 2, 'the outbox did not try at once');
+
+    // Each try encrypts the message again, and libsignal opens one at most
+    // 25,000 steps ahead. So tries come 5 seconds after one that failed, then
+    // twice as long each time, at most ten minutes apart, whether the server
+    // could not deliver it yet or could not be reached.
+    for (const [wait, how] of [[5000, 503], [10000, 0], [20000, 502], [40000, 502], [80000, 0], [160000, 502], [320000, 502], [600000, 502], [600000, 0]]) {
+      send.rest = how;
+      const before = send.tries;
+      now += wait - 1;
+      await elnur.flushOutbox();
+      assert.equal(send.tries, before, `tried ${wait - 1} ms after`);
+      now += 1;
+      await elnur.flushOutbox();
+      assert.equal(send.tries, before + 1, `not tried ${wait} ms after`);
+    }
+    assert.equal(status(first), 'waiting');
+
+    // The server takes a new message: what waited goes next, without the
+    // rest of the wait, and both open, the waiting one after all its tries.
+    send.rest = 200;
+    const second = await elnur.sendText('nigar@beta.e2e.test', 'Went at once.');
+    assert.equal(status(second), 'sent');
+    await elnur.flushOutbox();
+    assert.equal(status(first), 'sent');
+    while (await nigar.pollOnce() > 0) { /* drain */ }
+    assert.deepEqual(texts(nigar, 'elnur@alpha.e2e.test').sort(), ['Waited.', 'Went at once.']);
+
+    // A waiting message the server then refuses is not sent, and what waits
+    // behind it goes on.
+    send.rest = 502;
+    const third = await elnur.sendText('nigar@beta.e2e.test', 'Refused later.');
+    const fourth = await elnur.sendText('nigar@beta.e2e.test', 'Behind it.');
+    send.answers = [403];
+    send.rest = 200;
+    await elnur.flushOutbox();
+    assert.deepEqual([status(third), status(fourth), elnur.vault.data.outbox.length], ['failed', 'sent', 0]);
+  } finally {
+    send.restore();
+  }
+});
+
+test('while its server cannot be reached the app sends nothing, and once it can, what waited goes at once', async () => {
+  // The app's clock stands still here, so only reaching the server again can
+  // end the wait after a failed try.
+  const now = Date.now();
+  const zaur = await engine('zaur', appVersion, () => now);
+  await joinAs(zaur, 'alpha.e2e.test', 'zaur', 'Zaur Kərimov', 'beta.e2e.test');
+  const status = (id) => zaur.snapshot().convs['nigar@beta.e2e.test'].find((m) => m.id === id).status;
+  const send = sendAnswers(zaur);
+  const api = zaur.api;
+  let down = true;
+  let inboxTries = 0;
+  zaur.api = async function (method, apiPath, opts) {
+    if (apiPath.startsWith('/api/v1/inbox')) {
+      inboxTries++;
+      if (down) throw new Error('connect ECONNREFUSED');
+    }
+    return api.call(this, method, apiPath, opts);
+  };
+  const until = async (ok, ms) => {
+    for (const end = Date.now() + ms; !ok(); await new Promise((r) => setTimeout(r, 20))) {
+      if (Date.now() > end) throw new Error('timed out');
+    }
+  };
+  try {
+    send.rest = 0;
+    const id = await zaur.sendText('nigar@beta.e2e.test', 'Written offline.');
+    assert.equal(status(id), 'waiting');
+
+    // The loop finds the server cannot be reached and tries no send.
+    await zaur.start();
+    await until(() => inboxTries > 0, 5000);
+    assert.equal(send.tries, 1, 'a send was tried while the server could not be reached');
+    // A try while it waits fails and sets a wait the clock never ends.
+    await zaur.flushOutbox();
+    assert.equal(send.tries, 2);
+
+    down = false;
+    send.rest = 200;
+    await until(() => status(id) === 'sent', 15000);
+    assert.equal(send.tries, 3);
+    while (await nigar.pollOnce() > 0) { /* drain */ }
+    assert.equal(texts(nigar, 'zaur@alpha.e2e.test').at(-1), 'Written offline.');
+  } finally {
+    await zaur.stop();
+    send.restore();
+  }
+});
