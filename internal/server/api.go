@@ -576,5 +576,7 @@ func (s *Server) prekeyCount(w http.ResponseWriter, _ *http.Request, c clientSes
 		fail(w, http.StatusUnauthorized, "Sign in again.")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"count": len(p.Device.PreKeys)})
+	// The ids of the signed pair let an app see that a restored copy holds an
+	// older pair, and offer its current one again.
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(p.Device.PreKeys), "signed": p.Device.SignedPreKey.ID, "kyber": p.Device.KyberPreKey.ID})
 }

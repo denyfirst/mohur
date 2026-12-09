@@ -9,8 +9,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import * as Signal from '@signalapp/libsignal-client';
 import { Engine } from '../src/core/engine.mjs';
-import { Net } from '../src/core/net.mjs';
+import { HttpError, Net } from '../src/core/net.mjs';
+import { b64, unb64 } from '../src/core/proto.mjs';
 import { Vault } from '../src/core/vault.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -46,11 +48,11 @@ after(() => {
 const appVersion = JSON.parse(fs.readFileSync(path.join(root, 'client', 'package.json'), 'utf8')).version;
 
 const keys = {};
-async function engine(name, version = appVersion) {
+async function engine(name, version = appVersion, clock = undefined) {
   keys[name] ||= crypto.randomBytes(32);
   const vault = await Vault.open(path.join(tmp, name, 'vault.bin'), async () => keys[name]);
   const net = new Net({ resolver: lab.resolver, extraCA: fs.readFileSync(lab.ca, 'utf8') });
-  return new Engine(vault, net, { label: name + "'s laptop", appVersion: version });
+  return new Engine(vault, net, { label: name + "'s laptop", appVersion: version, clock });
 }
 
 let aylin, kamran, fileData;
@@ -585,4 +587,171 @@ test('an organization chooses how long its apps keep messages, and whether a rem
   assert.match(gone.snapshot().removed, /deleted your conversations/);
   await assert.rejects(gone.syncContacts(), /deleted your conversations/);
   await adminCall('alpha.e2e.test', 'retention', { days: 0, eraseOnRemoval: false });
+});
+
+// ── Signed prekeys ──
+
+const DAY = 24 * 60 * 60 * 1000;
+let nigar, nigarNow, samir;
+
+async function joinAs(app, domain, username, name, partner) {
+  await app.join((await adminCall(domain, 'people/invite', { username, name, partners: [partner] })).invite);
+  await app.syncContacts();
+}
+
+const texts = (app, from) => (app.snapshot().convs[from] || []).filter((m) => m.dir === 'in').map((m) => m.text);
+const bundleOf = async (app, address) => (await app.api('GET', '/api/v1/keys?address=' + encodeURIComponent(address))).bundles[0];
+
+test('the signed pair is replaced every week, and a replaced one opens what was sent to it until no message can name it', async () => {
+  nigarNow = Date.now();
+  nigar = await engine('nigar', appVersion, () => nigarNow);
+  samir = await engine('samir');
+  await joinAs(nigar, 'beta.e2e.test', 'nigar', 'Nigar Rzayeva', 'alpha.e2e.test');
+  await joinAs(samir, 'alpha.e2e.test', 'samir', 'Samir Quliyev', 'beta.e2e.test');
+  const s = nigar.vault.data.signal;
+  const held = async () => {
+    const h = await nigar.api('GET', '/api/v1/prekeys');
+    return [h.signed, h.kyber];
+  };
+
+  // Within the week nothing changes. A vault from before this change looks
+  // the same: one pair, id 1, and nothing more.
+  nigarNow += 6 * DAY;
+  await nigar.refreshKeys();
+  assert.deepEqual([s.current, s.next, s.retired, Object.keys(s.signed), Object.keys(s.kyber)], [undefined, undefined, undefined, ['1'], ['1']]);
+  assert.deepEqual(await held(), [1, 1]);
+
+  // Samir writes while Nigar's app is closed. When it opens after the week,
+  // it replaces the pair first and reads Samir's message, sent to the first.
+  await samir.sendText('nigar@beta.e2e.test', 'Sent to the first pair.');
+  nigarNow += 2 * DAY;
+  await nigar.refreshKeys();
+  const replacedAt = nigarNow;
+  assert.deepEqual([s.current, s.next, s.retired], [2, undefined, [{ id: 1, at: replacedAt }]]);
+  assert.deepEqual(await held(), [2, 2]);
+  const b = await bundleOf(samir, 'nigar@beta.e2e.test');
+  assert.deepEqual([b.signedPreKey.id, b.kyberPreKey.id], [2, 2]);
+  assert.equal(b.signedPreKey.pub, b64((await nigar.signed.getSignedPreKey(2)).publicKey().serialize()));
+  assert.equal(await nigar.pollOnce(), 1);
+  assert.deepEqual(texts(nigar, 'samir@alpha.e2e.test'), ['Sent to the first pair.']);
+  assert.ok(s.kyberUsed.some((u) => u.startsWith('1:')), 'the first post-quantum key was used');
+
+  // Someone who starts writing now gets the new pair, which libsignal checks
+  // against Nigar's identity key, and Nigar reads it.
+  const rena = await engine('rena');
+  await joinAs(rena, 'alpha.e2e.test', 'rena', 'Rəna Mustafayeva', 'beta.e2e.test');
+  await rena.sendText('nigar@beta.e2e.test', 'Sent to the second pair.');
+  assert.equal(await nigar.pollOnce(), 1);
+  assert.deepEqual(texts(nigar, 'rena@alpha.e2e.test'), ['Sent to the second pair.']);
+
+  // The first pair stays for 63 days after it was replaced, then goes with
+  // what it recorded of the post-quantum key. The second, replaced on the way,
+  // stays.
+  nigarNow = replacedAt + 63 * DAY;
+  await nigar.refreshKeys();
+  assert.ok(s.signed[1] && s.kyber[1], 'the first pair went early');
+  assert.deepEqual([s.current, s.retired.map((r) => r.id)], [3, [1, 2]]);
+  nigarNow += 1;
+  await nigar.refreshKeys();
+  assert.deepEqual([s.signed[1], s.kyber[1], s.kyberUsed.some((u) => u.startsWith('1:'))], [undefined, undefined, false]);
+  await assert.rejects(nigar.signed.getSignedPreKey(1), /signed prekey missing/);
+  assert.deepEqual([Boolean(s.signed[2] && s.kyber[2]), s.retired.map((r) => r.id)], [true, [2]]);
+  assert.deepEqual(await held(), [3, 3]);
+});
+
+test('a sender gives up a session nobody answered for 30 days and starts again from the current pair', async () => {
+  let now = Date.now();
+  const orxan = await engine('orxan', appVersion, () => now);
+  await joinAs(orxan, 'alpha.e2e.test', 'orxan', 'Orxan Abbasov', 'beta.e2e.test');
+  const left = async () => (await nigar.api('GET', '/api/v1/prekeys')).count;
+  const before = await left();
+
+  // Nigar's app stays closed, so nothing answers Orxan. Each new session
+  // spends one of her one-time prekeys.
+  await orxan.sendText('nigar@beta.e2e.test', 'First.');
+  now += 29 * DAY;
+  await orxan.sendText('nigar@beta.e2e.test', 'Second, in the same session.');
+  assert.equal(await left(), before - 1);
+  now += 2 * DAY;
+  await orxan.sendText('nigar@beta.e2e.test', 'Third, in a new session.');
+  assert.equal(await left(), before - 2);
+
+  while (await nigar.pollOnce() > 0) { /* drain */ }
+  assert.deepEqual(texts(nigar, 'orxan@alpha.e2e.test'), ['First.', 'Second, in the same session.', 'Third, in a new session.']);
+
+  // An answered session goes on, however old.
+  while (await orxan.pollOnce() > 0) { /* the receipts answer it */ }
+  now += 90 * DAY;
+  await orxan.sendText('nigar@beta.e2e.test', 'Fourth, answered long ago.');
+  assert.equal(await left(), before - 2);
+  assert.equal(await nigar.pollOnce(), 1);
+  assert.equal(texts(nigar, 'orxan@alpha.e2e.test').at(-1), 'Fourth, answered long ago.');
+});
+
+test('a pair the server did not take is offered again, and a server that lost the pair gets it back', async () => {
+  const s = nigar.vault.data.signal;
+  const api = nigar.api;
+  const posts = [];
+  const replacing = (method, apiPath) => method === 'POST' && apiPath === '/api/v1/prekeys';
+  let unreachable = true;
+  let answer = (h) => h;
+  nigar.api = async function (method, apiPath, opts) {
+    if (replacing(method, apiPath)) {
+      posts.push(opts.body);
+      if (unreachable) throw new HttpError(503, 'The server cannot be reached.');
+    }
+    const res = await api.call(this, method, apiPath, opts);
+    return method === 'GET' && apiPath === '/api/v1/prekeys' ? answer(res) : res;
+  };
+  try {
+    // The week ends while the server cannot be reached: the new pair waits
+    // and the one in use stays.
+    const current = s.current;
+    nigarNow += 8 * DAY;
+    await assert.rejects(nigar.refreshKeys(), /cannot be reached/);
+    const made = s.next;
+    assert.deepEqual([made, s.current], [current + 1, current]);
+    const kept = [s.signed[made], s.kyber[made]];
+    await assert.rejects(nigar.refreshKeys(), /cannot be reached/);
+    assert.deepEqual([s.next, s.signed[made], s.kyber[made], s.current], [made, ...kept, current], 'a second try made another pair');
+
+    // Once it can be reached, the server takes exactly that pair.
+    unreachable = false;
+    await nigar.refreshKeys();
+    assert.deepEqual([s.current, s.next, s.retired.at(-1).id], [made, undefined, current]);
+    const b = await bundleOf(samir, 'nigar@beta.e2e.test');
+    assert.equal(b.signedPreKey.pub, b64(Signal.SignedPreKeyRecord.deserialize(unb64(kept[0])).publicKey().serialize()));
+    assert.equal(b.kyberPreKey.pub, b64(Signal.KyberPreKeyRecord.deserialize(unb64(kept[1])).publicKey().serialize()));
+    assert.equal(posts.length, 3);
+
+    // A restored copy of the server's database holds the pair before; the
+    // app gives the server its current pair again, once.
+    const old = (id) => {
+      const sp = Signal.SignedPreKeyRecord.deserialize(unb64(s.signed[id]));
+      const kp = Signal.KyberPreKeyRecord.deserialize(unb64(s.kyber[id]));
+      return {
+        signedPreKey: { id, pub: b64(sp.publicKey().serialize()), sig: b64(sp.signature()) },
+        kyberPreKey: { id, pub: b64(kp.publicKey().serialize()), sig: b64(kp.signature()) },
+      };
+    };
+    await nigar.api('POST', '/api/v1/prekeys', { body: { preKeys: [], ...old(current) } });
+    assert.equal((await bundleOf(samir, 'nigar@beta.e2e.test')).signedPreKey.id, current);
+    posts.length = 0;
+    await nigar.refreshKeys();
+    assert.equal((await bundleOf(samir, 'nigar@beta.e2e.test')).signedPreKey.id, made);
+    assert.deepEqual(posts.map((p) => [p.signedPreKey.id, p.kyberPreKey.id]), [[made, made]]);
+    await nigar.refreshKeys();
+    assert.equal(posts.length, 1, 'a server holding the current pair was given it again');
+
+    // A server from before this change names no pair, and one that names it
+    // oddly is not believed: the app sends nothing.
+    for (const odd of [{}, { signed: '1', kyber: '1' }, { signed: -1, kyber: 1.5 }, { signed: null, kyber: [made] }]) {
+      answer = (h) => ({ count: h.count, ...odd });
+      await nigar.refreshKeys();
+    }
+    assert.equal(posts.length, 1);
+    assert.equal(s.current, made);
+  } finally {
+    nigar.api = api;
+  }
 });

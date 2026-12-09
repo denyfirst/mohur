@@ -27,6 +27,12 @@ const REPORT_REASONS = ['spam', 'abuse', 'illegal', 'other'];
 // limit. Anything else from a server is ignored.
 const RETENTION_DAYS = [0, 365, 180, 90, 30, 7];
 const DAY = 24 * 60 * 60 * 1000;
+// The signed prekey and its post-quantum partner are replaced every week. A
+// replaced pair is kept while a message can still name it: a sender uses a
+// session nobody answered for at most 30 days (libsignal's limit), the
+// message may then wait 30 days on a server, and clocks differ.
+const ROTATE_EVERY = 7 * DAY;
+const KEEP_REPLACED = 63 * DAY;
 // The app gives its version to its own server, which asks an app too old for
 // it to update. Nothing else learns it.
 const APP_VERSION = /^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/;
@@ -137,10 +143,12 @@ class KyberStore extends Signal.KyberPreKeyStore {
 // ── The engine ────────────────────────────────────────────────────────────
 
 export class Engine extends EventEmitter {
-  constructor(vault, net, { label = 'Computer', log = () => {}, appVersion } = {}) {
+  constructor(vault, net, { label = 'Computer', log = () => {}, appVersion, clock = Date.now } = {}) {
     super();
     if (appVersion !== undefined && !APP_VERSION.test(appVersion)) throw new Error('The app version must look like 0.1.0.');
     this.appVersion = appVersion;
+    // clock dates the keys and decides when they are replaced; tests move it.
+    this.clock = clock;
     // outdated is the server's request to update, while it refuses this app.
     this.outdated = '';
     this.vault = vault;
@@ -238,20 +246,14 @@ export class Engine extends EventEmitter {
       outbox: [],
       notices: [],
     };
-    const signedPriv = Signal.PrivateKey.generate();
-    const signedSig = identity.sign(signedPriv.getPublicKey().serialize());
-    await this.signed.saveSignedPreKey(1, Signal.SignedPreKeyRecord.new(1, Date.now(), signedPriv.getPublicKey(), signedPriv, signedSig));
-    const kem = Signal.KEMKeyPair.generate();
-    const kemSig = identity.sign(kem.getPublicKey().serialize());
-    await this.kyber.saveKyberPreKey(1, Signal.KyberPreKeyRecord.new(1, Date.now(), kem, kemSig));
+    await this.#makePair(identity, 1);
     const preKeys = await this.#newPreKeys();
     await this.vault.save();
 
     const res = await this.net.request('POST', `https://${doc.server}/api/v1/join`, {
       body: {
         invite: `${domain}/${code}`, label: this.label, identityKey: b64(identity.getPublicKey().serialize()), authKey: b64(authRaw),
-        registrationId, signedPreKey: { id: 1, pub: b64(signedPriv.getPublicKey().serialize()), sig: b64(signedSig) },
-        kyberPreKey: { id: 1, pub: b64(kem.getPublicKey().serialize()), sig: b64(kemSig) }, preKeys,
+        registrationId, ...(await this.#pair(1)), preKeys,
       },
       app: this.appVersion,
     });
@@ -267,6 +269,28 @@ export class Engine extends EventEmitter {
     await this.vault.save();
     this.changed();
     return { address: cert.address, name: cert.name, org: doc.name };
+  }
+
+  // #makePair makes and keeps a signed prekey and a post-quantum prekey under
+  // one id, both signed with the identity key.
+  async #makePair(identity, id) {
+    const at = this.clock();
+    const priv = Signal.PrivateKey.generate();
+    const sig = identity.sign(priv.getPublicKey().serialize());
+    await this.signed.saveSignedPreKey(id, Signal.SignedPreKeyRecord.new(id, at, priv.getPublicKey(), priv, sig));
+    const kem = Signal.KEMKeyPair.generate();
+    const kemSig = identity.sign(kem.getPublicKey().serialize());
+    await this.kyber.saveKyberPreKey(id, Signal.KyberPreKeyRecord.new(id, at, kem, kemSig));
+  }
+
+  // #pair is a kept pair as the server takes it.
+  async #pair(id) {
+    const s = await this.signed.getSignedPreKey(id);
+    const k = await this.kyber.getKyberPreKey(id);
+    return {
+      signedPreKey: { id, pub: b64(s.publicKey().serialize()), sig: b64(s.signature()) },
+      kyberPreKey: { id, pub: b64(k.publicKey().serialize()), sig: b64(k.signature()) },
+    };
   }
 
   async #newPreKeys() {
@@ -661,7 +685,10 @@ export class Engine extends EventEmitter {
 
   async #ensureSession(address) {
     const pin = this.vault.data.pins[address];
-    if (pin && this.vault.data.signal.sessions[`${address}.${pin.device}`]) return pin;
+    const kept = pin && this.vault.data.signal.sessions[`${address}.${pin.device}`];
+    // A session nobody answered is given up after 30 days, so no message names
+    // a signed prekey its owner may have deleted; the next one starts afresh.
+    if (kept && Signal.SessionRecord.deserialize(unb64(kept)).hasCurrentState(new Date(this.clock()))) return pin;
     const { domain } = parseAddress(address);
     if (!this.orgKey(domain)) throw new Error('Your organization is not connected with ' + domain + '.');
     const res = await this.api('GET', '/api/v1/keys?address=' + encodeURIComponent(address));
@@ -672,7 +699,8 @@ export class Engine extends EventEmitter {
       b.signedPreKey.id, Signal.PublicKey.deserialize(unb64(b.signedPreKey.pub)), unb64(b.signedPreKey.sig),
       Signal.PublicKey.deserialize(unb64(b.cert.identityKey)),
       b.kyberPreKey.id, Signal.KEMPublicKey.deserialize(unb64(b.kyberPreKey.pub)), unb64(b.kyberPreKey.sig));
-    await Signal.processPreKeyBundle(bundle, Signal.ProtocolAddress.new(address, b.cert.device), this.#self(), this.sessions, this.identity);
+    await Signal.processPreKeyBundle(bundle, Signal.ProtocolAddress.new(address, b.cert.device), this.#self(), this.sessions, this.identity,
+      new Date(this.clock()));
     return this.vault.data.pins[address];
   }
 
@@ -681,7 +709,8 @@ export class Engine extends EventEmitter {
   async #encrypt(address, payload) {
     const pin = await this.#ensureSession(address);
     const remote = Signal.ProtocolAddress.new(address, pin.device);
-    const ct = await Signal.signalEncrypt(pad(Buffer.from(JSON.stringify(payload))), remote, this.#self(), this.sessions, this.identity);
+    const ct = await Signal.signalEncrypt(pad(Buffer.from(JSON.stringify(payload))), remote, this.#self(), this.sessions, this.identity,
+      new Date(this.clock()));
     return { to: address, toDevice: pin.device, type: ct.type(), body: b64(ct.serialize()) };
   }
 
@@ -900,14 +929,65 @@ export class Engine extends EventEmitter {
     });
   }
 
-  async #replenish() {
-    const { count } = await this.api('GET', '/api/v1/prekeys');
-    if (count >= PREKEY_LOW) return;
+  // refreshKeys tops up the one-time prekeys on the server and replaces the
+  // signed pair when it is due. The loop calls it every minute.
+  async refreshKeys() {
+    const held = await this.api('GET', '/api/v1/prekeys');
     await this.serial(async () => {
-      const preKeys = await this.#newPreKeys();
-      await this.vault.save();
-      await this.api('POST', '/api/v1/prekeys', { body: { preKeys } });
+      if (held.count < PREKEY_LOW) {
+        const preKeys = await this.#newPreKeys();
+        await this.vault.save();
+        await this.api('POST', '/api/v1/prekeys', { body: { preKeys } });
+      }
+      await this.#rotate(held);
     });
+  }
+
+  // #rotate replaces the signed prekey and its post-quantum partner once a
+  // week, and forgets a replaced pair once no message can name it. A pair the
+  // server has not taken yet is offered again, never made anew, and a server
+  // that holds another pair, as a restored copy may, gets the current one back.
+  async #rotate(held) {
+    const s = this.vault.data.signal;
+    const now = this.clock();
+    const current = s.current || 1;
+    const retired = s.retired || [];
+    const kept = retired.filter((r) => now - r.at <= KEEP_REPLACED);
+    if (kept.length !== retired.length) {
+      for (const r of retired) {
+        if (kept.includes(r)) continue;
+        delete s.signed[r.id];
+        delete s.kyber[r.id];
+        s.kyberUsed = s.kyberUsed.filter((u) => !u.startsWith(`${r.id}:`));
+      }
+      s.retired = kept;
+      await this.vault.save();
+    }
+    if (!s.signed[current] || !s.kyber[current]) return;
+    let id = s.next;
+    if (id !== undefined && !(s.signed[id] && s.kyber[id])) {
+      id = undefined;
+      delete s.next;
+    }
+    if (id === undefined && now - (await this.signed.getSignedPreKey(current)).timestamp() >= ROTATE_EVERY) {
+      id = current + 1;
+      await this.#makePair(await this.identity.getIdentityKey(), id);
+      s.next = id;
+      await this.vault.save();
+    }
+    if (id === undefined) {
+      // Only an id the server could hold is believed.
+      const other = (n) => Number.isInteger(n) && n >= 1 && n <= 2 ** 24 && n !== current;
+      if (other(held.signed) || other(held.kyber)) {
+        await this.api('POST', '/api/v1/prekeys', { body: { preKeys: [], ...(await this.#pair(current)) } });
+      }
+      return;
+    }
+    await this.api('POST', '/api/v1/prekeys', { body: { preKeys: [], ...(await this.#pair(id)) } });
+    s.retired = [...(s.retired || []), { id: current, at: now }];
+    s.current = id;
+    delete s.next;
+    await this.vault.save();
   }
 
   // start keeps the app in touch with its server until stop().
@@ -931,7 +1011,7 @@ export class Engine extends EventEmitter {
         try {
           if (this.directoryChanged || Date.now() - lastSync > 60000) {
             await this.serial(() => this.syncContacts());
-            await this.#replenish();
+            await this.refreshKeys();
             lastSync = Date.now();
           }
           await this.flushOutbox();
