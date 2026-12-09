@@ -173,6 +173,14 @@ copied it, and a saved file stays where it was saved.
 - Sessions use libsignal unchanged: PQXDH for the first message (X25519 with
   ML-KEM-1024) and the Double Ratchet with its post-quantum extension after.
   Mohur adds no cryptography of its own.
+- Every week the app makes a new signed prekey and a new post-quantum
+  prekey under one id, both signed with its identity key, and gives them to
+  its server. Only once the server takes the pair does the app count the old
+  one as replaced; a pair the server did not take is offered again, never
+  made anew. A replaced pair stays 63 days, then it and the record of its
+  post-quantum uses are deleted: a sender gives up a session nobody answered
+  after 30 days, libsignal's limit, and starts again from the current pair,
+  and a message may wait 30 days on a server.
 - The app encrypts for each recipient device and sends the result to its own
   server. A server forwards to the partner's server with a request signed by
   its organization key. The partner's server checks the signature against the
@@ -442,7 +450,9 @@ data directory, never the operator's file itself:
 
 In the copy, one-time prekeys are dropped, since apps may have handed them out
 since; records of files in transit that are gone are forgotten, and files the
-copy does not know are removed after the swap. The database it replaces keeps
-a second name, `mohur.db.before-restore-TIME`, made by a link before the
+copy does not know are removed after the swap. The copy may hold an older
+signed pair: the server tells each app which pair it holds, and an app whose
+current pair is newer gives it back within a minute. The database it replaces
+keeps a second name, `mohur.db.before-restore-TIME`, made by a link before the
 rename, so there is never a moment without a database. A refused restore
 changes nothing.

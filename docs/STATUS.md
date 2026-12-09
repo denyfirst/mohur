@@ -38,7 +38,10 @@
   and read receipts and their times, files up to 100 MB (each shown before it goes, drawn by its kind
   from its name alone, and saveable again by its sender for 30 days), an
   encrypted local vault protected by the
-  operating system, retry when a partner's server is away, unread counts that
+  operating system, a new signed prekey and post-quantum prekey every week
+  (a replaced pair kept for 63 days, while a message can still name it, and
+  a session nobody answered given up by its sender after 30 days), retry
+  when a partner's server is away, unread counts that
   survive a restart, a Refresh button for the contact list, blocking a
   person on this computer and reporting someone to one's own admin, the
   privacy page and terms of use shown in the app (joining accepts them),
@@ -101,8 +104,15 @@
   outside the copies' folder), its copy deleted with its message and when a
   removed app erases; a message marked read only once it is seen, with when
   it arrived and when it was read (both kept across a restart), and no read
-  receipt to someone blocked or who left; further tests check the
-  organization check, invite parsing and that sessions are post-quantum.
+  receipt to someone blocked or who left; the weekly signed pair (a message
+  sent to the replaced pair still opens, partners get the new one, the
+  replaced one goes after 63 days and not a moment before, a pair the
+  server did not take is offered again and never made anew, a server
+  holding an older pair gets the current one back once, and odd or missing
+  ids from a server are not believed) and a sender that starts again after
+  30 days without an answer but goes on in an answered session; further
+  tests check the organization check, invite parsing and that sessions are
+  post-quantum.
   Without servers: file names (control, invisible and direction characters,
   Windows' reserved characters and device names, trailing dots, long names),
   a picked file that goes once, only with its token and only to whom it was
@@ -255,8 +265,8 @@
   the lock, links, modes, the free room and sudo), were switched off the
   same way, and each was caught.
   The 53 offboarding checks were switched off the same way, and
-  each was caught. So were the 51 retention checks, the 33 file checks and
-  the 22 receipt checks.
+  each was caught. So were the 51 retention checks, the 33 file checks,
+  the 22 receipt checks and the 13 signed-prekey checks.
 
 ## Tried on real servers
 
@@ -277,7 +287,7 @@
   from the Store. Still needed: the privacy page and terms on denyfirst's
   website, a test organization for Microsoft's testers, and published hashes
   of each release's files, so the Store build can be compared with a rebuild.
-- New signed prekeys over time (the first ones are kept), and a server-side
-  retry queue for an unreachable partner (the app retries today).
+- A server-side retry queue for an unreachable partner (the app retries
+  today).
 - More than one device per person, mobile apps, groups.
 - Independent security review.
