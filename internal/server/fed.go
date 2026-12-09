@@ -65,13 +65,39 @@ func unreachablePerson(err error) bool {
 	return errors.As(err, &fe) && fe.status == http.StatusNotFound
 }
 
+// localError is a failure on this server before anything reached the partner,
+// such as a file that is no longer here. Trying again will not help.
+type localError struct{ err error }
+
+func (e localError) Error() string { return e.err.Error() }
+func (e localError) Unwrap() error { return e.err }
+
+// waitable reports whether mail a partner did not take may go later: the
+// partner could not be reached, failed or was busy, or refused our signature,
+// which its admin may accept again or a clock put right may mend. Every other
+// answer is final.
+func waitable(err error) bool {
+	if errors.As(err, new(localError)) {
+		return false
+	}
+	var fe *fedError
+	if !errors.As(err, &fe) {
+		return true
+	}
+	switch fe.status {
+	case http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return true
+	}
+	return fe.status >= 500
+}
+
 // fedCall sends a signed JSON request to a partner and decodes its answer.
 func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path string, in, out any) error {
 	var body []byte
 	if in != nil {
 		var err error
 		if body, err = json.Marshal(in); err != nil {
-			return err
+			return localError{err}
 		}
 	}
 	// The partner's server was verified by discovery: a name under its domain,
@@ -79,14 +105,14 @@ func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path s
 	// allowed them. The path is always one of ours.
 	req, err := http.NewRequestWithContext(ctx, method, "https://"+c.Server+path, bytes.NewReader(body)) // #nosec G704 -- verified partner server, see above
 	if err != nil {
-		return err
+		return localError{err}
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	h := sha256.Sum256(body)
 	if err := s.signRequest(req, c.Domain, h[:]); err != nil {
-		return err
+		return localError{err}
 	}
 	resp, err := s.disc.Client().Do(req) // #nosec G704 -- verified partner server
 	if err != nil {
@@ -128,31 +154,31 @@ func (s *Server) forward(ctx context.Context, c store.Connection, envs []proto.E
 func (s *Server) putBlob(ctx context.Context, c store.Connection, id string) error {
 	b, err := s.st.Blob(id)
 	if err != nil {
-		return err
+		return localError{err}
 	}
 	f, err := s.st.OpenBlob(id)
 	if err != nil {
-		return err
+		return localError{err}
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		_ = f.Close()
-		return err
+		return localError{err}
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		_ = f.Close()
-		return err
+		return localError{err}
 	}
 	defer f.Close()
 	path := "/fed/v1/blobs/" + id + "?from=" + b.From + "&to=" + b.To
 	req, err := http.NewRequestWithContext(ctx, "PUT", "https://"+c.Server+path, f)
 	if err != nil {
-		return err
+		return localError{err}
 	}
 	req.ContentLength = b.Size
 	req.Header.Set("Content-Type", "application/octet-stream")
 	if err := s.signRequest(req, c.Domain, h.Sum(nil)); err != nil {
-		return err
+		return localError{err}
 	}
 	resp, err := s.disc.Client().Do(req)
 	if err != nil {
@@ -370,8 +396,16 @@ func (s *Server) fedDeliver(w http.ResponseWriter, _ *http.Request, c store.Conn
 		}
 	}
 	for _, e := range in.Envelopes {
+		// The partner says when its server took the message. Mail that waited
+		// there for us to be reachable waits here only for the rest of its
+		// 30 days, and mail whose time is over is taken and dropped.
+		sent := time.Unix(e.Time, 0)
 		e.Time = s.now().Unix()
-		if err := s.st.Enqueue(e); err != nil {
+		err := s.st.Enqueue(e, sent)
+		if errors.Is(err, store.ErrExpired) {
+			continue
+		}
+		if err != nil {
 			fail(w, http.StatusConflict, "Refused.")
 			return
 		}

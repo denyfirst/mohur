@@ -30,9 +30,16 @@ const DAY = 24 * 60 * 60 * 1000;
 // The signed prekey and its post-quantum partner are replaced every week. A
 // replaced pair is kept while a message can still name it: a sender uses a
 // session nobody answered for at most 30 days (libsignal's limit), the
-// message may then wait 30 days on a server, and clocks differ.
+// message may then wait on servers 30 days in all, and clocks differ.
 const ROTATE_EVERY = 7 * DAY;
 const KEEP_REPLACED = 63 * DAY;
+// A message that could not go waits in the outbox, in plain text inside the
+// vault, and is encrypted again at each try. libsignal opens a message at
+// most 25,000 steps ahead in its chain, so tries slow down: 5 seconds after
+// the first that failed, then twice as long each time, at most 10 minutes.
+// None is made while the server cannot be reached at all.
+const RETRY_FIRST = 5000;
+const RETRY_MOST = 10 * 60000;
 // The app gives its version to its own server, which asks an app too old for
 // it to update. Nothing else learns it.
 const APP_VERSION = /^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/;
@@ -727,6 +734,8 @@ export class Engine extends EventEmitter {
     const item = { to, payload, blobs };
     try {
       await this.#deliver(item);
+      // The server takes mail again: what waits in the outbox goes next.
+      this.#retryAt = 0;
       return 'sent';
     } catch (e) {
       if (e instanceof HttpError && e.status !== 502 && e.status !== 503) throw e;
@@ -820,20 +829,32 @@ export class Engine extends EventEmitter {
     });
   }
 
+  #retryAt = 0;
+  #retryWait = 0;
+
+  // flushOutbox sends what waits in the outbox, oldest first, once the wait
+  // after the last failed try is over. A message the server refuses is marked
+  // not sent, and the rest go on.
   async flushOutbox() {
     return this.serial(async () => {
       const box = this.vault.data.outbox;
+      if (!box.length || this.clock() < this.#retryAt) return;
       while (box.length) {
+        let sent = true;
         try {
           await this.#deliver(box[0]);
         } catch (e) {
-          if (e instanceof HttpError && e.status !== 502 && e.status !== 503) {
-            this.#markFailed(box[0]);
-          } else {
+          if (!(e instanceof HttpError) || e.status === 502 || e.status === 503) {
+            this.#retryWait = Math.min(Math.max(RETRY_FIRST, 2 * this.#retryWait), RETRY_MOST);
+            this.#retryAt = this.clock() + this.#retryWait;
             return;
           }
+          sent = false;
         }
-        this.#markSent(box.shift());
+        this.#retryWait = 0;
+        const item = box.shift();
+        if (sent) this.#markSent(item);
+        else this.#markFailed(item);
         await this.vault.save();
         this.changed();
       }
@@ -1013,6 +1034,13 @@ export class Engine extends EventEmitter {
             await this.serial(() => this.syncContacts());
             await this.refreshKeys();
             lastSync = Date.now();
+          }
+          // Nothing is sent while the server cannot be reached, so no
+          // message is encrypted again for nothing. Once it answers, what
+          // waits in the outbox goes at once.
+          if (!this.online) {
+            await this.pollOnce();
+            this.#retryAt = 0;
           }
           await this.flushOutbox();
           if (!this.online) { this.online = true; this.changed(); }

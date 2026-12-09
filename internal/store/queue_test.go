@@ -41,7 +41,7 @@ func TestMailAndFilesGoAfterThirtyDays(t *testing.T) {
 	}
 	for _, id := range []string{"collected", "waiting"} {
 		err := s.Enqueue(proto.Envelope{ID: id, From: "kamran@beta.e2e.test", To: "aylin@alpha.e2e.test",
-			ToDevice: p.Device.ID, Type: proto.TypeWhisper, Body: "c2VhbGVk"})
+			ToDevice: p.Device.ID, Type: proto.TypeWhisper, Body: "c2VhbGVk"}, now)
 		if err != nil {
 			t.Fatal(err)
 		}

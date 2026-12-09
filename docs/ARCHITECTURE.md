@@ -161,7 +161,8 @@ partner's people keep their copies as their own organization chooses.
 Making the time shorter asks first, since it cannot be undone. Choosing either
 is recorded in the event log. The server's own times are fixed and the Server
 page shows them: messages and files no one collected are dropped after 30
-days and handled reports after 90 days, both by the sweep the server runs
+days, including the time a message waited for a partner that could not be
+reached, and handled reports after 90 days, both by the sweep the server runs
 every ten minutes; the newest seven daily copies of the database are kept,
 and departures are kept for good.
 
@@ -180,11 +181,27 @@ copied it, and a saved file stays where it was saved.
   made anew. A replaced pair stays 63 days, then it and the record of its
   post-quantum uses are deleted: a sender gives up a session nobody answered
   after 30 days, libsignal's limit, and starts again from the current pair,
-  and a message may wait 30 days on a server.
+  and a message waits on servers 30 days in all.
 - The app encrypts for each recipient device and sends the result to its own
   server. A server forwards to the partner's server with a request signed by
   its organization key. The partner's server checks the signature against the
   pinned key, the connection, the sender's domain and the recipient.
+- When the partner's server cannot be reached, is busy or does not take the
+  signature, the sender's server keeps the ciphertext and tells the app it
+  was sent. It tries again after 30 seconds, then after twice as long each
+  time, at most every ten minutes, and sends the partner its waiting mail in
+  the order it was sent; later mail goes behind it. Mail goes only while its
+  sender is still chosen for that partner. Mail the partner refuses, or whose
+  file is gone, is dropped with its files and holds up nothing behind it. A
+  paused connection keeps its mail, and removing the partner drops it. At
+  most 5,000 messages wait for one partner; beyond that the app keeps the
+  message itself.
+- A message that cannot go waits in the app's outbox only while its own
+  server cannot be reached or cannot take it. The app encrypts it again at
+  each try, and libsignal opens a message at most 25,000 steps ahead in its
+  chain, so tries come 5 seconds after one that failed, then twice as long
+  each time, at most ten minutes apart; none is made while the server
+  cannot be reached, and the outbox goes at once when it answers again.
 - The recipient's app decrypts, then returns an encrypted delivery receipt the
   same way. When the person sees the conversation in a window that has focus,
   their app returns a read receipt for the messages that arrived since they
@@ -197,7 +214,10 @@ copied it, and a saved file stays where it was saved.
   given stays, no receipt moves a message back, and a message that was not
   sent takes none. Apps from before read receipts send delivery receipts with
   no time, which counts as the moment they arrive, and ignore read receipts.
-- Servers drop ciphertext that nobody fetched after 30 days.
+- Servers drop ciphertext that nobody fetched 30 days after the sender's
+  server took it, counting the time it waited there. The partner keeps such
+  mail only for what is left; the sending server says when it took it, and a
+  time ahead of the partner's clock gives no extra days.
 
 ## Files
 

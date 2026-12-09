@@ -17,6 +17,9 @@
   accept a changed key), per-partner choice of who may write (no one until
   chosen, per partner or per person and in the invite, enforced by the server), the app API and signed federation
   between servers. Apps hear of changes to people and partners at once.
+  Mail for a partner that cannot be reached waits on the sender's server, in
+  the order it was sent, and is tried again less and less often; it waits on
+  servers 30 days in all.
   A Server page shows the running version and, on Check now or a daily
   check an admin turns on, whether a newer signed release is out;
   `sudo mohurd upgrade` installs it. The server copies its database every
@@ -40,8 +43,9 @@
   encrypted local vault protected by the
   operating system, a new signed prekey and post-quantum prekey every week
   (a replaced pair kept for 63 days, while a message can still name it, and
-  a session nobody answered given up by its sender after 30 days), retry
-  when a partner's server is away, unread counts that
+  a session nobody answered given up by its sender after 30 days), a
+  message that waits in the app while its own server cannot be reached and
+  is tried again less and less often, unread counts that
   survive a restart, a Refresh button for the contact list, blocking a
   person on this computer and reporting someone to one's own admin, the
   privacy page and terms of use shown in the app (joining accepts them),
@@ -68,6 +72,15 @@
   person reaches another organization's app without the one-minute wait.
   Refresh reads partners afresh at most six times a minute per person, and
   never on any value but `fresh=1`.
+  Mail for a partner that is cut off, busy or refusing our signature waits
+  on the sender's server and is tried after 30 seconds, then twice as long
+  each time, at most every ten minutes; later mail goes behind it, and all
+  of it arrives in order with its file. Held mail is dropped with its files
+  when its sender is taken off the partner's list, when the partner refuses
+  it, or when the partner is removed, and then holds up nothing behind it;
+  a paused connection keeps it; at most 5,000 wait for one partner. A
+  partner keeps mail that waited on the way only for the rest of its 30
+  days, and a clock ahead gives none extra.
   Reports reach only the reporter's own admin; the partner hears nothing.
   Malformed addresses, reports about oneself, unknown reasons, long notes,
   control characters, a sixth report in a minute and cross-site admin calls
@@ -109,8 +122,12 @@
   replaced one goes after 63 days and not a moment before, a pair the
   server did not take is offered again and never made anew, a server
   holding an older pair gets the current one back once, and odd or missing
-  ids from a server are not believed) and a sender that starts again after
-  30 days without an answer but goes on in an answered session; further
+  ids from a server are not believed), a sender that starts again after
+  30 days without an answer but goes on in an answered session, and a
+  message that cannot go yet: tried again after 5 seconds, then twice as
+  long each time, at most ten minutes apart, never while its server cannot
+  be reached, at once when the server takes mail again, still readable
+  after its tries, and marked not sent if the server refuses it; further
   tests check the organization check, invite parsing and that sessions are
   post-quantum.
   Without servers: file names (control, invisible and direction characters,
@@ -266,7 +283,8 @@
   same way, and each was caught.
   The 53 offboarding checks were switched off the same way, and
   each was caught. So were the 51 retention checks, the 33 file checks,
-  the 22 receipt checks and the 13 signed-prekey checks.
+  the 22 receipt checks, the 13 signed-prekey checks and the 39
+  retry checks.
 
 ## Tried on real servers
 
@@ -287,7 +305,5 @@
   from the Store. Still needed: the privacy page and terms on denyfirst's
   website, a test organization for Microsoft's testers, and published hashes
   of each release's files, so the Store build can be compared with a rebuild.
-- A server-side retry queue for an unreachable partner (the app retries
-  today).
 - More than one device per person, mobile apps, groups.
 - Independent security review.

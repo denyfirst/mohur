@@ -439,22 +439,43 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 			fail(w, http.StatusForbidden, notAllowed(conn))
 			return
 		}
-		if err := s.forward(r.Context(), conn, envs); err != nil {
-			s.log.Warn("delivery to partner failed", "partner", domain, "err", err)
-			if partnerLeft(err) {
-				fail(w, http.StatusGone, noLongerAt(conn))
+		// Mail already waiting for this partner keeps its place: this goes
+		// behind it, and the hold loop sends them in order.
+		if s.st.Holds(domain) {
+			if !s.hold(w, conn, envs) {
 				return
 			}
-			if unreachablePerson(err) {
-				fail(w, http.StatusForbidden, "That person at "+conn.Name+" cannot receive messages from you. Their admin chooses who can.")
+			continue
+		}
+		// The app waits for this answer, so the first try is short. A try that
+		// runs out of time is finished by the hold loop; a file the partner
+		// already has is taken again without a copy.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), directTry)
+		err = s.forward(ctx, conn, envs)
+		cancel()
+		if err == nil {
+			continue
+		}
+		s.log.Warn("delivery to partner failed", "partner", domain, "err", err)
+		switch {
+		case partnerLeft(err):
+			fail(w, http.StatusGone, noLongerAt(conn))
+			return
+		case unreachablePerson(err):
+			fail(w, http.StatusForbidden, "That person at "+conn.Name+" cannot receive messages from you. Their admin chooses who can.")
+			return
+		case waitable(err):
+			if !s.hold(w, conn, envs) {
 				return
 			}
+			s.retrySoon(domain)
+		default:
 			fail(w, http.StatusBadGateway, domain+" could not be reached. Mohur will try again.")
 			return
 		}
 	}
 	for _, e := range local {
-		if err := s.st.Enqueue(e); err != nil {
+		if err := s.st.Enqueue(e, s.now()); err != nil {
 			fail(w, http.StatusConflict, "That person's device changed. Try again.")
 			return
 		}

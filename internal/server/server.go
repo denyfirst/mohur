@@ -43,6 +43,7 @@ type Server struct {
 	setupSeed map[[32]byte]string // setup code hash -> seed offered
 	waiters   map[string][]chan struct{}
 	limits    map[string]*window
+	retries   map[string]retry // partners whose held mail waits for its next try
 	nonces    map[string]clientNonce
 	// directory changes whenever who can write to whom may have changed:
 	// people, partners or a partner's people. Apps read it with their mail.
@@ -76,7 +77,7 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]string{}, waiters: map[string][]chan struct{}{},
-		limits: map[string]*window{}, nonces: map[string]clientNonce{}, directory: time.Now().Unix()}
+		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, directory: time.Now().Unix()}
 	s.SetClock(time.Now)
 	s.setOldestApp(OldestApp)
 	return s
@@ -174,8 +175,10 @@ func secureHeaders(h http.Handler) http.Handler {
 	})
 }
 
-// Run starts background work: sweeping old data and re-checking partners.
+// Run starts background work: sweeping old data, re-checking partners and
+// trying again the mail held for partners that could not be reached.
 func (s *Server) Run(ctx context.Context) {
+	go s.holdLoop(ctx)
 	sweep := time.NewTicker(10 * time.Minute)
 	recheck := time.NewTicker(6 * time.Hour)
 	defer sweep.Stop()

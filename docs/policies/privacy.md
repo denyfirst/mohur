@@ -1,6 +1,6 @@
 # Mohur privacy
 
-Last changed 5 December 2026.
+Last changed 9 December 2026.
 
 Mohur lets people at organizations that each run their own server write to each other, end to end encrypted. It is two programs: the Mohur app for Windows, and the Mohur server, `mohurd`, which each organization runs for itself. denyfirst writes both and publishes them as free software under the AGPL-3.0. denyfirst runs no Mohur server for you.
 
@@ -50,9 +50,9 @@ If Mohur crashes, it writes the crash report on your computer only, never sends 
 
 ### Mail does not wait for ever
 
-A server keeps an encrypted message until the recipient's app collects it, and at most 30 days. It keeps an encrypted file at most 30 days.
+A server keeps an encrypted message until the recipient's app collects it, and at most 30 days. When the recipient's server cannot be reached, the sender's server keeps the message until it can, and the 30 days count from when the sender's server took it, on both servers together. A server keeps an encrypted file at most 30 days.
 
-**How you check it.** The store's test `TestMailAndFilesGoAfterThirtyDays`. ID: `mohur-mail-goes-after-30-days`.
+**How you check it.** The store's tests `TestMailAndFilesGoAfterThirtyDays` and `TestHeldMailKeepsItsOrderAndItsTime`, and the server's test `TestMailWaitsThirtyDaysInAll`. ID: `mohur-mail-goes-after-30-days`.
 
 ### The server looks for updates only when asked, and installs nothing by itself
 

@@ -1,0 +1,197 @@
+package store
+
+import (
+	"encoding/binary"
+	"encoding/json"
+
+	"github.com/denyfirst/mohur/internal/proto"
+	bolt "go.etcd.io/bbolt"
+)
+
+// MaxHeld bounds the envelopes waiting for one partner that cannot be
+// reached.
+const MaxHeld = 5000
+
+// Held is an envelope waiting on this server for a partner that could not be
+// reached. Key keeps the order in which it was sent.
+type Held struct {
+	Key uint64
+	Env proto.Envelope
+}
+
+// heldUntil is when held mail is dropped: QueueLifetime after this server took
+// it, the same 30 days that mail for one of our own people waits.
+func heldUntil(e proto.Envelope) int64 { return e.Time + int64(proto.QueueLifetime.Seconds()) }
+
+// Hold keeps envelopes for a partner, behind any already waiting for it. It
+// takes all of them or none.
+func (s *Store) Hold(domain string, envs []proto.Envelope) error {
+	if domain == "" || len(envs) == 0 {
+		return ErrRefused
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.Bucket(bucketHeld).CreateBucketIfNotExists([]byte(domain))
+		if err != nil {
+			return err
+		}
+		if b.Stats().KeyN+len(envs) > MaxHeld {
+			return ErrRefused
+		}
+		for _, e := range envs {
+			seq, err := b.NextSequence()
+			if err != nil {
+				return err
+			}
+			raw, err := json.Marshal(e)
+			if err != nil {
+				return err
+			}
+			var k [8]byte
+			binary.BigEndian.PutUint64(k[:], seq)
+			if err := b.Put(k[:], raw); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Holds reports whether mail waits for a partner.
+func (s *Store) Holds(domain string) bool {
+	found := false
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		if b := tx.Bucket(bucketHeld).Bucket([]byte(domain)); b != nil {
+			k, _ := b.Cursor().First()
+			found = k != nil
+		}
+		return nil
+	})
+	return found
+}
+
+// HeldFor returns up to limit envelopes waiting for a partner, oldest first,
+// leaving out any whose time is over.
+func (s *Store) HeldFor(domain string, limit int) ([]Held, error) {
+	var out []Held
+	now := s.now().Unix()
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketHeld).Bucket([]byte(domain))
+		if b == nil {
+			return nil
+		}
+		c := b.Cursor()
+		for k, v := c.First(); k != nil && len(out) < limit; k, v = c.Next() {
+			var e proto.Envelope
+			if len(k) != 8 || json.Unmarshal(v, &e) != nil || heldUntil(e) <= now {
+				continue
+			}
+			out = append(out, Held{Key: binary.BigEndian.Uint64(k), Env: e})
+		}
+		return nil
+	})
+	return out, err
+}
+
+// Release deletes held envelopes that were delivered or will never go.
+func (s *Store) Release(domain string, keys ...uint64) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		held := tx.Bucket(bucketHeld)
+		b := held.Bucket([]byte(domain))
+		if b == nil {
+			return nil
+		}
+		for _, key := range keys {
+			var k [8]byte
+			binary.BigEndian.PutUint64(k[:], key)
+			if err := b.Delete(k[:]); err != nil {
+				return err
+			}
+		}
+		if k, _ := b.Cursor().First(); k == nil {
+			return held.DeleteBucket([]byte(domain))
+		}
+		return nil
+	})
+}
+
+// HeldDomains lists the partners that mail waits for.
+func (s *Store) HeldDomains() ([]string, error) {
+	var out []string
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketHeld).ForEachBucket(func(k []byte) error {
+			out = append(out, string(k))
+			return nil
+		})
+	})
+	return out, err
+}
+
+// DropHeld deletes everything waiting for a partner, with its files.
+func (s *Store) DropHeld(domain string) error {
+	var blobs []string
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		blobs = dropHeld(tx, domain)
+		return nil
+	})
+	for _, id := range blobs {
+		_ = s.DeleteBlob(id)
+	}
+	return err
+}
+
+// dropHeld removes a partner's held mail in tx and returns the files it
+// named, to delete once tx is committed.
+func dropHeld(tx *bolt.Tx, domain string) []string {
+	held := tx.Bucket(bucketHeld)
+	b := held.Bucket([]byte(domain))
+	if b == nil {
+		return nil
+	}
+	var blobs []string
+	_ = b.ForEach(func(_, v []byte) error {
+		var e proto.Envelope
+		if json.Unmarshal(v, &e) == nil {
+			blobs = append(blobs, e.Blobs...)
+		}
+		return nil
+	})
+	_ = held.DeleteBucket([]byte(domain))
+	return blobs
+}
+
+// sweepHeld deletes held mail whose time is over, and the buckets of
+// partners that nothing waits for any more. Their files go with the files'
+// own sweep: a file was stored before the message that names it was sent.
+func sweepHeld(tx *bolt.Tx, now int64) error {
+	held := tx.Bucket(bucketHeld)
+	var empty [][]byte
+	err := held.ForEachBucket(func(domain []byte) error {
+		b := held.Bucket(domain)
+		var old [][]byte
+		_ = b.ForEach(func(k, v []byte) error {
+			var e proto.Envelope
+			if json.Unmarshal(v, &e) != nil || heldUntil(e) <= now {
+				old = append(old, append([]byte(nil), k...))
+			}
+			return nil
+		})
+		for _, k := range old {
+			if err := b.Delete(k); err != nil {
+				return err
+			}
+		}
+		if k, _ := b.Cursor().First(); k == nil {
+			empty = append(empty, append([]byte(nil), domain...))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, domain := range empty {
+		if err := held.DeleteBucket(domain); err != nil {
+			return err
+		}
+	}
+	return nil
+}

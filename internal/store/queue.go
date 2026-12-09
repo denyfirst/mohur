@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"time"
 
 	"github.com/denyfirst/mohur/internal/proto"
 	bolt "go.etcd.io/bbolt"
@@ -19,11 +20,22 @@ type queued struct {
 	Expires int64          `json:"expires"`
 }
 
-// Enqueue stores an envelope for a local recipient until their app fetches it.
-func (s *Store) Enqueue(e proto.Envelope) error {
+// Enqueue stores an envelope for a local recipient until their app fetches
+// it, and at most QueueLifetime from sent, when its sender's server took it:
+// mail that first waited there for this server to be reachable waits here only
+// for what is left of its time. ErrExpired means nothing was left.
+func (s *Store) Enqueue(e proto.Envelope, sent time.Time) error {
 	user, _, err := proto.Address(e.To)
 	if err != nil {
 		return ErrRefused
+	}
+	now := s.now()
+	if sent.After(now) {
+		sent = now
+	}
+	expires := sent.Add(proto.QueueLifetime)
+	if !expires.After(now) {
+		return ErrExpired
 	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, user)
@@ -43,7 +55,7 @@ func (s *Store) Enqueue(e proto.Envelope) error {
 		}
 		var k [8]byte
 		binary.BigEndian.PutUint64(k[:], seq)
-		raw, err := json.Marshal(queued{Env: e, Expires: s.now().Add(proto.QueueLifetime).Unix()})
+		raw, err := json.Marshal(queued{Env: e, Expires: expires.Unix()})
 		if err != nil {
 			return err
 		}
@@ -201,8 +213,8 @@ func (s *Store) FreshNonce(nonce string) bool {
 	return fresh
 }
 
-// Sweep deletes expired envelopes, blobs and nonces, and reports handled
-// more than ReportKeep ago.
+// Sweep deletes expired envelopes, held mail, blobs and nonces, and reports
+// handled more than ReportKeep ago.
 func (s *Store) Sweep() error {
 	now := s.now().Unix()
 	var oldBlobs []string
@@ -221,6 +233,9 @@ func (s *Store) Sweep() error {
 			}
 		}
 		if err := s.dropHandledReports(tx); err != nil {
+			return err
+		}
+		if err := sweepHeld(tx, now); err != nil {
 			return err
 		}
 		q := tx.Bucket(bucketQueue)
