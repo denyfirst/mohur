@@ -21,9 +21,22 @@ arm64.
     check) and DNS, port 53 over UDP and TCP.
   - the server's own: with ufw, `sudo ufw allow 443/tcp`; with firewalld,
     `sudo firewall-cmd --permanent --add-service=https` and
-    `sudo firewall-cmd --reload`; with nftables, `tcp dport 443 accept` in the
-    input chain of `/etc/nftables.conf`, above any rule that drops, then
-    `sudo systemctl reload nftables`.
+    `sudo firewall-cmd --reload`; with nftables, two steps:
+    - open it now:
+
+      ```sh
+      sudo nft insert rule inet filter input tcp dport 443 accept
+      ```
+
+      Debian's and Ubuntu's file names the table `inet filter` and the chain
+      `input`; use the names in yours.
+    - keep it after a restart: write `tcp dport 443 accept` in the input chain
+      of `/etc/nftables.conf`, above any rule that drops, and check the file
+      with `sudo nft -c -f /etc/nftables.conf`, which changes nothing.
+
+    Do not reload nftables on a server that also runs Docker. A file that
+    starts with `flush ruleset`, as Debian's and Ubuntu's do, removes Docker's
+    rules too, and its published ports stop working until Docker restarts.
 - Nothing more for the certificate: Mohur gets one from Let's Encrypt for that
   name and renews it by itself, which accepts the
   [Let's Encrypt Subscriber Agreement](https://letsencrypt.org/repository/).
