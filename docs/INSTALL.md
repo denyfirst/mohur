@@ -5,12 +5,19 @@ arm64.
 
 ## You need
 
+Do these before the install lines below. Mohur asks Let's Encrypt for its
+certificate as soon as it starts, and its page opens in a browser only once
+the name points at the server and port 443 reaches it.
+
 - A name for the server under your domain, such as `mohur.example.com`,
   pointing at the server's public address: an `A` record, and `AAAA` for
   IPv6. Most DNS providers add your domain to the name themselves; there, type
   only the part before it, such as `mohur` where the provider manages
   `example.com`. If the record reads back with your domain twice, type the
   shorter form.
+- Port 443 free for Mohur: no other program on the server may use it, such as
+  a web server. `sudo ss -Htlnp 'sport = :443'` prints nothing when it is
+  free; otherwise see [When port 443 is taken](#when-port-443-is-taken).
 - Port 443 open to the internet for TCP, from every address: Let's Encrypt
   checks the name from several places. Open it in every firewall in front of
   the server:
@@ -51,10 +58,14 @@ arm64.
 
 ## Install
 
-On the server, as a user who may use `sudo`, paste these lines. First set
-`V` to the newest release on the
-[releases page](https://github.com/denyfirst/mohur/releases), and `SERVER` to
-the name above:
+On the server, as a user who may use `sudo`, paste these lines. Change only
+the first two, and leave the rest as it is:
+
+- `V`: the newest release's name on the
+  [releases page](https://github.com/denyfirst/mohur/releases), as written
+  there, with its `v`.
+- `SERVER`: the server's name from above, under your own domain.
+  `example.com` here is only a placeholder.
 
 <!-- scripts/install-lines-test.sh runs these lines as they are here. -->
 ```sh
@@ -108,7 +119,8 @@ asks when a limit is reached. Once the cause is fixed,
 `sudo systemctl restart mohurd` asks again at once. Pasting the install lines
 again changes nothing on a server that has Mohur, and says so.
 
-Mohur answers on port 443 itself. A proxy in front of it is not supported yet.
+Mohur answers on port 443 itself. A proxy in front of it is not supported yet;
+see [When port 443 is taken](#when-port-443-is-taken).
 
 To build `mohurd` yourself instead, `scripts/release-build.ps1` builds the
 same bytes from the release's tag (see [RELEASING.md](RELEASING.md)). A public
@@ -123,6 +135,22 @@ Options, added to the last line, at first install only:
 | `--resolver=HOST:PORT` | Partners must be looked up through a private DNS server |
 | `--extra-ca=FILE` | Partners use certificates from a private authority |
 | `--allow-private-partners` | Partner servers are on private addresses, as in a lab |
+
+## When port 443 is taken
+
+If another program on the server already uses port 443, Mohur cannot start,
+and `journalctl -u mohurd` says `bind: address already in use`.
+`sudo ss -Htlnp 'sport = :443'` names the program. Two ways work:
+
+- A server of its own for Mohur. This is the simplest.
+- A second public address on the same server, from the hosting provider. The
+  name gets only an `A` record, for the second address, and the last install
+  line gets `--listen=ADDRESS:443` with that address. The other program must listen only on
+  the first address: one that listens on every address, as most web servers
+  do by default, holds port 443 on the second one too.
+
+Another port does not work with a certificate from Let's Encrypt, which checks
+the name on port 443 only.
 
 ## What it sets up
 
