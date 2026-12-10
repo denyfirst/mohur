@@ -95,8 +95,8 @@ notice; a device without a valid certificate is refused outright.
 
 The server keeps up to five devices per person, each with its own
 certificate, keys and waiting mail. The decisions behind this are in
-[design/devices.md](design/devices.md). The app's engine does its part, as
-"In the app" below says; its window does not show it yet.
+[design/devices.md](design/devices.md). The app does its part, as "In the
+app" below says; the admin pages do not show devices yet.
 
 The first device joins with the admin's invite. Further ones are added by the
 person, with a link code:
@@ -162,8 +162,9 @@ got before.
   the conversation with them, if there is one: "Aylin added a device. It was
   confirmed by alpha.denyfirst.dev." A device added to one's own account
   shows as a notice on the person's other devices, except the one that
-  approved it and those added before a device joined. The notice goes with
-  its device.
+  approved it and those added before a device joined. It says the
+  computer's name and when it was added, with **It was me** and **Remove
+  it**, and goes with its device.
 - **Adding a computer.** The device that shows the code keeps it in memory
   only. Both computers work out a six-digit number from the code and the new
   computer's two public keys (SHA-256 over `mohur/link-number/v1` and those
@@ -171,6 +172,14 @@ got before.
   sent other keys, so the numbers differ, and the real new computer is
   refused. The new computer takes only a certificate from its own
   organization for its own two keys.
+- **In the window.** **Your devices** lists the person's devices, with the
+  one that added each and its app version, and removes any but the last,
+  after a question that says what removing does. **Add a computer** there
+  shows the code and waits; once a computer answers, it asks "Add NAME to
+  your account?" with the number, and **Add** approves it. Closing it, or
+  **Cancel**, ends the code. A new computer chooses **I use Mohur on another
+  computer** instead of an invite, enters the code and shows the number
+  until it is added, after a restart too.
 
 ## Leaving
 

@@ -26,6 +26,8 @@
     <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></symbol>
     <symbol id="i-block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+    <symbol id="i-devices" viewBox="0 0 24 24"><rect x="4.5" y="5" width="15" height="10.5" rx="2"/><path d="M2.5 19h19"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13"/><path d="M5.5 12h13"/></symbol>
     <symbol id="i-left" viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h9"/></symbol>
   </defs>
 </svg>
@@ -33,6 +35,7 @@
 <main class="join" id="join" hidden>
   <div class="join-card">
     <p class="brand"><span class="wordmark">mohur<span class="stop">.</span></span></p>
+    <section id="invite-view">
     <h1>Join your organization</h1>
     <p class="hint">Mohur on this computer is for one person: you. Paste the invite your admin sent you. It looks like <span class="mono">company.com/ABCD-EFGH-…</span></p>
     <form id="join-form">
@@ -46,6 +49,33 @@
       <button type="submit" id="join-submit">Check invite</button>
     </form>
     <p class="fine terms-line">By joining, you accept Mohur's <button type="button" class="link" data-policy="terms">terms of use</button>. <button type="button" class="link" data-policy="privacy">Privacy</button> says what is kept, and where.</p>
+    <button type="button" class="other-way" id="to-link"><svg class="i" aria-hidden="true"><use href="#i-devices"/></svg><span><strong>I use Mohur on another computer</strong><span class="sub">Add this one to your account with a code</span></span></button>
+    </section>
+
+    <section id="link-view" hidden>
+    <h1>Add this computer to your account</h1>
+    <p class="hint">On a computer where you use Mohur, open <strong>Your devices</strong> and choose <strong>Add a computer</strong>. Enter the code it shows.</p>
+    <form id="link-form">
+      <label for="link-code">Code</label>
+      <input id="link-code" autocomplete="off" spellcheck="false" required>
+      <p class="notice" id="link-notice" role="status"></p>
+      <button type="submit" id="link-submit">Continue</button>
+    </form>
+    <p class="fine terms-line">By adding this computer, you accept Mohur's <button type="button" class="link" data-policy="terms">terms of use</button>. <button type="button" class="link" data-policy="privacy">Privacy</button> says what is kept, and where.</p>
+    <button type="button" class="other-way" id="to-invite"><svg class="i" aria-hidden="true"><use href="#i-verified"/></svg><span><strong>I have an invite instead</strong><span class="sub">Join with the invite your admin sent</span></span></button>
+    </section>
+
+    <section id="wait-view" hidden>
+    <h1>Check the number</h1>
+    <div class="verified">
+      <svg class="i seal" aria-hidden="true"><use href="#i-verified"/></svg>
+      <div><strong id="wait-org"></strong><span class="sub" id="wait-domain"></span><span class="sub">Verified by its domain record and certificate.</span></div>
+    </div>
+    <p class="hint wait-hint">Your other computer now shows a number. If it is this one, press <strong>Add</strong> there.</p>
+    <p class="number" id="wait-number"></p>
+    <p class="waiting" id="wait-state" role="status"><span class="dot"></span><span id="wait-text">Waiting for you to press Add…</span></p>
+    <button type="button" class="secondary" id="wait-again">Use another code</button>
+    </section>
     <p class="fine lock-line"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg>Your keys are made on this computer and never leave it.</p>
   </div>
 </main>
@@ -54,11 +84,18 @@
   <aside class="side">
     <header class="side-head">
       <p class="brand"><span class="wordmark">mohur<span class="stop">.</span></span></p>
-      <button type="button" class="icon-button" id="refresh" title="Refresh the list" aria-label="Refresh the list"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+      <div class="head-tools">
+        <button type="button" class="icon-button" id="devices" title="Your devices" aria-label="Your devices"><svg class="i" aria-hidden="true"><use href="#i-devices"/></svg></button>
+        <button type="button" class="icon-button" id="refresh" title="Refresh the list" aria-label="Refresh the list"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+      </div>
     </header>
     <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span class="visually-hidden">Search people</span><input id="search" type="search" placeholder="Search people" autocomplete="off"></label>
     <p class="toast" id="toast" role="status" hidden></p>
     <p class="update-bar" id="update-bar" role="alert" hidden><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span id="update-text"></span></p>
+    <div class="update-bar added-bar" id="added-bar" role="alert" hidden>
+      <svg class="i" aria-hidden="true"><use href="#i-devices"/></svg>
+      <div><p id="added-text"></p><div class="added-actions"><button type="button" class="secondary" id="added-ok">It was me</button><button type="button" class="secondary danger-text" id="added-remove">Remove it</button></div></div>
+    </div>
     <p class="update-bar" id="removed-bar" role="alert" hidden><svg class="i" aria-hidden="true"><use href="#i-left"/></svg><span id="removed-text"></span></p>
     <nav class="people" id="people" aria-label="People"></nav>
     <footer class="me">
@@ -126,6 +163,44 @@
     <p class="notice" id="report-notice" role="status"></p>
     <div class="sheet-actions"><button type="button" class="secondary" id="report-cancel">Cancel</button><button type="submit" id="report-send">Send report</button></div>
   </form>
+</dialog>
+
+<dialog class="sheet devices" id="devices-dialog" aria-labelledby="devices-title">
+  <section class="pane" id="dv-list">
+    <h2 id="devices-title">Your devices</h2>
+    <p class="hint">Your messages reach each of these. A computer you add starts empty: earlier conversations stay where they are.</p>
+    <ul class="device-list" id="device-list" aria-label="Your devices"></ul>
+    <p class="notice" id="devices-notice" role="status"></p>
+    <div class="sheet-actions"><button type="button" class="secondary" id="devices-close">Close</button><button type="button" id="add-computer"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add a computer</button></div>
+  </section>
+  <section class="pane" id="dv-code" hidden>
+    <h2>Add a computer</h2>
+    <ol class="steps">
+      <li>On the new computer, open Mohur and choose <strong>I use Mohur on another computer</strong>.</li>
+      <li>Enter this code there. It works once.</li>
+    </ol>
+    <p class="code" id="code-text"></p>
+    <p class="waiting" role="status"><span class="dot"></span><span id="code-wait">Waiting for the new computer…</span></p>
+    <div class="sheet-actions"><button type="button" class="secondary" id="code-cancel">Cancel</button></div>
+  </section>
+  <section class="pane" id="dv-asked" hidden>
+    <h2 id="asked-title"></h2>
+    <p class="hint">It will get your messages from now on. Add it only if the new computer shows this same number.</p>
+    <p class="number" id="asked-number"></p>
+    <p class="notice" id="asked-notice" role="status"></p>
+    <div class="sheet-actions"><button type="button" class="secondary" id="asked-cancel">Cancel</button><button type="button" id="asked-add"></button></div>
+  </section>
+  <section class="pane" id="dv-over" hidden>
+    <h2>That code no longer works</h2>
+    <p class="hint" id="over-text">It was cancelled, used or ran out of time, so nothing was added.</p>
+    <div class="sheet-actions"><button type="button" class="secondary" id="over-back">Back to devices</button><button type="button" id="over-again">Show a new code</button></div>
+  </section>
+  <section class="pane" id="dv-remove" hidden>
+    <h2 id="remove-title"></h2>
+    <p class="hint" id="remove-text"></p>
+    <p class="notice" id="remove-notice" role="status"></p>
+    <div class="sheet-actions"><button type="button" class="secondary" id="remove-cancel">Cancel</button><button type="button" class="danger" id="remove-yes">Remove</button></div>
+  </section>
 </dialog>
 
 <dialog class="sheet policy" id="policy-dialog" aria-labelledby="policy-title">

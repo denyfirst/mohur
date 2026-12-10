@@ -10,7 +10,7 @@
 :root {
   --paper: #f5f7fa; --side: #eef1f6; --card: #ffffff; --raised: #ffffff; --ink: #0f1218; --soft: #475062; --faint: #687083; --rule: #e1e5ec;
   --tool: #8a5a00; --stop: #d99a2b; --accent: #e5a83a; --accent-hover: #d99a2b; --accent-ink: #1d1404; --mine: color-mix(in srgb, var(--accent) 15%, #ffffff); --mine-rule: color-mix(in srgb, var(--accent) 38%, var(--rule)); --mine-ink: var(--ink); --theirs: #ffffff;
-  --good: #1f6a44; --warn: #b54708; --bad: #b3202e;
+  --good: #1f6a44; --warn: #b54708; --bad: #b3202e; --on-bad: #ffffff;
   --sans: "Schibsted Grotesk", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
   --shadow: 0 1px 2px rgba(15, 18, 24, 0.06), 0 1px 1px rgba(15, 18, 24, 0.03);
@@ -26,7 +26,7 @@
   :root {
     --paper: #0d1015; --side: #11151c; --card: #171b23; --raised: #1b2029; --ink: #eef1f6; --soft: #b0b8c6; --faint: #8b94a6; --rule: #232936;
     --tool: #f2b544; --stop: #f2b544; --accent: #e0a032; --accent-hover: #eaae45; --accent-ink: #1d1404; --mine: color-mix(in srgb, var(--accent) 17%, #1a1f29); --mine-rule: color-mix(in srgb, var(--accent) 30%, #232936); --mine-ink: var(--ink); --theirs: #1a1f29;
-    --good: #6fbf92; --warn: #f59e5b; --bad: #ff7c86;
+    --good: #6fbf92; --warn: #f59e5b; --bad: #ff7c86; --on-bad: #1d0407;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
     --lift: 0 10px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
     --glow: color-mix(in srgb, var(--tool) 6%, transparent);
@@ -67,6 +67,7 @@ button.secondary { color: var(--ink); background: var(--card); border-color: var
 button.secondary:hover:not(:disabled) { background: var(--side); }
 .notice { min-height: 22px; margin: 12px 0 0; font-size: 14px; }
 .notice[data-kind="bad"] { color: var(--bad); }
+.notice[data-kind="good"] { color: var(--good); }
 .seal { width: 36px; height: 36px; stroke: var(--good); stroke-width: 1.6; }
 .seal.big { width: 64px; height: 64px; stroke: var(--tool); stroke-width: 1.3; }
 .verified { display: flex; gap: 14px; align-items: center; margin-top: 16px; padding: 14px; background: color-mix(in srgb, var(--good) 8%, var(--card)); border: 1px solid color-mix(in srgb, var(--good) 40%, var(--rule)); border-radius: 12px; }
@@ -280,3 +281,49 @@ dialog.policy .sheet-actions { margin: 0; padding: 14px 24px 18px; border-top: 1
 .left-bar .i { color: var(--soft); }
 .status[data-removed] { color: var(--soft); background: color-mix(in srgb, var(--faint) 14%, transparent); }
 .status[data-removed] .dot { animation: none; opacity: 0.5; }
+
+/* Several devices: adding this computer with a code, the person's devices,
+   and the notice of one added. */
+.head-tools { display: flex; gap: 2px; }
+.join-card button.other-way { display: flex; gap: 12px; align-items: center; min-height: 58px; margin-top: 22px; padding: 10px 14px; color: var(--ink); text-align: left; background: transparent; border: 1px solid var(--rule); border-radius: 12px; font-weight: 400; }
+.join-card button.other-way:hover:not(:disabled) { background: var(--side); border-color: color-mix(in srgb, var(--faint) 30%, var(--rule)); }
+.other-way .i { color: var(--tool); }
+.other-way strong { display: block; font-size: 14px; font-weight: 650; }
+.other-way .sub { font-size: 12.5px; }
+.wait-hint { margin: 18px 0 0; }
+.number { margin: 12px 0 0; padding: 16px 12px; font-size: 38px; font-weight: 750; line-height: 1; letter-spacing: 0.08em; text-align: center; font-variant-numeric: tabular-nums; color: var(--ink); background: var(--side); border: 1px solid var(--rule); border-radius: 14px; }
+.waiting { display: flex; gap: 8px; align-items: center; justify-content: center; margin: 14px 0 0; font-size: 13.5px; color: var(--soft); }
+.waiting .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); animation: pulse 1.4s ease-in-out infinite; }
+.waiting[data-kind="bad"] { color: var(--bad); }
+.waiting[data-kind="bad"] .dot { background: var(--bad); }
+.join-card #wait-again { margin-top: 18px; }
+
+dialog.devices { width: min(92vw, 520px); }
+dialog.sheet .pane { padding: 24px; }
+.device-list { display: grid; gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
+.device { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px; align-items: center; min-height: 64px; padding: 10px 10px 10px 12px; background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; }
+.device .glyph { display: grid; place-items: center; width: 40px; height: 40px; color: var(--tool); background: color-mix(in srgb, var(--tool) 10%, var(--card)); border-radius: 12px; }
+.device .about { min-width: 0; }
+.device .line { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.device strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+.device .sub { font-size: 12.5px; white-space: normal; }
+dialog.devices .notice { margin-top: 14px; }
+dialog.devices .notice:empty { display: none; }
+.this-tag { flex: none; padding: 1px 8px; font-size: 11px; font-weight: 650; color: var(--good); background: color-mix(in srgb, var(--good) 9%, transparent); border: 1px solid color-mix(in srgb, var(--good) 35%, transparent); border-radius: 999px; }
+.device button { min-height: 34px; padding: 0 12px; font-size: 13.5px; }
+.device-wait { padding: 18px 4px; font-size: 14px; color: var(--soft); }
+button.secondary.danger-text { color: var(--bad); }
+button.danger { color: var(--on-bad); background: var(--bad); border-color: var(--bad); }
+button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 88%, var(--ink)); border-color: color-mix(in srgb, var(--bad) 88%, var(--ink)); }
+#add-computer { display: inline-flex; gap: 6px; align-items: center; }
+#add-computer .i { width: 18px; height: 18px; stroke-width: 2.2; }
+.steps { margin: 14px 0 0; padding-left: 22px; font-size: 14px; color: var(--soft); }
+.steps li { margin: 4px 0; }
+.steps li::marker { font-weight: 650; color: var(--faint); }
+.steps strong { color: var(--ink); }
+.code { margin: 14px 0 0; padding: 16px 12px; font: 650 18px/1.35 var(--mono); letter-spacing: 0.02em; text-align: center; overflow-wrap: anywhere; user-select: all; color: var(--ink); background: var(--side); border: 1px solid var(--rule); border-radius: 14px; }
+.code span { white-space: nowrap; }
+.added-bar p { margin: 0; }
+.added-bar > div { flex: 1; min-width: 0; }
+.added-actions { display: flex; gap: 8px; margin-top: 8px; }
+.added-actions button { min-height: 30px; padding: 0 10px; font-size: 12.5px; }

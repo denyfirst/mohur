@@ -1346,6 +1346,16 @@ export class Engine extends EventEmitter {
     return { state: 'added', ...(await this.#joined(res.cert)) };
   }
 
+  // forgetLink lets the new computer start again with another code, or with
+  // an invite. The keys it made are replaced then.
+  async forgetLink() {
+    if (this.joined) throw new Error('This app has already joined.');
+    const p = this.vault.data && this.vault.data.pending;
+    if (!p || !p.link) return;
+    delete p.link;
+    await this.vault.save();
+  }
+
   // showCode asks this person's server for a code that adds a computer to
   // their account. It works once, for ten minutes; a newer one replaces it.
   async showCode() {
@@ -1449,7 +1459,13 @@ export class Engine extends EventEmitter {
   // ── What the window sees ──
 
   snapshot() {
-    if (!this.joined) return { joined: false };
+    if (!this.joined) {
+      // A new computer that sent its keys with a code waits for the person's
+      // Add, after a restart too, and shows the same number again.
+      const p = this.vault.data && this.vault.data.pending;
+      if (!p || !p.link) return { joined: false };
+      return { joined: false, linking: { org: p.orgName, domain: p.domain, number: linkNumber(p.link, p.identityKey, p.authKey) } };
+    }
     const d = this.vault.data;
     const orgName = (domain) => (domain === this.me.domain ? this.me.orgName : d.orgs[domain] ? d.orgs[domain].name : domain);
     // People who left stay listed while there is a conversation with them,
