@@ -113,6 +113,21 @@ type Device struct {
 	// App is the version the Mohur app on this device gave when it last
 	// signed in. It is what the app says about itself.
 	App string `json:"app,omitempty"`
+	// Seen is the day, in UTC, the device last signed in: the Unix time of
+	// that day's start. The time of day is not kept.
+	Seen int64 `json:"seen,omitempty"`
+}
+
+// SeenDay is the start of the day, in UTC, that t falls on.
+func SeenDay(t time.Time) int64 {
+	u := t.Unix()
+	return u - u%86400
+}
+
+// SignInChanges reports whether a sign-in by this device now, with this app
+// version, changes what is kept about it: the version, or the day.
+func (d *Device) SignInChanges(app string, now time.Time) bool {
+	return d.App != app || d.Seen != SeenDay(now)
 }
 
 type invite struct {
@@ -377,19 +392,34 @@ func (s *Store) RemoveDevice(username string, id uint32) error {
 	})
 }
 
-// SetDeviceApp records the app version one of a person's devices gave, and
-// writes only when it changed.
-func (s *Store) SetDeviceApp(username string, device uint32, app string) error {
+// DeviceSignedIn records that one of a person's devices signed in: the app
+// version it gave, and the day. It writes only when either changed, so a
+// device costs at most one write a day.
+func (s *Store) DeviceSignedIn(username string, device uint32, app string) error {
+	now := s.now()
+	changes := true
+	err := s.db.View(func(tx *bolt.Tx) error {
+		p, err := get[Person](tx, bucketPeople, username)
+		d := p.Device(device)
+		if err != nil || p.State != Active || d == nil {
+			return ErrRefused
+		}
+		changes = d.SignInChanges(app, now)
+		return nil
+	})
+	if err != nil || !changes {
+		return err
+	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
 		d := p.Device(device)
 		if err != nil || p.State != Active || d == nil {
 			return ErrRefused
 		}
-		if d.App == app {
+		if !d.SignInChanges(app, now) {
 			return nil
 		}
-		d.App = app
+		d.App, d.Seen = app, SeenDay(now)
 		return put(tx, bucketPeople, username, p)
 	})
 }

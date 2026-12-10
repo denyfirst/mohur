@@ -201,8 +201,9 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "Refused.")
 		return
 	}
-	// Only a signed-in device records its version, and only when it changed.
-	if dev.App != app && s.st.SetDeviceApp(user, in.Device, app) != nil {
+	// Only a signed-in device records its version and the day, and only when
+	// either changed.
+	if s.st.DeviceSignedIn(user, in.Device, app) != nil {
 		fail(w, http.StatusUnauthorized, "This device is no longer part of the organization.")
 		return
 	}

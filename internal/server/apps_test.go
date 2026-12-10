@@ -10,8 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/denyfirst/mohur/internal/proto"
+	"github.com/denyfirst/mohur/internal/store"
 )
 
 func TestAppVersionsCompareAsNumbers(t *testing.T) {
@@ -175,5 +177,78 @@ func TestOldAppsAreAskedToUpdate(t *testing.T) {
 	}
 	if code, _ := aylin.sessionWith([]string{"3.15.0"}, false); code != 200 || alpha.app("aylin") != "3.15.0" {
 		t.Fatalf("an app put back to 3.15.0: %d, recorded %q", code, alpha.app("aylin"))
+	}
+}
+
+// seen is the day each of a person's devices last signed in, as the People
+// page has it.
+func (o *org) seen(username string) []int64 {
+	o.lab.t.Helper()
+	var people []personView
+	o.adminCall("people", nil, &people, 200)
+	for _, p := range people {
+		if p.Username == username {
+			out := []int64{}
+			for _, d := range p.Devices {
+				out = append(out, d.Seen)
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+// Admins see the day each device last signed in, in UTC and without the
+// time. Colleagues and partners never do, and a sign-in that fails moves
+// nothing.
+func TestAdminsSeeTheDayEachDeviceLastSignedIn(t *testing.T) {
+	l := newLab(t)
+	alpha, beta := l.start("alpha.e2e.test"), l.start("beta.e2e.test")
+	connect(t, alpha, beta)
+	aylin := alpha.joinAs(alpha.inviteFor("aylin", "Aylin", beta.domain), "3.14.15", 200)
+	murad := alpha.join(alpha.invite("murad", "Murad"), 200)
+	kamran := beta.join(beta.inviteFor("kamran", "Kamran", alpha.domain), 200)
+	today := store.SeenDay(time.Now())
+	if got := alpha.seen("aylin"); len(got) != 1 || got[0] != today {
+		t.Fatalf("after joining the People page has %v, want [%d]", got, today)
+	}
+	var raw json.RawMessage
+	for who, d := range map[string]*device{"a colleague": murad, "a partner": kamran} {
+		d.call("GET", "/api/v1/contacts?fresh=1", nil, &raw, 200)
+		if s := string(raw); !strings.Contains(s, "aylin@alpha.e2e.test") || strings.Contains(s, `"seen"`) {
+			t.Fatalf("%s: %s", who, s)
+		}
+	}
+
+	// Moving the clock ends the admin's session, so the store is read now.
+	stored := func() int64 {
+		t.Helper()
+		p, err := alpha.st.Person("aylin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Devices[0].Seen
+	}
+	clock := &testClock{t: time.Unix(today+86400-30, 0)}
+	alpha.srv.SetClock(clock.Now)
+	alpha.st.SetClock(clock.Now)
+	defer alpha.srv.SetClock(time.Now)
+	defer alpha.st.SetClock(time.Now)
+	aylin.signIn(200)
+	if got := stored(); got != today {
+		t.Fatalf("the last minute of the day: %v", got)
+	}
+	clock.Add(time.Minute)
+	aylin.signIn(200)
+	if got := stored(); got != today+86400 {
+		t.Fatalf("the next day: %v, want %d", got, today+86400)
+	}
+	// A forged sign-in, a day later, leaves the day as it was.
+	clock.Add(24 * time.Hour)
+	if code, _ := aylin.sessionWith([]string{"3.14.15"}, true); code != 401 {
+		t.Fatalf("a forged sign-in answered %d", code)
+	}
+	if got := stored(); got != today+86400 {
+		t.Fatalf("a forged sign-in moved the day to %v", got)
 	}
 }

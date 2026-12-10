@@ -426,6 +426,8 @@ type deviceView struct {
 	// AddedBy is the device that approved this one; zero for one that
 	// joined with an invite.
 	AddedBy uint32 `json:"addedBy,omitempty"`
+	// Seen is the day, in UTC, it last signed in.
+	Seen int64 `json:"seen,omitempty"`
 }
 
 func (s *Server) peopleList(w http.ResponseWriter, _ *http.Request, _ string) {
@@ -445,7 +447,7 @@ func (s *Server) peopleList(w http.ResponseWriter, _ *http.Request, _ string) {
 			if i == 0 {
 				v.Device, v.Joined, v.App = d.Label, d.Joined, d.App
 			}
-			v.Devices = append(v.Devices, deviceView{ID: d.ID, Label: d.Label, Joined: d.Joined, App: d.App, AddedBy: d.AddedBy})
+			v.Devices = append(v.Devices, deviceView{ID: d.ID, Label: d.Label, Joined: d.Joined, App: d.App, AddedBy: d.AddedBy, Seen: d.Seen})
 		}
 		for _, c := range conns {
 			if !c.Allows(p.Username) {

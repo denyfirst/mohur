@@ -96,7 +96,9 @@ notice; a device without a valid certificate is refused outright.
 The server keeps up to five devices per person, each with its own
 certificate, keys and waiting mail. The decisions behind this are in
 [design/devices.md](design/devices.md). The app does its part, as "In the
-app" below says; the admin pages do not show devices yet.
+app" below says. The People page lists each person's devices: the name, when
+and from which device it was added, the app version on it and the day it last
+signed in.
 
 The first device joins with the admin's invite. Further ones are added by the
 person, with a link code:
@@ -122,9 +124,9 @@ ten codes a minute from new computers, and sixty questions about what became
 of one.
 
 A person removes any of their devices from any of them, that one included,
-and the admin can remove one (`POST /admin/api/people/devices/remove`; the
-People page gets a button with the app's side). The last device stays: that takes New device,
-which removes them all and sends a new invite. A removed device is signed out
+and the admin can remove one with Remove under it on the People page
+(`POST /admin/api/people/devices/remove`). The last device stays: that takes
+New device, which removes them all and sends a new invite. A removed device is signed out
 at once. Its waiting mail and an unused code it showed are dropped, and its
 number is never given again. Apps here and partners are told to read the
 directory again, and stop encrypting to it.
@@ -457,9 +459,10 @@ Store and has no update code.
 
 The app gives its version, such as `0.1.0`, in a `Mohur-App` header when it
 joins and each time it signs in, and only to its own server. The server
-records it with the device once the device has proved its key, shows it to
-admins on the People page, and never puts it in what colleagues or partners
-receive. A server works with apps from `OldestApp` on
+records it with the device once the device has proved its key, together with
+the day of the sign-in: the date in UTC, not the time, so a device costs at
+most one write a day. It shows both to admins on the People page, and never
+puts either in what colleagues or partners receive. A server works with apps from `OldestApp` on
 (`internal/server/apps.go`); an older app, or one that gives no version, is
 answered `426` with a request to update, which the app shows until it is new
 enough. The version is what the app says about itself: it decides whom to ask

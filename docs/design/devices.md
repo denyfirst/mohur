@@ -2,9 +2,10 @@
 
 Proposed on 10 December 2026. This is the first half of step 5 in the
 [product plan](../PRODUCT-PLAN.md); a phone app is the second half. The
-server's part and the app's are built, as "A person's devices" in
-[ARCHITECTURE.md](../ARCHITECTURE.md) describes; the admin pages are not yet.
-Once they are, ARCHITECTURE.md takes over what this document decides.
+server's part, the app's and the admin pages are built, as "A person's
+devices" in [ARCHITECTURE.md](../ARCHITECTURE.md) describes, and
+ARCHITECTURE.md now takes over what this document decides. A test on two real
+servers and a release are left.
 
 ## What a device is
 
