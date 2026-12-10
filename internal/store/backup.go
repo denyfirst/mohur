@@ -395,6 +395,12 @@ func prepareCopy(path, blobDir string, r *Restored) (map[string]bool, error) {
 				return err
 			}
 		}
+		// Link codes are one-time too, and one may have been used since.
+		if tx.Bucket(bucketLinks) != nil {
+			if err := tx.DeleteBucket(bucketLinks); err != nil {
+				return err
+			}
+		}
 		blobs := tx.Bucket(bucketBlobs)
 		if blobs == nil {
 			return nil

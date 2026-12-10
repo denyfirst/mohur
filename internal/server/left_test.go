@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -72,10 +73,7 @@ func (d *device) signInAnswer() (int, answer) {
 		Nonce string `json:"nonce"`
 	}
 	d.call("POST", "/api/v1/session/challenge", map[string]any{"address": d.address, "device": d.id}, &ch, 200)
-	sig := proto.Sign(d.auth, proto.ContextSession, d.org.domain, d.address, "1", ch.Nonce)
-	if d.id != 1 {
-		d.org.lab.t.Fatal("signInRaw signs for device 1")
-	}
+	sig := proto.Sign(d.auth, proto.ContextSession, d.org.domain, d.address, strconv.Itoa(int(d.id)), ch.Nonce)
 	return d.answer("POST", "/api/v1/session", map[string]any{"address": d.address, "device": d.id, "nonce": ch.Nonce, "sig": sig})
 }
 

@@ -98,13 +98,14 @@ func TestRemovingSomeoneWhoJoinedKeepsTheirDepartureForGood(t *testing.T) {
 		t.Fatalf("the name of someone only invited is not free: %v", err)
 	}
 
-	// A device reset leaves the person invited again; they are still known.
+	// A device reset leaves the person invited again; they are still known,
+	// and so is the device the reset took, which stays told it was removed.
 	if err := s.ResetDevice("murad"); err != nil {
 		t.Fatal(err)
 	}
 	s.SetClock(func() time.Time { return at.Add(time.Hour) })
 	d, left, err = s.Remove("murad", "rash")
-	if err != nil || !left || d.Name != "Murad" || len(d.Devices) != 0 || d.By != "rash" ||
+	if err != nil || !left || d.Name != "Murad" || len(d.Devices) != 1 || d.Devices[0].ID != 1 || d.Devices[0].Removed != at.Unix() || d.By != "rash" ||
 		!slices.Equal(d.Partners, []string{"beta.e2e.test", "omega.e2e.test"}) {
 		t.Fatalf("after a reset: %+v, left %v, %v", d, left, err)
 	}

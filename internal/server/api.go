@@ -44,8 +44,9 @@ func (s *Server) client(h func(http.ResponseWriter, *http.Request, clientSession
 	}
 }
 
-type joinRequest struct {
-	Invite         string         `json:"invite"`
+// newKeys are what a new device sends about itself, with an invite or a link
+// code.
+type newKeys struct {
 	Label          string         `json:"label"`
 	IdentityKey    string         `json:"identityKey"`
 	AuthKey        string         `json:"authKey"`
@@ -53,6 +54,22 @@ type joinRequest struct {
 	SignedPreKey   proto.PreKey   `json:"signedPreKey"`
 	KyberPreKey    proto.PreKey   `json:"kyberPreKey"`
 	PreKeys        []proto.PreKey `json:"preKeys"`
+}
+
+// join checks the keys and returns them with the code, as the store takes
+// them; ok is false for anything out of shape.
+func (k newKeys) join(code string) (store.Join, bool) {
+	label, ok := proto.DisplayName(k.Label)
+	if !ok || k.RegistrationID == 0 || k.RegistrationID > 16380 || !checkKeys(k.IdentityKey, k.AuthKey, k.SignedPreKey, k.KyberPreKey, k.PreKeys) {
+		return store.Join{}, false
+	}
+	return store.Join{Code: code, Label: label, IdentityKey: k.IdentityKey, AuthKey: k.AuthKey,
+		RegistrationID: k.RegistrationID, SignedPreKey: k.SignedPreKey, KyberPreKey: k.KyberPreKey, PreKeys: k.PreKeys}, true
+}
+
+type joinRequest struct {
+	Invite string `json:"invite"`
+	newKeys
 }
 
 func checkPreKey(k proto.PreKey, signed bool, maxLen int) bool {
@@ -104,15 +121,12 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	domain, code, found := strings.Cut(strings.TrimSpace(in.Invite), "/")
-	label, lok := proto.DisplayName(in.Label)
-	if !found || domain != o.Domain || !lok || in.RegistrationID == 0 || in.RegistrationID > 16380 ||
-		!checkKeys(in.IdentityKey, in.AuthKey, in.SignedPreKey, in.KyberPreKey, in.PreKeys) {
+	j, ok := in.join(code)
+	if !found || domain != o.Domain || !ok {
 		fail(w, http.StatusBadRequest, "That invite is not for this organization.")
 		return
 	}
-	p, err := s.st.Redeem(store.Join{Code: code, Label: label, IdentityKey: in.IdentityKey, AuthKey: in.AuthKey,
-		RegistrationID: in.RegistrationID, SignedPreKey: in.SignedPreKey, KyberPreKey: in.KyberPreKey, PreKeys: in.PreKeys},
-		func(c *proto.DeviceCert) { proto.SignDevice(c, key) })
+	p, err := s.st.Redeem(j, func(c *proto.DeviceCert) { proto.SignDevice(c, key) })
 	if err != nil {
 		fail(w, http.StatusForbidden, "That invite has expired or was already used. Ask your admin for a new one.")
 		return
@@ -175,6 +189,9 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev := p.Device(in.Device)
+	if err == nil && dev == nil && s.removedOwnDevice(w, p, domain, in.Address, in.Device, in.Nonce, in.Sig) {
+		return
+	}
 	if err != nil || p.State != store.Active || dev == nil {
 		fail(w, http.StatusUnauthorized, "This device is no longer part of the organization.")
 		return

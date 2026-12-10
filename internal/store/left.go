@@ -38,6 +38,11 @@ type Departure struct {
 type GoneDevice struct {
 	ID      uint32 `json:"id"`
 	AuthKey string `json:"authKey"`
+	// Removed is when the device was taken from its person, who kept their
+	// account then; zero for a device removed with its person. Such a device
+	// deletes what it holds, whatever the organization chose for people who
+	// leave.
+	Removed int64 `json:"removed,omitempty"`
 }
 
 // UnmarshalJSON also reads a departure recorded before several devices, which
@@ -85,7 +90,9 @@ func (s *Store) Remove(username, by string) (Departure, bool, error) {
 		}
 		if p.NextDevice > 1 {
 			d = Departure{Username: username, Name: p.Name, Left: s.now().Unix(), By: by, Partners: []string{}, Erase: retentionIn(tx).EraseOnRemoval}
-			// Others know them by the name on their newest certificate.
+			// Devices removed before stay told; others know them by the name
+			// on their newest certificate.
+			d.Devices = append(d.Devices, p.Removed...)
 			for _, x := range p.Devices {
 				d.Name = x.Cert.Name
 				d.Devices = append(d.Devices, GoneDevice{ID: x.ID, AuthKey: x.Cert.AuthKey})
@@ -110,6 +117,9 @@ func (s *Store) Remove(username, by string) (Departure, bool, error) {
 			left = true
 		}
 		if err := dropInvites(tx, username); err != nil {
+			return err
+		}
+		if err := dropLinks(tx, func(l Link) bool { return l.Username == username }); err != nil {
 			return err
 		}
 		if q := tx.Bucket(bucketQueue); q.Bucket([]byte(username)) != nil {
