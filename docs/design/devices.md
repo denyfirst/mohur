@@ -1,9 +1,10 @@
 # Several devices per person
 
 Proposed on 10 December 2026. This is the first half of step 5 in the
-[product plan](../PRODUCT-PLAN.md); a phone app is the second half. Nothing
-here is built yet. When it is, [ARCHITECTURE.md](../ARCHITECTURE.md) takes over
-what this document decides.
+[product plan](../PRODUCT-PLAN.md); a phone app is the second half. The
+server's part is built, as "A person's devices" in
+[ARCHITECTURE.md](../ARCHITECTURE.md) describes; the app's is not yet. Once it
+is, ARCHITECTURE.md takes over what this document decides.
 
 ## What a device is
 

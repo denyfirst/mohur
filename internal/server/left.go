@@ -82,12 +82,13 @@ func (s *Server) removedDevice(w http.ResponseWriter, user, domain, address stri
 		return false
 	}
 	gone := d.GoneDevice(device)
-	if gone == nil {
+	if gone == nil || !goneSigned(gone, domain, address, device, nonce, sig) {
 		return false
 	}
-	auth, err := proto.PublicKey(gone.AuthKey)
-	if err != nil || !proto.Verify(auth, sig, proto.ContextSession, domain, address, strconv.FormatUint(uint64(device), 10), nonce) {
-		return false
+	// A device taken from them before they left was told then, or is now.
+	if gone.Removed != 0 {
+		tellRemoved(w, gone)
+		return true
 	}
 	o, _, _ := s.org()
 	// The organization may have chosen, when it removed them, that this app
@@ -99,6 +100,34 @@ func (s *Server) removedDevice(w http.ResponseWriter, user, domain, address stri
 	}
 	fail(w, http.StatusGone, o.Name+" removed you from Mohur on "+day(d.Left)+". This app can no longer send or receive messages. Your conversations stay on this computer.")
 	return true
+}
+
+// removedOwnDevice answers a device taken from a person who is still here,
+// one at a time or with all of theirs for a new invite, once it signs the
+// sign-in challenge with the key it had. It reports false for any other
+// device.
+func (s *Server) removedOwnDevice(w http.ResponseWriter, p store.Person, domain, address string, device uint32, nonce, sig string) bool {
+	gone := p.Gone(device)
+	if gone == nil || !goneSigned(gone, domain, address, device, nonce, sig) {
+		return false
+	}
+	tellRemoved(w, gone)
+	return true
+}
+
+// goneSigned reports whether a removed device signed a sign-in challenge with
+// the key it had.
+func goneSigned(gone *store.GoneDevice, domain, address string, device uint32, nonce, sig string) bool {
+	auth, err := proto.PublicKey(gone.AuthKey)
+	return err == nil && proto.Verify(auth, sig, proto.ContextSession, domain, address, strconv.FormatUint(uint64(device), 10), nonce)
+}
+
+// tellRemoved tells a device taken from its person that it was. A removed
+// device is lost, stolen or replaced, so its app always deletes what it
+// holds, then shows these words.
+func tellRemoved(w http.ResponseWriter, gone *store.GoneDevice) {
+	writeJSON(w, http.StatusGone, map[string]any{"erase": true,
+		"error": "This computer was removed from your Mohur account on " + day(gone.Removed) + ". This app can no longer send or receive messages, and it deleted your conversations from this computer."})
 }
 
 // leftThere reports whether a partner's last directory said, signed, that

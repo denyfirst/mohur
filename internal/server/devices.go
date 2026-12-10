@@ -1,0 +1,253 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/denyfirst/mohur/internal/proto"
+	"github.com/denyfirst/mohur/internal/store"
+)
+
+// A person's own devices: the list, adding one with a link code that a device
+// they already use shows and approves, and removing one. The decisions are in
+// docs/design/devices.md.
+
+// linksPerMinute is how many link codes one person may make a minute.
+const linksPerMinute = 10
+
+// devicesList lists the person's devices, oldest first, for the app's Devices
+// page.
+func (s *Server) devicesList(w http.ResponseWriter, _ *http.Request, c clientSession) {
+	p, err := s.st.Person(c.user)
+	if err != nil {
+		fail(w, http.StatusUnauthorized, "Sign in again.")
+		return
+	}
+	type ownDevice struct {
+		ID     uint32 `json:"id"`
+		Label  string `json:"label"`
+		Joined int64  `json:"joined"`
+		// AddedBy is the device that approved this one; zero for one that
+		// joined with an invite.
+		AddedBy uint32 `json:"addedBy,omitempty"`
+		App     string `json:"app,omitempty"`
+		// This is the device asking.
+		This bool `json:"this,omitempty"`
+	}
+	out := make([]ownDevice, 0, len(p.Devices))
+	for _, d := range p.Devices {
+		out = append(out, ownDevice{ID: d.ID, Label: d.Label, Joined: d.Joined, AddedBy: d.AddedBy, App: d.App, This: d.ID == c.device})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": out, "most": proto.MaxDevices})
+}
+
+// devicesRemove removes one of the person's devices, this one included, but
+// never their last.
+func (s *Server) devicesRemove(w http.ResponseWriter, r *http.Request, c clientSession) {
+	var in struct {
+		Device uint32 `json:"device"`
+	}
+	if readJSON(r, 1<<10, &in) != nil {
+		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
+	err := s.st.RemoveDevice(c.user, in.Device)
+	switch {
+	case errors.Is(err, store.ErrLastDevice):
+		fail(w, http.StatusConflict, "This is your only device, so it stays. If it is lost, your admin can give you a new one with New device.")
+		return
+	case err != nil:
+		fail(w, http.StatusNotFound, "That device is not on your account.")
+		return
+	}
+	s.deviceGone()
+	s.log.Info("device removed", "person", c.user, "device", in.Device, "by device", c.device)
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// deviceGone lets apps here and partners read the directory at once, so
+// nobody encrypts to a removed device a minute longer, and wakes a removed
+// device's waiting mail check, which then hears it was removed.
+func (s *Server) deviceGone() {
+	s.changed()
+	s.tellPartners("")
+}
+
+// linkStart makes a one-time code with which the person adds a computer. A
+// code of theirs not yet approved stops working.
+func (s *Server) linkStart(w http.ResponseWriter, r *http.Request, c clientSession) {
+	if !s.allow(r, "link-code|"+c.user, linksPerMinute) || readJSON(r, 1<<10, &struct{}{}) != nil {
+		fail(w, http.StatusBadRequest, "Refused. Wait a minute and try again.")
+		return
+	}
+	code, l, err := s.st.NewLink(c.user, c.device)
+	if err != nil {
+		fail(w, http.StatusConflict, "You have "+strconv.Itoa(proto.MaxDevices)+" devices, the most one person can have. Remove one under Devices first.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"code": s.inviteText(code), "link": l.ID, "expires": l.Expires})
+}
+
+// linkWaiting shows the device that showed a code what a new computer sent
+// with it: its name and public keys, from which the app works out the number
+// both screens show.
+func (s *Server) linkWaiting(w http.ResponseWriter, _ *http.Request, c clientSession) {
+	l, err := s.st.WaitingLink(c.user, c.device)
+	if err != nil {
+		fail(w, http.StatusNotFound, "No code is waiting. Show a new one.")
+		return
+	}
+	out := map[string]any{"link": l.ID, "expires": l.Expires}
+	if l.Asked != nil {
+		out["asked"] = map[string]any{"label": l.Asked.Label, "identityKey": l.Asked.IdentityKey, "authKey": l.Asked.AuthKey}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// linkApprove adds the computer that asked with this device's code. The
+// approval is signed with this device's sign-in key (proto.ContextLink) over
+// the link, the person's address and the new computer's name and keys, and
+// the server checks it against this device's certificate before it signs the
+// new one.
+func (s *Server) linkApprove(w http.ResponseWriter, r *http.Request, c clientSession) {
+	var in struct {
+		Link string `json:"link"`
+		Sig  string `json:"sig"`
+	}
+	if readJSON(r, 4<<10, &in) != nil {
+		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
+	l, err := s.st.WaitingLink(c.user, c.device)
+	if err != nil || l.ID != in.Link || l.Asked == nil {
+		fail(w, http.StatusNotFound, "That code has expired. Show a new one.")
+		return
+	}
+	o, key, _ := s.org()
+	me, err := s.st.Person(c.user)
+	dev := me.Device(c.device)
+	if err != nil || dev == nil {
+		fail(w, http.StatusUnauthorized, "Sign in again.")
+		return
+	}
+	auth, err := proto.PublicKey(dev.Cert.AuthKey)
+	if err != nil || !proto.Verify(auth, in.Sig, proto.ContextLink, l.ID, c.user+"@"+o.Domain, l.Asked.Label, l.Asked.IdentityKey, l.Asked.AuthKey) {
+		fail(w, http.StatusForbidden, "Refused.")
+		return
+	}
+	d, err := s.st.ApproveLink(c.user, c.device, l.ID, func(cert *proto.DeviceCert) { proto.SignDevice(cert, key) })
+	if err != nil {
+		fail(w, http.StatusConflict, "That computer could not be added. Show a new code and try again.")
+		return
+	}
+	s.changed()
+	s.tellPartners("")
+	s.log.Info("device added", "person", c.user, "device", d.ID, "approved by device", c.device)
+	writeJSON(w, http.StatusOK, map[string]any{"device": d.ID})
+}
+
+// linkCancel drops this device's code, unless it was approved.
+func (s *Server) linkCancel(w http.ResponseWriter, r *http.Request, c clientSession) {
+	if readJSON(r, 1<<10, &struct{}{}) != nil {
+		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
+	if err := s.st.CancelLink(c.user, c.device); err != nil {
+		fail(w, http.StatusInternalServerError, "Refused.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+type linkAskRequest struct {
+	Code string `json:"code"`
+	newKeys
+}
+
+// linkAsk is the new computer's side: it sends its public keys with the code
+// and waits for the person's approval. The code is spent then.
+func (s *Server) linkAsk(w http.ResponseWriter, r *http.Request) {
+	var in linkAskRequest
+	if !s.allow(r, "link-ask", 10) || readJSON(r, 64<<10, &in) != nil {
+		fail(w, http.StatusBadRequest, "Refused. Wait a minute and try again.")
+		return
+	}
+	if _, appOK := s.appVersion(w, r); !appOK {
+		return
+	}
+	o, _, ok := s.org()
+	if !ok {
+		fail(w, http.StatusConflict, "This server is not set up yet.")
+		return
+	}
+	domain, code, found := strings.Cut(strings.TrimSpace(in.Code), "/")
+	j, ok := in.join(code)
+	if !found || domain != o.Domain || !ok {
+		fail(w, http.StatusBadRequest, "That code is not for this organization.")
+		return
+	}
+	l, err := s.st.AskLink(code, j)
+	if err != nil {
+		fail(w, http.StatusForbidden, "That code has expired or was already used. Show a new one on a computer you already use.")
+		return
+	}
+	// The device that showed the code may be waiting for mail; it looks at
+	// its code when that check returns.
+	s.notify(l.Username)
+	writeJSON(w, http.StatusOK, map[string]any{"expires": l.Expires})
+}
+
+// linkResult tells the new computer, by the sign-in key it sent, whether it
+// was added, with its certificate once it was.
+func (s *Server) linkResult(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code    string `json:"code"`
+		AuthKey string `json:"authKey"`
+	}
+	if !s.allow(r, "link-result", 60) || readJSON(r, 4<<10, &in) != nil {
+		fail(w, http.StatusBadRequest, "Refused. Wait a minute and try again.")
+		return
+	}
+	o, _, ok := s.org()
+	domain, code, found := strings.Cut(strings.TrimSpace(in.Code), "/")
+	if !ok || !found || domain != o.Domain {
+		fail(w, http.StatusBadRequest, "That code is not for this organization.")
+		return
+	}
+	cert, err := s.st.LinkResult(code, in.AuthKey)
+	switch {
+	case err != nil:
+		fail(w, http.StatusForbidden, "This computer was not added. Show a new code on a computer you already use, and try again.")
+	case cert.Sig == "":
+		writeJSON(w, http.StatusOK, map[string]any{"state": "waiting"})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"state": "added", "cert": cert})
+	}
+}
+
+// peopleDeviceRemove removes one of a person's devices, for the admin. Their
+// last device is removed only with New device, which invites them again.
+func (s *Server) peopleDeviceRemove(w http.ResponseWriter, r *http.Request, admin string) {
+	var in struct {
+		Username string `json:"username"`
+		Device   uint32 `json:"device"`
+	}
+	if readJSON(r, 4<<10, &in) != nil {
+		fail(w, http.StatusBadRequest, "That device could not be removed.")
+		return
+	}
+	err := s.st.RemoveDevice(in.Username, in.Device)
+	switch {
+	case errors.Is(err, store.ErrLastDevice):
+		fail(w, http.StatusConflict, "That is their only device. To give them a new one, choose New device.")
+		return
+	case err != nil:
+		fail(w, http.StatusBadRequest, "That device could not be removed.")
+		return
+	}
+	s.deviceGone()
+	s.log.Info("device removed", "admin", admin, "person", in.Username, "device", in.Device)
+	writeJSON(w, http.StatusOK, map[string]any{})
+}

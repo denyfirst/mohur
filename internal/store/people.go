@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -32,6 +33,39 @@ type Person struct {
 	// Devices are the person's devices, oldest first. An active person has
 	// at least one and at most proto.MaxDevices; an invited one has none.
 	Devices []Device `json:"devices,omitempty"`
+	// Removed are devices the person had and lost, one at a time or all with
+	// a new invite, so each of them alone can be told so: the most recent
+	// MaxRemoved, oldest first.
+	Removed []GoneDevice `json:"removed,omitempty"`
+}
+
+// MaxRemoved bounds the removed devices kept for one person: enough to tell
+// each for years, while the record stays small.
+const MaxRemoved = 100
+
+// Gone returns the person's removed device with this number, or nil.
+func (p *Person) Gone(id uint32) *GoneDevice {
+	for i := range p.Removed {
+		if p.Removed[i].ID == id {
+			return &p.Removed[i]
+		}
+	}
+	return nil
+}
+
+// remove takes one device from the person and records it as removed now.
+func (p *Person) remove(id uint32, now int64) {
+	for i, d := range p.Devices {
+		if d.ID != id {
+			continue
+		}
+		p.Removed = append(p.Removed, GoneDevice{ID: d.ID, AuthKey: d.Cert.AuthKey, Removed: now})
+		if len(p.Removed) > MaxRemoved {
+			p.Removed = p.Removed[len(p.Removed)-MaxRemoved:]
+		}
+		p.Devices = append(p.Devices[:i:i], p.Devices[i+1:]...)
+		return
+	}
 }
 
 // UnmarshalJSON also reads a person stored before several devices, whose one
@@ -155,16 +189,17 @@ func dropInvites(tx *bolt.Tx, username string) error {
 	return nil
 }
 
-// Join is what a new device sends with its invite code.
+// Join is what a new device sends with its invite or link code. A link keeps
+// it until the device is approved; the code itself is never written.
 type Join struct {
-	Code           string
-	Label          string
-	IdentityKey    string
-	AuthKey        string
-	RegistrationID uint32
-	SignedPreKey   proto.PreKey
-	KyberPreKey    proto.PreKey
-	PreKeys        []proto.PreKey
+	Code           string         `json:"-"`
+	Label          string         `json:"label"`
+	IdentityKey    string         `json:"identityKey"`
+	AuthKey        string         `json:"authKey"`
+	RegistrationID uint32         `json:"registrationId"`
+	SignedPreKey   proto.PreKey   `json:"signedPreKey"`
+	KyberPreKey    proto.PreKey   `json:"kyberPreKey"`
+	PreKeys        []proto.PreKey `json:"preKeys"`
 }
 
 // Redeem spends an invite code, makes the person active and signs the device
@@ -209,7 +244,8 @@ func newDevice(p *Person, domain string, j Join, now time.Time, sign func(*proto
 // AddDevice certifies one more device for an active person, approved by
 // another of their devices. It is refused when the approving device is not
 // theirs, when the person already has proto.MaxDevices, or when the new
-// device's keys are one of theirs already.
+// device's keys are one of theirs already. People add devices with link codes
+// (ApproveLink); this is the step that does it.
 func (s *Store) AddDevice(username string, by uint32, j Join, sign func(*proto.DeviceCert)) (Device, error) {
 	now := s.now()
 	o, _, err := s.Org()
@@ -218,21 +254,41 @@ func (s *Store) AddDevice(username string, by uint32, j Join, sign func(*proto.D
 	}
 	var d Device
 	err = s.db.Update(func(tx *bolt.Tx) error {
-		p, err := get[Person](tx, bucketPeople, username)
-		if err != nil || p.State != Active || p.Device(by) == nil || len(p.Devices) >= proto.MaxDevices {
-			return ErrRefused
-		}
-		for _, x := range p.Devices {
-			if x.Cert.IdentityKey == j.IdentityKey || x.Cert.AuthKey == j.AuthKey {
-				return ErrRefused
-			}
-		}
-		d = newDevice(&p, o.Domain, j, now, sign)
-		d.AddedBy = by
-		p.Devices = append(p.Devices, d)
-		return put(tx, bucketPeople, username, p)
+		d, err = addDevice(tx, o.Domain, username, by, j, now, sign)
+		return err
 	})
 	return d, err
+}
+
+func addDevice(tx *bolt.Tx, domain, username string, by uint32, j Join, now time.Time, sign func(*proto.DeviceCert)) (Device, error) {
+	p, err := get[Person](tx, bucketPeople, username)
+	if err != nil || !canAdd(p, by, j) {
+		return Device{}, ErrRefused
+	}
+	d := newDevice(&p, domain, j, now, sign)
+	d.AddedBy = by
+	p.Devices = append(p.Devices, d)
+	return d, put(tx, bucketPeople, username, p)
+}
+
+// canAdd reports whether device by of an active person may add one with j's
+// keys: the person has room, none of their devices has j's identity key, and
+// none they have or had has its sign-in key.
+func canAdd(p Person, by uint32, j Join) bool {
+	if p.State != Active || p.Device(by) == nil || len(p.Devices) >= proto.MaxDevices {
+		return false
+	}
+	for _, x := range p.Devices {
+		if x.Cert.IdentityKey == j.IdentityKey || x.Cert.AuthKey == j.AuthKey {
+			return false
+		}
+	}
+	for _, x := range p.Removed {
+		if x.AuthKey == j.AuthKey {
+			return false
+		}
+	}
+	return true
 }
 
 // Person returns one person.
@@ -264,8 +320,10 @@ func (s *Store) People() ([]Person, error) {
 
 // ResetDevice removes all of a person's devices so they can be invited again,
 // for someone who lost or replaced every computer. Partners will see a new
-// device when they rejoin.
+// device when they rejoin. Each removed device is told so when it next signs
+// in, and deletes what it holds.
 func (s *Store) ResetDevice(username string) error {
+	now := s.now().Unix()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
 		if err != nil {
@@ -274,11 +332,46 @@ func (s *Store) ResetDevice(username string) error {
 		if p.State != Active {
 			return ErrRefused
 		}
-		p.Devices, p.State = nil, Invited
+		for len(p.Devices) > 0 {
+			p.remove(p.Devices[0].ID, now)
+		}
+		p.State = Invited
 		if q := tx.Bucket(bucketQueue); q.Bucket([]byte(username)) != nil {
 			if err := q.DeleteBucket([]byte(username)); err != nil {
 				return err
 			}
+		}
+		if err := dropLinks(tx, func(l Link) bool { return l.Username == username }); err != nil {
+			return err
+		}
+		return put(tx, bucketPeople, username, p)
+	})
+}
+
+// ErrLastDevice means the device is the person's only one. It is removed only
+// with all of them, by ResetDevice, which needs the admin.
+var ErrLastDevice = errors.New("the person's last device")
+
+// RemoveDevice takes one device from an active person who has another. It can
+// no longer sign in, its waiting mail is dropped, and so is a code it showed
+// that no device used yet. Its number is never given again, and it is told it
+// was removed when it next signs in.
+func (s *Store) RemoveDevice(username string, id uint32) error {
+	now := s.now().Unix()
+	return s.db.Update(func(tx *bolt.Tx) error {
+		p, err := get[Person](tx, bucketPeople, username)
+		if err != nil || p.State != Active || p.Device(id) == nil {
+			return ErrNotFound
+		}
+		if len(p.Devices) == 1 {
+			return ErrLastDevice
+		}
+		p.remove(id, now)
+		if err := dropQueued(tx, username, func(e proto.Envelope) bool { return e.ToDevice == id }); err != nil {
+			return err
+		}
+		if err := dropLinks(tx, func(l Link) bool { return l.Username == username && l.By == id && l.Device == 0 }); err != nil {
+			return err
 		}
 		return put(tx, bucketPeople, username, p)
 	})

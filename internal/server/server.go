@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/api/people/invite", s.admin(s.peopleInvite))
 	mux.HandleFunc("POST /admin/api/people/remove", s.admin(s.peopleRemove))
 	mux.HandleFunc("POST /admin/api/people/reset", s.admin(s.peopleReset))
+	mux.HandleFunc("POST /admin/api/people/devices/remove", s.admin(s.peopleDeviceRemove))
 	mux.HandleFunc("POST /admin/api/people/partners", s.admin(s.peoplePartners))
 	mux.HandleFunc("GET /admin/api/people/left", s.admin(s.peopleLeft))
 	mux.HandleFunc("GET /admin/api/retention", s.admin(s.retentionState))
@@ -147,6 +148,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/blobs", s.client(s.blobUpload))
 	mux.HandleFunc("GET /api/v1/blobs/{id}", s.client(s.blobDownload))
 	mux.HandleFunc("POST /api/v1/report", s.client(s.report))
+	mux.HandleFunc("GET /api/v1/devices", s.client(s.devicesList))
+	mux.HandleFunc("POST /api/v1/devices/remove", s.client(s.devicesRemove))
+	mux.HandleFunc("POST /api/v1/devices/link", s.client(s.linkStart))
+	mux.HandleFunc("GET /api/v1/devices/link", s.client(s.linkWaiting))
+	mux.HandleFunc("POST /api/v1/devices/link/approve", s.client(s.linkApprove))
+	mux.HandleFunc("POST /api/v1/devices/link/cancel", s.client(s.linkCancel))
+	// The new computer has no session yet: it shows the code instead.
+	mux.HandleFunc("POST /api/v1/devices/link/ask", s.linkAsk)
+	mux.HandleFunc("POST /api/v1/devices/link/result", s.linkResult)
 
 	// The paths keep v1: the version is in what is signed (proto.ContextFed)
 	// and in the Mohur-Fed header of every answer.

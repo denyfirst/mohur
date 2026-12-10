@@ -122,6 +122,31 @@ func (s *Store) Ack(user string, device uint32, ids []string) error {
 	})
 }
 
+// dropQueued deletes the envelopes waiting for a person that match.
+func dropQueued(tx *bolt.Tx, user string, match func(proto.Envelope) bool) error {
+	b := tx.Bucket(bucketQueue).Bucket([]byte(user))
+	if b == nil {
+		return nil
+	}
+	var drop [][]byte
+	err := b.ForEach(func(k, v []byte) error {
+		var q queued
+		if json.Unmarshal(v, &q) != nil || match(q.Env) {
+			drop = append(drop, append([]byte(nil), k...))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, k := range drop {
+		if err := b.Delete(k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Blob is an encrypted file waiting for its recipient.
 type Blob struct {
 	ID      string `json:"id"`
@@ -285,6 +310,9 @@ func (s *Store) Sweep() error {
 			return err
 		}
 		if err := sweepHeld(tx, now); err != nil {
+			return err
+		}
+		if err := dropLinks(tx, func(l Link) bool { return l.Expires <= now }); err != nil {
 			return err
 		}
 		q := tx.Bucket(bucketQueue)

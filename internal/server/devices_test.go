@@ -18,8 +18,9 @@ import (
 	"github.com/denyfirst/mohur/internal/store"
 )
 
-// addDevice gives d's person one more device, approved by d. The pages that
-// approve one come later; until then the test asks the store as they will.
+// addDevice gives d's person one more device, approved by d, through the
+// store step an approved link code takes. TestAddingAComputerWithACode goes
+// the whole way; this keeps other tests clear of the codes' limits.
 func (d *device) addDevice() *device {
 	t := d.org.lab.t
 	t.Helper()
@@ -243,7 +244,8 @@ func TestDevicesTakeOnlyWhatIsTheirs(t *testing.T) {
 	other.signIn(401)
 
 	// New device takes every device of the person, and their tokens stay
-	// dead after they join again with a new one.
+	// dead after they join again with a new one. Each is told, with the key
+	// it had, that it was removed.
 	var reset struct {
 		Invite string `json:"invite"`
 	}
@@ -257,7 +259,7 @@ func TestDevicesTakeOnlyWhatIsTheirs(t *testing.T) {
 	}
 	for _, d := range []*device{aylin, laptop} {
 		d.call("GET", "/api/v1/contacts", nil, nil, 401)
-		d.signIn(401)
+		d.signIn(410)
 	}
 	// Leaving tells each device, with the key it had.
 	alpha.adminCall("people/remove", map[string]any{"username": "murad"}, nil, 200)

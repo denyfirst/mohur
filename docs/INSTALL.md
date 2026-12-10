@@ -243,12 +243,13 @@ key, `restore` refuses: the copy was made with another key.
 
 What changed after the copy was made is not in it. Admins sign in with the
 password and authenticator they had then. People who joined since need a new
-invite, and partners who connected since connect again. Messages that waited
-in the copy and were fetched since come again, and the apps drop them as
-duplicates. One-time keys in the copy are dropped, as apps may have used them
-since; apps upload new ones when they next connect. Files in transit that the
-copy does not know are removed, and files it knows that are gone are
-forgotten.
+invite, and partners who connected since connect again. People and devices
+removed since are back: remove them again. Codes for adding a device are
+dropped. Messages that waited in the copy and were fetched since come again,
+and the apps drop them as duplicates. One-time keys in the copy are dropped,
+as apps may have used them since; apps upload new ones when they next
+connect. Files in transit that the copy does not know are removed, and files
+it knows that are gone are forgotten.
 
 ## Remove Mohur
 

@@ -91,6 +91,52 @@ A partner's key change pauses the connection until an admin accepts the new,
 again verified, key. A person's new device is shown in their conversations as a
 notice; a device without a valid certificate is refused outright.
 
+## A person's devices
+
+The server keeps up to five devices per person, each with its own
+certificate, keys and waiting mail. The decisions behind this are in
+[design/devices.md](design/devices.md); the app's side of it is not built
+yet.
+
+The first device joins with the admin's invite. Further ones are added by the
+person, with a link code:
+
+1. A device they use asks for a code (`POST /api/v1/devices/link`). The code
+   works once, for ten minutes, and is stored only as a hash. A newer code
+   replaces one not yet used, and none is made for someone with five devices.
+2. The new computer sends its public keys with the code
+   (`POST /api/v1/devices/link/ask`). That spends the code, whatever happens
+   next. A sign-in key one of the person's devices has or had is refused, and
+   so is an identity key one has.
+3. Only the device that showed the code sees what was sent, and only it can
+   approve. It signs the link, the person's address and the new computer's
+   name and keys with its sign-in key (`mohur/link/v1`). The server checks the
+   signature against that device's certificate, and only then signs a
+   certificate for the new one.
+4. The new computer takes its certificate within ten minutes of the approval
+   (`POST /api/v1/devices/link/result`), by the sign-in key it sent.
+
+Cancel, ten minutes or a newer code end a link that was not approved. One
+person makes at most ten codes a minute. From one address, the server takes
+ten codes a minute from new computers, and sixty questions about what became
+of one.
+
+A person removes any of their devices from any of them, that one included,
+and the admin can remove one (`POST /admin/api/people/devices/remove`; the
+People page gets a button with the app's side). The last device stays: that takes New device,
+which removes them all and sends a new invite. A removed device is signed out
+at once. Its waiting mail and an unused code it showed are dropped, and its
+number is never given again. Apps here and partners are told to read the
+directory again, and stop encrypting to it.
+
+The server keeps each removed device's number and sign-in key, the most
+recent 100 per person, and keeps them in the departure if the person leaves.
+When a removed device next signs in with its key, the server answers 410 with
+`erase`: its app deletes what it holds and says the device was removed, and
+when. This happens whatever the organization chose for people who leave, as a
+removed device is lost, stolen or replaced. Any other key gets the refusal it
+got before.
+
 ## Leaving
 
 An admin removes a person from the People page in one step. Someone who only
@@ -262,6 +308,7 @@ build the same bytes; there is no JSON canonicalization.
 | `mohur/fed/v2` | method, path, from, to, time, nonce, SHA-256 of body | organization key |
 | `mohur/session/v1` | domain, address, device id, nonce | device auth key |
 | `mohur/left/v1` | address, name, day left (Unix seconds) | organization key |
+| `mohur/link/v1` | link id, address, new device's name, identity key, auth key | approving device's auth key |
 
 Federation requests older than five minutes, or with a nonce already seen, are
 refused. Servers from before several devices per person signed under
@@ -473,8 +520,9 @@ data directory, never the operator's file itself:
   server's instance key and matches the organization's public key.
 
 In the copy, one-time prekeys are dropped, since apps may have handed them out
-since; records of files in transit that are gone are forgotten, and files the
-copy does not know are removed after the swap. The copy may hold an older
+since, and so are link codes, which may have been used since. Records of files
+in transit that are gone are forgotten, and files the copy does not know are
+removed after the swap. The copy may hold an older
 signed pair: the server tells each app which pair it holds, and an app whose
 current pair is newer gives it back within a minute. The database it replaces
 keeps a second name, `mohur.db.before-restore-TIME`, made by a link before the
