@@ -179,8 +179,11 @@ const (
 	MaxBlobsPerEnv   = 4
 	MaxBlob          = 100<<20 + 64
 	MaxEnvelopesSend = 32
-	QueueLifetime    = 30 * 24 * time.Hour
-	FedClockSkew     = 5 * time.Minute
+	// MaxDevices is how many devices one person may have. A message then
+	// goes to at most five of the recipient's and four more of the sender's.
+	MaxDevices    = 5
+	QueueLifetime = 30 * 24 * time.Hour
+	FedClockSkew  = 5 * time.Minute
 )
 
 // CheckShape validates the parts of an envelope a sender controls.

@@ -41,7 +41,7 @@ func TestMailAndFilesGoAfterThirtyDays(t *testing.T) {
 	}
 	for _, id := range []string{"collected", "waiting"} {
 		err := s.Enqueue(proto.Envelope{ID: id, From: "kamran@beta.e2e.test", To: "aylin@alpha.e2e.test",
-			ToDevice: p.Device.ID, Type: proto.TypeWhisper, Body: "c2VhbGVk"}, now)
+			ToDevice: p.Devices[0].ID, Type: proto.TypeWhisper, Body: "c2VhbGVk"}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +52,7 @@ func TestMailAndFilesGoAfterThirtyDays(t *testing.T) {
 	}
 
 	// What the app collected goes at once.
-	if err := s.Ack("aylin", []string{"collected"}); err != nil {
+	if err := s.Ack("aylin", p.Devices[0].ID, []string{"collected"}); err != nil {
 		t.Fatal(err)
 	}
 	if n := queued(); n != 1 {

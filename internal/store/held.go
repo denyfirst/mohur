@@ -134,7 +134,7 @@ func (s *Store) DropHeld(domain string) error {
 		return nil
 	})
 	for _, id := range blobs {
-		_ = s.DeleteBlob(id)
+		_ = s.ReleaseBlob(id)
 	}
 	return err
 }

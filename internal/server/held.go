@@ -171,7 +171,7 @@ func (s *Server) mayStillGo(conn store.Connection, e proto.Envelope) bool {
 func (s *Server) dropHeld(domain string, h store.Held, why string) bool {
 	s.log.Warn("held mail dropped", "partner", domain, "why", why)
 	for _, id := range h.Env.Blobs {
-		_ = s.st.DeleteBlob(id)
+		_ = s.st.ReleaseBlob(id)
 	}
 	return s.st.Release(domain, h.Key) == nil
 }

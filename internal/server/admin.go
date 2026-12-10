@@ -402,9 +402,12 @@ type personView struct {
 	Name          string `json:"name"`
 	State         string `json:"state"`
 	InviteExpires int64  `json:"inviteExpires,omitempty"`
-	Device        string `json:"device,omitempty"`
-	Joined        int64  `json:"joined,omitempty"`
-	App           string `json:"app,omitempty"`
+	// Device, Joined and App are the person's first device.
+	Device string `json:"device,omitempty"`
+	Joined int64  `json:"joined,omitempty"`
+	App    string `json:"app,omitempty"`
+	// Devices are all of the person's devices, oldest first.
+	Devices []deviceView `json:"devices"`
 	// Known says whether the person ever had a device, so removing them is
 	// recorded and their user name is kept from anyone else.
 	Known bool `json:"known"`
@@ -412,6 +415,17 @@ type personView struct {
 	// PartnerDomains lists every partner they are chosen for, in any state.
 	Partners       []string `json:"partners"`
 	PartnerDomains []string `json:"partnerDomains"`
+}
+
+// deviceView is one of a person's devices as the People page shows it.
+type deviceView struct {
+	ID     uint32 `json:"id"`
+	Label  string `json:"label"`
+	Joined int64  `json:"joined"`
+	App    string `json:"app,omitempty"`
+	// AddedBy is the device that approved this one; zero for one that
+	// joined with an invite.
+	AddedBy uint32 `json:"addedBy,omitempty"`
 }
 
 func (s *Server) peopleList(w http.ResponseWriter, _ *http.Request, _ string) {
@@ -426,9 +440,12 @@ func (s *Server) peopleList(w http.ResponseWriter, _ *http.Request, _ string) {
 	out := make([]personView, 0, len(people))
 	for _, p := range people {
 		v := personView{Username: p.Username, Address: p.Username + "@" + o.Domain, Name: p.Name, State: p.State, InviteExpires: p.InviteExpires,
-			Known: p.NextDevice > 1, Partners: []string{}, PartnerDomains: []string{}}
-		if p.Device != nil {
-			v.Device, v.Joined, v.App = p.Device.Label, p.Device.Joined, p.Device.App
+			Known: p.NextDevice > 1, Devices: []deviceView{}, Partners: []string{}, PartnerDomains: []string{}}
+		for i, d := range p.Devices {
+			if i == 0 {
+				v.Device, v.Joined, v.App = d.Label, d.Joined, d.App
+			}
+			v.Devices = append(v.Devices, deviceView{ID: d.ID, Label: d.Label, Joined: d.Joined, App: d.App, AddedBy: d.AddedBy})
 		}
 		for _, c := range conns {
 			if !c.Allows(p.Username) {
@@ -647,6 +664,9 @@ type partnerView struct {
 	// the partner's people our people see.
 	People []string `json:"people"`
 	Theirs *int     `json:"theirs,omitempty"`
+	// MustUpdate says the partner's last answer came from a Mohur older
+	// than several devices; mail for it waits until its admin updates.
+	MustUpdate bool `json:"mustUpdate,omitempty"`
 }
 
 func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) {
@@ -678,7 +698,7 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 	out := make([]partnerView, 0, len(conns))
 	for i, c := range conns {
 		v := partnerView{Domain: c.Domain, Name: c.Name, Server: c.Server, State: c.State, Created: c.Created, Updated: c.Updated,
-			People: append([]string{}, c.People...), Theirs: theirs[i]}
+			People: append([]string{}, c.People...), Theirs: theirs[i], MustUpdate: s.mustUpdate(c.Domain)}
 		if k, err := proto.PublicKey(c.Key); err == nil {
 			v.SecurityCode = proto.Fingerprint(o.Key(), k)
 		}
@@ -751,6 +771,10 @@ func (s *Server) partnersConnect(w http.ResponseWriter, r *http.Request, admin s
 	}
 	if err := s.fedCall(r.Context(), c, "POST", "/fed/v1/connect", struct{}{}, nil); err != nil {
 		s.log.Warn("connect request not delivered", "partner", d, "err", err)
+		if partnerOlder(err) {
+			fail(w, http.StatusBadGateway, "The request was saved but "+d+" runs an older version of Mohur. Ask its admin to update Mohur, then try Connect again.")
+			return
+		}
 		fail(w, http.StatusBadGateway, "The request was saved but "+d+" did not receive it. Try Connect again later.")
 		return
 	}

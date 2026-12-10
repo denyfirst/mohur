@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -20,16 +21,49 @@ const InviteLifetime = 72 * time.Hour
 
 // Person is an employee who uses the desktop app.
 type Person struct {
-	Username      string  `json:"username"`
-	Name          string  `json:"name"`
-	State         string  `json:"state"`
-	Created       int64   `json:"created"`
-	InviteExpires int64   `json:"inviteExpires,omitempty"`
-	NextDevice    uint32  `json:"nextDevice"`
-	Device        *Device `json:"device,omitempty"`
+	Username      string `json:"username"`
+	Name          string `json:"name"`
+	State         string `json:"state"`
+	Created       int64  `json:"created"`
+	InviteExpires int64  `json:"inviteExpires,omitempty"`
+	// NextDevice is the number the next device gets. Numbers only grow, so
+	// no device ever has a number another one of the person's had.
+	NextDevice uint32 `json:"nextDevice"`
+	// Devices are the person's devices, oldest first. An active person has
+	// at least one and at most proto.MaxDevices; an invited one has none.
+	Devices []Device `json:"devices,omitempty"`
 }
 
-// Device is a person's one active device and its public keys.
+// UnmarshalJSON also reads a person stored before several devices, whose one
+// device was kept as "device": it becomes the first of Devices, and the next
+// write stores it the new way.
+func (p *Person) UnmarshalJSON(b []byte) error {
+	type plain Person
+	var v struct {
+		plain
+		Device *Device `json:"device"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*p = Person(v.plain)
+	if v.Device != nil && len(p.Devices) == 0 {
+		p.Devices = []Device{*v.Device}
+	}
+	return nil
+}
+
+// Device returns the person's device with this number, or nil.
+func (p *Person) Device(id uint32) *Device {
+	for i := range p.Devices {
+		if p.Devices[i].ID == id {
+			return &p.Devices[i]
+		}
+	}
+	return nil
+}
+
+// Device is one of a person's devices and its public keys.
 type Device struct {
 	ID             uint32           `json:"id"`
 	Label          string           `json:"label"`
@@ -39,6 +73,9 @@ type Device struct {
 	KyberPreKey    proto.PreKey     `json:"kyberPreKey"`
 	PreKeys        []proto.PreKey   `json:"preKeys"`
 	Joined         int64            `json:"joined"`
+	// AddedBy is the person's device that approved this one; zero for a
+	// device that joined with an invite.
+	AddedBy uint32 `json:"addedBy,omitempty"`
 	// App is the version the Mohur app on this device gave when it last
 	// signed in. It is what the app says about itself.
 	App string `json:"app,omitempty"`
@@ -152,14 +189,50 @@ func (s *Store) Redeem(j Join, sign func(*proto.DeviceCert)) (Person, error) {
 		if err := tx.Bucket(bucketInvites).Delete([]byte(k)); err != nil {
 			return err
 		}
-		d := &Device{ID: p.NextDevice, Label: j.Label, RegistrationID: j.RegistrationID, SignedPreKey: j.SignedPreKey, KyberPreKey: j.KyberPreKey, PreKeys: j.PreKeys, Joined: now.Unix()}
-		d.Cert = proto.DeviceCert{Address: p.Username + "@" + o.Domain, Name: p.Name, Device: d.ID, IdentityKey: j.IdentityKey, AuthKey: j.AuthKey, Issued: now.Unix()}
-		sign(&d.Cert)
-		p.NextDevice++
-		p.Device, p.State, p.InviteExpires = d, Active, 0
+		d := newDevice(&p, o.Domain, j, now, sign)
+		p.Devices, p.State, p.InviteExpires = []Device{d}, Active, 0
 		return put(tx, bucketPeople, p.Username, p)
 	})
 	return p, err
+}
+
+// newDevice signs a certificate for a device the person is getting, under the
+// next number, and moves the number on.
+func newDevice(p *Person, domain string, j Join, now time.Time, sign func(*proto.DeviceCert)) Device {
+	d := Device{ID: p.NextDevice, Label: j.Label, RegistrationID: j.RegistrationID, SignedPreKey: j.SignedPreKey, KyberPreKey: j.KyberPreKey, PreKeys: j.PreKeys, Joined: now.Unix()}
+	d.Cert = proto.DeviceCert{Address: p.Username + "@" + domain, Name: p.Name, Device: d.ID, IdentityKey: j.IdentityKey, AuthKey: j.AuthKey, Issued: now.Unix()}
+	sign(&d.Cert)
+	p.NextDevice++
+	return d
+}
+
+// AddDevice certifies one more device for an active person, approved by
+// another of their devices. It is refused when the approving device is not
+// theirs, when the person already has proto.MaxDevices, or when the new
+// device's keys are one of theirs already.
+func (s *Store) AddDevice(username string, by uint32, j Join, sign func(*proto.DeviceCert)) (Device, error) {
+	now := s.now()
+	o, _, err := s.Org()
+	if err != nil {
+		return Device{}, err
+	}
+	var d Device
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		p, err := get[Person](tx, bucketPeople, username)
+		if err != nil || p.State != Active || p.Device(by) == nil || len(p.Devices) >= proto.MaxDevices {
+			return ErrRefused
+		}
+		for _, x := range p.Devices {
+			if x.Cert.IdentityKey == j.IdentityKey || x.Cert.AuthKey == j.AuthKey {
+				return ErrRefused
+			}
+		}
+		d = newDevice(&p, o.Domain, j, now, sign)
+		d.AddedBy = by
+		p.Devices = append(p.Devices, d)
+		return put(tx, bucketPeople, username, p)
+	})
+	return d, err
 }
 
 // Person returns one person.
@@ -189,8 +262,9 @@ func (s *Store) People() ([]Person, error) {
 	return out, err
 }
 
-// ResetDevice removes a person's device so they can be invited again, for a
-// lost or replaced computer. Partners will see a new device when they rejoin.
+// ResetDevice removes all of a person's devices so they can be invited again,
+// for someone who lost or replaced every computer. Partners will see a new
+// device when they rejoin.
 func (s *Store) ResetDevice(username string) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
@@ -200,7 +274,7 @@ func (s *Store) ResetDevice(username string) error {
 		if p.State != Active {
 			return ErrRefused
 		}
-		p.Device, p.State = nil, Invited
+		p.Devices, p.State = nil, Invited
 		if q := tx.Bucket(bucketQueue); q.Bucket([]byte(username)) != nil {
 			if err := q.DeleteBucket([]byte(username)); err != nil {
 				return err
@@ -210,39 +284,42 @@ func (s *Store) ResetDevice(username string) error {
 	})
 }
 
-// SetDeviceApp records the app version a person's current device gave, and
+// SetDeviceApp records the app version one of a person's devices gave, and
 // writes only when it changed.
 func (s *Store) SetDeviceApp(username string, device uint32, app string) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
-		if err != nil || p.State != Active || p.Device == nil || p.Device.ID != device {
+		d := p.Device(device)
+		if err != nil || p.State != Active || d == nil {
 			return ErrRefused
 		}
-		if p.Device.App == app {
+		if d.App == app {
 			return nil
 		}
-		p.Device.App = app
+		d.App = app
 		return put(tx, bucketPeople, username, p)
 	})
 }
 
-// TakeBundle returns the person's device bundle and spends one one-time
-// prekey, if any are left.
+// TakeBundle returns a bundle for each of the person's devices, oldest first,
+// and spends one one-time prekey of each that has any left.
 func (s *Store) TakeBundle(username string) ([]proto.Bundle, error) {
 	var out []proto.Bundle
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
-		if err != nil || p.State != Active || p.Device == nil {
+		if err != nil || p.State != Active || len(p.Devices) == 0 {
 			return ErrNotFound
 		}
-		d := p.Device
-		b := proto.Bundle{Cert: d.Cert, RegistrationID: d.RegistrationID, SignedPreKey: d.SignedPreKey, KyberPreKey: d.KyberPreKey}
-		if len(d.PreKeys) > 0 {
-			pk := d.PreKeys[0]
-			b.PreKey = &pk
-			d.PreKeys = d.PreKeys[1:]
+		for i := range p.Devices {
+			d := &p.Devices[i]
+			b := proto.Bundle{Cert: d.Cert, RegistrationID: d.RegistrationID, SignedPreKey: d.SignedPreKey, KyberPreKey: d.KyberPreKey}
+			if len(d.PreKeys) > 0 {
+				pk := d.PreKeys[0]
+				b.PreKey = &pk
+				d.PreKeys = d.PreKeys[1:]
+			}
+			out = append(out, b)
 		}
-		out = append(out, b)
 		return put(tx, bucketPeople, username, p)
 	})
 	return out, err
@@ -253,10 +330,10 @@ func (s *Store) AddPreKeys(username string, device uint32, keys []proto.PreKey, 
 	n := 0
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
-		if err != nil || p.Device == nil || p.Device.ID != device {
+		d := p.Device(device)
+		if err != nil || d == nil {
 			return ErrRefused
 		}
-		d := p.Device
 		seen := map[uint32]bool{}
 		for _, k := range d.PreKeys {
 			seen[k.ID] = true

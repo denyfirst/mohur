@@ -217,8 +217,14 @@ where a QR code saves typing it.
 
 Each part has success, refusal, malformed-input and abuse tests, and sabotage.
 
-1. **Server:** the device list and its conversion, link codes and approvals,
-   per-device acknowledgement, `mohur/fed/v2` and `OldestApp`.
+1. **Server**, in two pull requests:
+   - 1a: the device list and its conversion, delivery and acknowledgement per
+     device, keys and the directory for every device, files for one's own
+     devices, and `mohur/fed/v2`;
+   - 1b: link codes and approvals, and removing one device.
+
+   `OldestApp` rises in the pull request that sets the release's app version,
+   so apps built from source keep working until then.
 2. **App:**
    - adding and removing devices, and the Devices page;
    - sending to every device, with copies for the person's own;

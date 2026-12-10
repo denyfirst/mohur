@@ -347,7 +347,7 @@ func (s *Store) Disconnect(domain string) error {
 	})
 	if err == nil {
 		for _, id := range blobs {
-			_ = s.DeleteBlob(id)
+			_ = s.ReleaseBlob(id)
 		}
 	}
 	return err

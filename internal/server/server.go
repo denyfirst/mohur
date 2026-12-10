@@ -44,6 +44,7 @@ type Server struct {
 	waiters   map[string][]chan struct{}
 	limits    map[string]*window
 	retries   map[string]retry // partners whose held mail waits for its next try
+	older     map[string]bool  // partners whose last answer came from an older Mohur
 	nonces    map[string]clientNonce
 	// directory changes whenever who can write to whom may have changed:
 	// people, partners or a partner's people. Apps read it with their mail.
@@ -77,7 +78,7 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]string{}, waiters: map[string][]chan struct{}{},
-		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, directory: time.Now().Unix()}
+		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, older: map[string]bool{}, directory: time.Now().Unix()}
 	s.SetClock(time.Now)
 	s.setOldestApp(OldestApp)
 	return s
@@ -147,14 +148,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/blobs/{id}", s.client(s.blobDownload))
 	mux.HandleFunc("POST /api/v1/report", s.client(s.report))
 
-	mux.HandleFunc("POST /fed/v1/connect", s.fedConnect)
-	mux.HandleFunc("POST /fed/v1/accept", s.fed(s.fedAccept))
-	mux.HandleFunc("POST /fed/v1/disconnect", s.fed(s.fedDisconnect))
-	mux.HandleFunc("GET /fed/v1/directory", s.fed(s.fedDirectory))
-	mux.HandleFunc("GET /fed/v1/keys", s.fed(s.fedKeys))
-	mux.HandleFunc("POST /fed/v1/deliver", s.fed(s.fedDeliver))
-	mux.HandleFunc("POST /fed/v1/changed", s.fed(s.fedChanged))
-	mux.HandleFunc("PUT /fed/v1/blobs/{id}", s.fedBlob)
+	// The paths keep v1: the version is in what is signed (proto.ContextFed)
+	// and in the Mohur-Fed header of every answer.
+	mux.HandleFunc("POST /fed/v1/connect", fedRoute(s.fedConnect))
+	mux.HandleFunc("POST /fed/v1/accept", fedRoute(s.fed(s.fedAccept)))
+	mux.HandleFunc("POST /fed/v1/disconnect", fedRoute(s.fed(s.fedDisconnect)))
+	mux.HandleFunc("GET /fed/v1/directory", fedRoute(s.fed(s.fedDirectory)))
+	mux.HandleFunc("GET /fed/v1/keys", fedRoute(s.fed(s.fedKeys)))
+	mux.HandleFunc("POST /fed/v1/deliver", fedRoute(s.fed(s.fedDeliver)))
+	mux.HandleFunc("POST /fed/v1/changed", fedRoute(s.fed(s.fedChanged)))
+	mux.HandleFunc("PUT /fed/v1/blobs/{id}", fedRoute(s.fedBlob))
 
 	return secureHeaders(mux)
 }

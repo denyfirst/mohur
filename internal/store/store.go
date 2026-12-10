@@ -31,6 +31,9 @@ var (
 	ErrRefused = errors.New("refused")
 	// ErrExpired means a message arrived after its time was over.
 	ErrExpired = errors.New("expired")
+	// ErrNoDevice means a message names a device its recipient does not
+	// have, or no longer has.
+	ErrNoDevice = errors.New("no such device")
 )
 
 var (
