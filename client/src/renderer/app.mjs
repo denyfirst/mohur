@@ -14,6 +14,14 @@ let pending = null;
 // Messages already on screen, so only new ones animate in.
 let drawnFor = null;
 const drawn = new Set();
+// The join screen shows an invite, a code from another computer, or the
+// number while the person approves this computer there.
+let joinView = 'invite';
+let shownView = null;
+let waitTimer = null;
+// Names of this person's devices by number, for the notice of one added.
+const deviceLabels = new Map();
+let labelsFor = '';
 
 function el(tag, attrs = {}, ...kids) {
   const n = document.createElement(tag);
@@ -77,6 +85,18 @@ function avatar(target, p) {
   return target;
 }
 const time = (t) => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+// longDay says a date as "10 December", with the year when it is not this one.
+function longDay(t) {
+  const d = new Date(t);
+  const year = d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' };
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', ...year });
+}
+// number sets the six digits both screens show as "482 913", and reads them
+// out one by one.
+function number(target, n) {
+  target.textContent = `${n.slice(0, 3)} ${n.slice(3)}`;
+  target.setAttribute('aria-label', n.split('').join(' '));
+}
 const day = (t) => new Date(t).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 function short(t) {
   if (!t) return '';
@@ -110,9 +130,10 @@ async function refresh() {
   $('app').hidden = !snap.joined;
   if (!snap.joined) {
     document.title = 'Mohur';
-    $('join-invite').focus();
+    showJoin(snap.linking ? 'wait' : joinView === 'wait' ? 'link' : joinView);
     return;
   }
+  stopWaiting();
   $('me-name').textContent = snap.me.name;
   $('me-org').textContent = snap.me.org;
   $('me-org').title = snap.me.address;
@@ -130,6 +151,10 @@ async function refresh() {
   $('update-text').textContent = snap.outdated || '';
   $('removed-bar').hidden = !removed;
   $('removed-text').textContent = snap.removed || '';
+  // A removed app has no devices to look at.
+  $('devices').hidden = removed;
+  if (removed && $('devices-dialog').open) $('devices-dialog').close();
+  drawAdded();
   const unread = snap.people.reduce((n, p) => n + (p.unread || 0), 0);
   document.title = unread ? `(${unread}) Mohur` : 'Mohur';
   drawPeople();
@@ -392,6 +417,299 @@ async function toggleBlock() {
   } catch (e) { toast(e.message, 'bad'); }
 }
 
+// ── Adding this computer to an account the person already has ──
+
+function showJoin(view) {
+  joinView = view;
+  $('invite-view').hidden = view !== 'invite';
+  $('link-view').hidden = view !== 'link';
+  $('wait-view').hidden = view !== 'wait';
+  if (view === 'wait') {
+    $('wait-org').textContent = snap.linking.org;
+    $('wait-domain').textContent = snap.linking.domain;
+    number($('wait-number'), snap.linking.number);
+    startWaiting();
+  } else {
+    stopWaiting();
+  }
+  if (view === shownView) return;
+  shownView = view;
+  if (view === 'invite') $('join-invite').focus();
+  else if (view === 'link') $('link-code').focus();
+  else $('wait-again').focus();
+}
+
+// startWaiting asks every few seconds whether the person pressed Add on
+// their other computer. A code that was refused, cancelled or ran out is
+// spent: the code screen comes back and says so.
+function startWaiting() {
+  if (waitTimer) return;
+  const tick = async () => {
+    try {
+      const r = await m.addedYet();
+      $('wait-text').textContent = 'Waiting for you to press Add…';
+      delete $('wait-state').dataset.kind;
+      if (r.state === 'added') {
+        waitTimer = null;
+        await refresh();
+        return;
+      }
+    } catch (e) {
+      const now = await m.state().catch(() => null);
+      if (now && !now.joined && !now.linking) {
+        waitTimer = null;
+        $('link-notice').textContent = e.message;
+        $('link-notice').dataset.kind = 'bad';
+        await refresh();
+        return;
+      }
+      // The server cannot be reached for a moment; it is asked again.
+      $('wait-text').textContent = e.message;
+      $('wait-state').dataset.kind = 'bad';
+    }
+    if (waitTimer) waitTimer = setTimeout(tick, 3000);
+  };
+  waitTimer = setTimeout(tick, 1500);
+}
+
+function stopWaiting() {
+  clearTimeout(waitTimer);
+  waitTimer = null;
+}
+
+async function askToAdd(ev) {
+  ev.preventDefault();
+  const notice = $('link-notice');
+  $('link-submit').disabled = true;
+  notice.textContent = 'Checking the organization and making this computer’s keys…';
+  delete notice.dataset.kind;
+  try {
+    await m.askToAdd($('link-code').value);
+    $('link-code').value = '';
+    notice.textContent = '';
+    await refresh();
+  } catch (e) {
+    notice.textContent = e.message;
+    notice.dataset.kind = 'bad';
+  }
+  $('link-submit').disabled = false;
+}
+
+// ── The person's devices: the list, adding a computer and removing one ──
+
+let devs = null;
+// The code shown here while it waits for a new computer, and what answered it.
+let code = null;
+let codeTimer = null;
+let checking = false;
+let removing = null;
+
+function pane(name) {
+  for (const p of ['list', 'code', 'asked', 'over', 'remove']) $('dv-' + p).hidden = p !== name;
+}
+
+function say(id, text, kind) {
+  $(id).textContent = text;
+  if (kind) $(id).dataset.kind = kind;
+  else delete $(id).dataset.kind;
+}
+
+async function openDevices(removeId) {
+  say('devices-notice', '');
+  pane('list');
+  if (!$('devices-dialog').open) {
+    $('device-list').replaceChildren(el('li', { class: 'device-wait' }, 'Reading your devices…'));
+    $('devices-dialog').showModal();
+  }
+  await loadDevices();
+  const d = removeId && devs && devs.devices.find((x) => x.id === removeId);
+  if (d) askRemove(d);
+}
+
+async function loadDevices() {
+  try {
+    devs = await m.devices();
+  } catch (e) {
+    devs = null;
+    $('device-list').replaceChildren();
+    $('add-computer').disabled = true;
+    say('devices-notice', e.message, 'bad');
+    return;
+  }
+  for (const d of devs.devices) deviceLabels.set(d.id, d.label);
+  drawDevices();
+  drawAdded();
+}
+
+function drawDevices() {
+  const list = devs.devices;
+  const byId = new Map(list.map((d) => [d.id, d]));
+  const only = list.length === 1;
+  $('device-list').replaceChildren(...list.map((d) => {
+    const how = !d.addedBy ? 'Joined with an invite' : byId.has(d.addedBy) ? `Added from ${byId.get(d.addedBy).label}` : 'Added from a device since removed';
+    const sub = [d.joined ? `${how}, ${longDay(d.joined)}` : how, d.app ? `Mohur\u00a0${d.app}` : ''].filter(Boolean).join(' · ');
+    let remove = null;
+    if (!only) {
+      remove = el('button', { type: 'button', class: 'secondary danger-text', 'aria-label': d.this ? 'Remove this computer' : `Remove ${d.label}` }, 'Remove');
+      remove.addEventListener('click', () => askRemove(d));
+    }
+    return el('li', { class: 'device' },
+      el('span', { class: 'glyph', 'aria-hidden': 'true' }, icon('i-devices')),
+      el('span', { class: 'about' },
+        el('span', { class: 'line' }, el('strong', {}, d.label), d.this ? el('span', { class: 'this-tag' }, 'This computer') : null),
+        el('span', { class: 'sub' }, sub)),
+      remove);
+  }));
+  const full = list.length >= devs.most;
+  $('add-computer').disabled = full;
+  if (full) say('devices-notice', `You have ${devs.most} devices, the most one person can have. Remove one to add another.`);
+  else if (only) say('devices-notice', 'This is your only device, so it stays. If it is lost, your admin can give you a new one.');
+  else say('devices-notice', '');
+}
+
+function askRemove(d) {
+  removing = d;
+  $('remove-title').textContent = d.this ? 'Remove this computer?' : `Remove ${d.label}?`;
+  $('remove-text').textContent = d.this
+    ? 'Mohur on this computer deletes your keys and conversations at once. Your other devices keep theirs, and you can add this computer again later with a new code.'
+    : `${d.label} is signed out at once and gets no more messages. The next time it connects, it deletes your keys and conversations on it.`;
+  $('remove-yes').textContent = d.this ? 'Remove this computer' : `Remove ${d.label}`;
+  say('remove-notice', '');
+  pane('remove');
+  $('remove-cancel').focus();
+}
+
+async function removeDevice() {
+  const d = removing;
+  if (!d) return;
+  $('remove-yes').disabled = true;
+  try {
+    await m.removeDevice(d.id);
+    removing = null;
+    if (d.this) {
+      // The bar in the list says the rest.
+      $('devices-dialog').close();
+      await refresh();
+    } else {
+      pane('list');
+      await loadDevices();
+      say('devices-notice', `${d.label} was removed.`, 'good');
+    }
+  } catch (e) {
+    say('remove-notice', e.message, 'bad');
+  }
+  $('remove-yes').disabled = false;
+}
+
+async function showCode() {
+  $('add-computer').disabled = true;
+  $('over-again').disabled = true;
+  try {
+    const c = await m.showCode();
+    code = { expires: c.expires, asked: null };
+    // The line breaks after the domain, never inside the code.
+    const cut = c.code.indexOf('/') + 1;
+    $('code-text').replaceChildren(el('span', {}, c.code.slice(0, cut)), document.createElement('wbr'), el('span', {}, c.code.slice(cut)));
+    $('code-wait').textContent = `Waiting for the new computer. The code works until ${time(c.expires)}.`;
+    pane('code');
+    $('code-cancel').focus();
+    clearInterval(codeTimer);
+    codeTimer = setInterval(checkCode, 3000);
+  } catch (e) {
+    pane('list');
+    await loadDevices();
+    say('devices-notice', e.message, 'bad');
+  }
+  $('over-again').disabled = false;
+}
+
+// checkCode asks what became of the code shown here: a new computer's name
+// and the number both screens show, or a code that no longer works.
+async function checkCode() {
+  if (!code || checking) return;
+  const mine = code;
+  checking = true;
+  try {
+    const r = await m.codeAnswered();
+    if (code !== mine) return;
+    if (r.state === 'over') { codeOver(); return; }
+    if (r.state === 'asked') {
+      $('asked-title').textContent = `Add ${r.label} to your account?`;
+      $('asked-add').textContent = `Add ${r.label}`;
+      number($('asked-number'), r.number);
+      if (!mine.asked) {
+        say('asked-notice', '');
+        pane('asked');
+        $('asked-cancel').focus();
+      }
+      mine.asked = r.label;
+    }
+  } catch {
+    // The server cannot be reached for a moment; it is asked again.
+  } finally {
+    checking = false;
+  }
+  if (code === mine && Date.now() > mine.expires) {
+    m.cancelCode().catch(() => {});
+    codeOver();
+  }
+}
+
+function stopCode() {
+  clearInterval(codeTimer);
+  codeTimer = null;
+  code = null;
+}
+
+function codeOver() {
+  stopCode();
+  pane('over');
+  $('over-again').focus();
+}
+
+// cancelCode ends the code shown here, so nothing is added with it.
+function cancelCode() {
+  if (code) m.cancelCode().catch(() => {});
+  stopCode();
+}
+
+async function approve() {
+  if (!code || !code.asked) return;
+  const label = code.asked;
+  $('asked-add').disabled = true;
+  try {
+    await m.approveCode();
+    stopCode();
+    pane('list');
+    await loadDevices();
+    say('devices-notice', `${label} was added. It gets your messages from now on.`, 'good');
+  } catch (e) {
+    say('asked-notice', e.message, 'bad');
+  }
+  $('asked-add').disabled = false;
+}
+
+// drawAdded tells of a computer added to this person's account from another
+// of their devices, until they say it was them or remove it.
+function drawAdded() {
+  const n = snap.joined && !snap.removed && snap.added && snap.added[0];
+  $('added-bar').hidden = !n;
+  if (!n) return;
+  const label = deviceLabels.get(n.device);
+  const at = `on ${longDay(n.at)} at ${time(n.at)}`;
+  $('added-text').textContent = label
+    ? `A computer was added to your account: ${label}, ${at}. If this was not you, remove it and tell your admin.`
+    : `A computer was added to your account ${at}. If this was not you, remove it and tell your admin.`;
+  const want = snap.added.map((a) => a.device).join(',');
+  if (snap.added.some((a) => !deviceLabels.has(a.device)) && labelsFor !== want) {
+    labelsFor = want;
+    m.devices().then((r) => {
+      for (const d of r.devices) deviceLabels.set(d.id, d.label);
+      drawAdded();
+    }).catch(() => { labelsFor = ''; });
+  }
+}
+
 // ── The privacy page and terms of use, as shipped with the app ──
 
 const policyTags = { h1: 'h1', h2: 'h2', h3: 'h3', p: 'p' };
@@ -429,6 +747,36 @@ function wire() {
     if (b) openPolicy(b.dataset.policy);
   });
   $('policy-close').addEventListener('click', () => $('policy-dialog').close());
+  $('to-link').addEventListener('click', () => { say('link-notice', ''); showJoin('link'); });
+  $('to-invite').addEventListener('click', () => showJoin('invite'));
+  $('link-form').addEventListener('submit', askToAdd);
+  $('wait-again').addEventListener('click', async () => {
+    stopWaiting();
+    await m.forgetLink().catch(() => {});
+    joinView = 'link';
+    say('link-notice', '');
+    await refresh();
+  });
+  $('devices').addEventListener('click', () => openDevices());
+  $('devices-close').addEventListener('click', () => $('devices-dialog').close());
+  $('devices-dialog').addEventListener('close', cancelCode);
+  $('add-computer').addEventListener('click', showCode);
+  $('code-cancel').addEventListener('click', async () => { cancelCode(); pane('list'); await loadDevices(); });
+  $('asked-cancel').addEventListener('click', async () => { cancelCode(); pane('list'); await loadDevices(); });
+  $('asked-add').addEventListener('click', approve);
+  $('over-back').addEventListener('click', async () => { pane('list'); await loadDevices(); });
+  $('over-again').addEventListener('click', showCode);
+  $('remove-cancel').addEventListener('click', () => { removing = null; pane('list'); $('add-computer').focus(); });
+  $('remove-yes').addEventListener('click', removeDevice);
+  $('added-ok').addEventListener('click', () => {
+    const n = snap.added && snap.added[0];
+    if (n) m.dismissNotice(n.id).catch((e) => toast(e.message, 'bad'));
+  });
+  $('added-remove').addEventListener('click', () => {
+    const n = snap.added && snap.added[0];
+    if (n) openDevices(n.device);
+  });
+  m.onLink(checkCode);
   $('join-invite').addEventListener('input', () => {
     checked = null;
     $('join-found').hidden = true;

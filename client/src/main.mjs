@@ -68,6 +68,8 @@ async function openEngine() {
   const net = new Net({ resolver: process.env.MOHUR_RESOLVER || undefined, extraCA });
   const e = new Engine(vault, net, { label: os.hostname().slice(0, 60) || 'Computer', log: (m) => console.log('[mohur]', m), appVersion: app.getVersion() });
   e.on('update', () => win && !win.isDestroyed() && win.webContents.send('update'));
+  // A computer answered the code this one shows.
+  e.on('link', () => win && !win.isDestroyed() && win.webContents.send('link'));
   return e;
 }
 
@@ -89,6 +91,14 @@ const str = (v, max) => {
 
 const MAX_FILE = 100 * 1024 * 1024;
 const picked = new Picked();
+// The window asks every few seconds whether the person added this computer;
+// one question at a time, so the certificate is taken once.
+let asking = null;
+
+const deviceId = (v) => {
+  if (!Number.isInteger(v) || v < 1 || v > 0xffffffff) throw new Error('refused');
+  return v;
+};
 
 function wire() {
   handle('state', () => engine.snapshot());
@@ -99,6 +109,29 @@ function wire() {
     engine.start();
     return me;
   });
+  // Adding this computer to an account the person already has, with a code
+  // shown on a device they use.
+  handle('ask-to-add', (text) => engine.askToAdd(str(text, 300)));
+  handle('added-yet', () => {
+    asking ||= (async () => {
+      const r = await engine.addedYet();
+      if (r.state === 'added') {
+        await engine.syncContacts().catch(() => {});
+        engine.start();
+      }
+      return r;
+    })().finally(() => { asking = null; });
+    return asking;
+  });
+  handle('forget-link', () => engine.forgetLink());
+  // The person's devices, and adding and removing them from here.
+  handle('devices', () => engine.ownDevices());
+  handle('show-code', () => engine.showCode());
+  handle('code-answered', () => engine.codeAnswered());
+  handle('approve-code', () => engine.approveCode());
+  handle('cancel-code', () => engine.cancelCode());
+  handle('remove-device', (id) => engine.removeDevice(deviceId(id)));
+  handle('dismiss-notice', (id) => engine.dismissNotice(str(id, 64)));
   handle('send', ({ to, text } = {}) => engine.sendText(str(to, 300), str(text, 20000)));
   // Sending a file takes two steps: the person picks it, sees what they
   // picked, and only then sends it. The bytes stay here in between.

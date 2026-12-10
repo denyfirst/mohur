@@ -321,6 +321,17 @@ test('a new computer takes only a certificate for its own keys, from its own org
   const p = e.vault.data.pending;
   assert.deepEqual(asked, { org: 'Alpha LLC', domain: 'alpha.example', number: linkNumber('alpha.example/ABCDEFGHIJKLMNOP', p.identityKey, p.authKey) });
   assert.deepEqual(await e.addedYet(), { state: 'waiting' });
+  // A restart shows the same number while it waits; starting again forgets
+  // the code.
+  assert.deepEqual(e.snapshot(), { joined: false, linking: { org: 'Alpha LLC', domain: 'alpha.example', number: asked.number } });
+  await e.forgetLink();
+  assert.deepEqual(e.snapshot(), { joined: false });
+  await assert.rejects(e.addedYet(), /Enter a code first/);
+  await e.forgetLink();
+  const again = await e.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOP');
+  assert.notEqual(e.vault.data.pending.identityKey, p.identityKey, 'the keys sent with the first code are used again');
+  Object.assign(p, e.vault.data.pending);
+  assert.equal(again.number, linkNumber('alpha.example/ABCDEFGHIJKLMNOP', p.identityKey, p.authKey));
   const mine = (o, fields = {}) => signed(o, { address: me, name: 'Aylin', device: 2, identityKey: p.identityKey, authKey: p.authKey, issued: 7, ...fields });
   for (const [name, c] of Object.entries({
     'another identity key': mine(alpha, { identityKey: identityKey() }),
@@ -341,4 +352,5 @@ test('a new computer takes only a certificate for its own keys, from its own org
   assert.deepEqual(Object.keys(e.vault.data.pins[me].devices), ['2']);
   await assert.rejects(e.addedYet(), /already joined/);
   await assert.rejects(e.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOP'), /already joined/);
+  await assert.rejects(e.forgetLink(), /already joined/);
 });
