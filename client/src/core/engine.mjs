@@ -7,10 +7,10 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import * as Signal from '@signalapp/libsignal-client';
-import { b64, unb64, sign, ContextSession, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK } from './proto.mjs';
+import { b64, unb64, sign, ContextSession, ContextLink, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber } from './proto.mjs';
 import { HttpError } from './net.mjs';
 import { cleanFileName } from './files.mjs';
-import { applyReceipt, batches } from './receipts.mjs';
+import { applyReceipt, batches, MAX_IDS } from './receipts.mjs';
 
 const PREKEY_BATCH = 100;
 const PREKEY_LOW = 20;
@@ -43,6 +43,14 @@ const RETRY_MOST = 10 * 60000;
 // The app gives its version to its own server, which asks an app too old for
 // it to update. Nothing else learns it.
 const APP_VERSION = /^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/;
+// A person has at most this many devices. A message is encrypted for each of
+// the recipient's, and copied to each of the sender's other ones.
+const MAX_DEVICES = 5;
+// The devices a person no longer has, by number and identity key, the most
+// recent kept per person: a number comes back only with the key it had.
+const MAX_GONE = 100;
+// What one's own other devices get a copy of.
+const COPIED = new Set(['text', 'file']);
 
 // Plaintexts are padded to 160-byte steps (ISO/IEC 7816-4), so a message's
 // length shows only roughly how long it is.
@@ -62,6 +70,41 @@ function unpad(buf) {
 
 const addrKey = (a) => `${a.name()}.${a.deviceId()}`;
 const newId = () => b64(crypto.randomBytes(16));
+const own = (o, k) => (o && Object.hasOwn(o, k) ? o[k] : null);
+
+// readCode reads an invite or a link code: the organization's domain, a
+// slash and the code, which is compared without case, spaces or dashes.
+function readCode(text, wrong) {
+  const m = /^\s*([a-z0-9.-]+)\/([A-Za-z2-7 -]{16,64})\s*$/.exec(String(text || '').toLowerCase());
+  if (!m || !domainOK(m[1])) throw new Error(wrong);
+  return { domain: m[1], code: m[2].replace(/[\s-]/g, '').toUpperCase() };
+}
+
+// deviceName is a computer's name as the window may show it: without control,
+// invisible or direction characters, and not too long.
+function deviceName(s) {
+  return [...String(s || '').replace(/\p{C}/gu, '').trim()].slice(0, 60).join('') || 'Computer';
+}
+
+// newKeysLookRight checks the shape of the keys a new computer sent.
+function newKeysLookRight(identityKey, authKey) {
+  try {
+    const ik = unb64(identityKey);
+    return ik.length === 33 && ik[0] === 5 && unb64(authKey).length === 32;
+  } catch {
+    return false;
+  }
+}
+
+// migratePins turns pins from before a person could have several devices,
+// which name one device each, into sets.
+function migratePins(pins) {
+  for (const [address, p] of Object.entries(pins || {})) {
+    if (p && !p.devices && Number.isInteger(p.device)) {
+      pins[address] = { name: p.name, devices: { [p.device]: { identityKey: p.identityKey, issued: p.issued } }, gone: {} };
+    }
+  }
+}
 
 // ── libsignal stores over the vault ───────────────────────────────────────
 
@@ -93,9 +136,12 @@ class IdentityStore extends Signal.IdentityKeyStore {
   constructor(st) { super(); this.st = st; }
   async getIdentityKey() { return Signal.PrivateKey.deserialize(unb64(this.st.e.vault.data.me.identity)); }
   async getLocalRegistrationId() { return this.st.e.vault.data.me.registrationId; }
+  // A device its organization no longer lists is still trusted, under the
+  // key it had, for what it sent before; nothing is encrypted for it.
   #pinned(a) {
-    const pin = this.st.e.vault.data.pins[a.name()];
-    return pin && pin.device === a.deviceId() ? pin.identityKey : null;
+    const pin = own(this.st.e.vault.data.pins, a.name());
+    const dev = own(pin && pin.devices, a.deviceId());
+    return dev ? dev.identityKey : own(pin && pin.gone, a.deviceId());
   }
   async saveIdentity(a, key) {
     return this.#pinned(a) === b64(key.serialize()) ? Signal.IdentityChange.NewOrUnchanged : Signal.IdentityChange.ReplacedExisting;
@@ -174,6 +220,7 @@ export class Engine extends EventEmitter {
     // Messages from before the app counted unread ones are taken as read.
     const d = vault.data;
     if (d && !d.read) { d.read = {}; d.readFrom = Date.now(); }
+    if (d) migratePins(d.pins);
   }
 
   get joined() { return Boolean(this.vault.data && this.vault.data.me); }
@@ -216,9 +263,7 @@ export class Engine extends EventEmitter {
   // ── Joining ──
 
   static parseInvite(text) {
-    const m = /^\s*([a-z0-9.-]+)\/([A-Za-z2-7 -]{16,64})\s*$/.exec(String(text || '').toLowerCase());
-    if (!m || !domainOK(m[1])) throw new Error('That does not look like a Mohur invite. It looks like company.com/ABCD-EFGH-…');
-    return { domain: m[1], code: m[2].replace(/[\s-]/g, '').toUpperCase() };
+    return readCode(text, 'That does not look like a Mohur invite. It looks like company.com/ABCD-EFGH-…');
   }
 
   // previewInvite verifies the organization an invite is for, before joining.
@@ -232,15 +277,26 @@ export class Engine extends EventEmitter {
     if (this.joined) throw new Error('This app has already joined.');
     const { domain, code } = Engine.parseInvite(text);
     const doc = await this.verifyOrg(domain);
+    const keys = await this.#newDevice(domain, doc);
+    const res = await this.net.request('POST', `https://${doc.server}/api/v1/join`, {
+      body: { invite: `${domain}/${code}`, label: this.label, ...keys },
+      app: this.appVersion,
+    });
+    return this.#joined(res.cert);
+  }
 
+  // #newDevice makes this computer's keys and keeps them, not joined yet, and
+  // returns their public halves as a server takes them.
+  async #newDevice(domain, doc) {
     const identity = Signal.PrivateKey.generate();
     const registrationId = crypto.randomInt(1, 16380);
     const auth = crypto.generateKeyPairSync('ed25519');
-    const authRaw = auth.publicKey.export({ format: 'der', type: 'spki' }).subarray(12);
+    const identityKey = b64(identity.getPublicKey().serialize());
+    const authKey = b64(auth.publicKey.export({ format: 'der', type: 'spki' }).subarray(12));
     this.vault.data = {
       v: 1,
       me: null,
-      pending: { domain, server: doc.server, orgKey: doc.key, orgName: doc.name },
+      pending: { domain, server: doc.server, orgKey: doc.key, orgName: doc.name, identityKey, authKey },
       signal: { sessions: {}, prekeys: {}, signed: {}, kyber: {}, kyberUsed: [], nextPreKey: 1 },
       identityPriv: b64(identity.serialize()),
       registrationId,
@@ -256,26 +312,24 @@ export class Engine extends EventEmitter {
     await this.#makePair(identity, 1);
     const preKeys = await this.#newPreKeys();
     await this.vault.save();
+    return { identityKey, authKey, registrationId, ...(await this.#pair(1)), preKeys };
+  }
 
-    const res = await this.net.request('POST', `https://${doc.server}/api/v1/join`, {
-      body: {
-        invite: `${domain}/${code}`, label: this.label, identityKey: b64(identity.getPublicKey().serialize()), authKey: b64(authRaw),
-        registrationId, ...(await this.#pair(1)), preKeys,
-      },
-      app: this.appVersion,
-    });
-    const cert = res.cert;
-    if (!checkCert(cert, doc.key, domain) || cert.identityKey !== b64(identity.getPublicKey().serialize()) || cert.authKey !== b64(authRaw)) {
+  // #joined checks the certificate the organization signed for this computer
+  // and keeps it: the app is then joined.
+  async #joined(cert) {
+    const d = this.vault.data;
+    const p = d.pending;
+    if (!checkCert(cert, p.orgKey, p.domain) || cert.identityKey !== p.identityKey || cert.authKey !== p.authKey) {
       throw new Error('The server returned a certificate that does not match this device.');
     }
-    const d = this.vault.data;
-    d.me = { address: cert.address, name: cert.name, device: cert.device, domain, server: doc.server, orgKey: doc.key, orgName: doc.name, cert,
-      identity: d.identityPriv, registrationId, auth: d.authPriv, joined: Date.now() };
+    d.me = { address: cert.address, name: cert.name, device: cert.device, domain: p.domain, server: p.server, orgKey: p.orgKey, orgName: p.orgName, cert,
+      identity: d.identityPriv, registrationId: d.registrationId, auth: d.authPriv, joined: Date.now() };
     delete d.pending; delete d.identityPriv; delete d.authPriv;
-    d.pins[cert.address] = { device: cert.device, identityKey: cert.identityKey, issued: cert.issued, name: cert.name };
+    d.pins[cert.address] = { name: cert.name, devices: { [cert.device]: { identityKey: cert.identityKey, issued: cert.issued } }, gone: {} };
     await this.vault.save();
     this.changed();
-    return { address: cert.address, name: cert.name, org: doc.name };
+    return { address: cert.address, name: cert.name, org: p.orgName };
   }
 
   // #makePair makes and keeps a signed prekey and a post-quantum prekey under
@@ -372,33 +426,98 @@ export class Engine extends EventEmitter {
     return o && !o.blocked ? o.key : null;
   }
 
-  // acceptCert pins a device the organization certified. A newer certificate
-  // with another key means the person has a new device; it replaces the old
-  // one and leaves a notice in the conversation. An older one is refused.
-  acceptCert(cert) {
+  // acceptCert pins a device the organization certified, as one of the
+  // person's set. A number is never given to two devices, so a known number
+  // with another key is refused, and so is a number that comes back with
+  // another key than it had. It reports 'same', 'new' for a person not seen
+  // before, 'added' for one more device of someone known, 'gone' for a device
+  // no longer listed, whose messages from before still open, or 'rejected'.
+  // listed is a certificate from the directory.
+  acceptCert(cert, listed = false) {
     let domain;
     try { ({ domain } = parseAddress(cert.address)); } catch { return 'rejected'; }
     const key = this.orgKey(domain);
     if (!key || !checkCert(cert, key, domain)) return 'rejected';
     const pins = this.vault.data.pins;
-    const pin = pins[cert.address];
-    if (pin && pin.device === cert.device && pin.identityKey === cert.identityKey) {
+    const pin = own(pins, cert.address);
+    const known = own(pin && pin.devices, cert.device);
+    if (known) {
+      if (known.identityKey !== cert.identityKey) return 'rejected';
       pin.name = cert.name;
       return 'same';
     }
-    // Someone who left keeps the device they had, for what they sent before;
+    // Someone who left keeps the devices they had, for what they sent before;
     // their address is never given to anyone else, so nothing new is taken.
     if (this.#left(cert.address)) return 'rejected';
-    if (pin && cert.issued < pin.issued) return 'rejected';
-    pins[cert.address] = { device: cert.device, identityKey: cert.identityKey, issued: cert.issued, name: cert.name };
-    if (pin) {
-      for (const k of Object.keys(this.vault.data.signal.sessions)) {
-        if (k.startsWith(cert.address + '.')) delete this.vault.data.signal.sessions[k];
-      }
-      this.#system(cert.address, `${cert.name} has a new device. It was confirmed by ${domain}.`);
-      return 'changed';
+    const back = own(pin && pin.gone, cert.device);
+    if (back && back !== cert.identityKey) return 'rejected';
+    // Only the directory brings a device back, as an older copy of it may
+    // leave one out for a while.
+    if (back && !listed) return 'gone';
+    if (pin && Object.keys(pin.devices).length >= MAX_DEVICES) return 'rejected';
+    const dev = { identityKey: cert.identityKey, issued: cert.issued };
+    if (!pin) {
+      pins[cert.address] = { name: cert.name, devices: { [cert.device]: dev }, gone: {} };
+      return 'new';
     }
-    return 'new';
+    pin.name = cert.name;
+    pin.devices[cert.device] = dev;
+    // A device that comes back was told of the first time.
+    if (back) {
+      delete pin.gone[cert.device];
+      return 'same';
+    }
+    return 'added';
+  }
+
+  // #accept takes a certificate as acceptCert does, tells of an added device,
+  // and reports whether it was not refused.
+  #accept(cert, listed = false) {
+    const r = this.acceptCert(cert, listed);
+    if (r === 'added') this.#deviceAdded(cert);
+    return r !== 'rejected';
+  }
+
+  // #deviceAdded tells of a device someone known added: in the conversation
+  // with them, or, for this person's own, as a notice on this computer with a
+  // way to remove it. A device this computer approved, and those the person
+  // had before this computer joined, need no notice.
+  #deviceAdded(cert) {
+    const d = this.vault.data;
+    if (cert.address === this.me.address) {
+      // There is at most one for each device the person has: a notice goes
+      // with its device.
+      if (!d.devicesKnown || this.#approved.has(cert.device)) return;
+      (d.notices ||= []).push({ id: newId(), kind: 'device-added', device: cert.device, at: Date.now() });
+      return;
+    }
+    if (Array.isArray(d.convs[cert.address]) && d.convs[cert.address].length) {
+      this.#system(cert.address, `${cert.name} added a device. It was confirmed by ${parseAddress(cert.address).domain}.`);
+    }
+  }
+
+  // #dropUnlisted stops sending to the devices of a person that their
+  // organization no longer lists, and keeps their numbers, keys and sessions,
+  // so what they sent before still opens. This computer itself stays: its
+  // server tells it when it was removed.
+  #dropUnlisted(address, listed) {
+    const d = this.vault.data;
+    const pin = own(d.pins, address);
+    if (!pin) return;
+    pin.gone ||= {};
+    for (const id of Object.keys(pin.devices).map(Number)) {
+      if (listed.includes(id) || (address === this.me.address && id === this.me.device)) continue;
+      pin.gone[id] = pin.devices[id].identityKey;
+      delete pin.devices[id];
+      if (address === this.me.address) d.notices = (d.notices || []).filter((n) => !(n.kind === 'device-added' && n.device === id));
+    }
+    // Numbers only grow, so the first ones are the oldest; their sessions go
+    // with them.
+    const gone = Object.keys(pin.gone);
+    for (const id of gone.slice(0, Math.max(0, gone.length - MAX_GONE))) {
+      delete pin.gone[id];
+      delete d.signal.sessions[`${address}.${id}`];
+    }
   }
 
   #system(address, text) {
@@ -493,7 +612,7 @@ export class Engine extends EventEmitter {
   // #saveable says whether a file message can still be saved.
   #saveable(m, now = Date.now()) {
     if (m.kind !== 'file' || !m.file) return false;
-    if (m.dir === 'out' && !m.file.local) return false;
+    if (m.dir === 'out' && !m.file.local && !m.file.copy) return false;
     return (m.dir === 'in' ? m.received || m.at : m.at) >= now - FILE_DAYS * DAY;
   }
 
@@ -551,6 +670,7 @@ export class Engine extends EventEmitter {
 
   #canWrite(address) {
     if (this.vault.data.removed) throw new Error(this.vault.data.removed.text);
+    if (address === this.me.address) throw new Error('That is you.');
     if (this.#blocked(address)) throw new Error('You blocked this person. Unblock them to write.');
     if (this.#left(address)) {
       const l = this.vault.data.left[address];
@@ -576,14 +696,21 @@ export class Engine extends EventEmitter {
       d.orgs[o.domain] = { name: o.name, key: blocked && known ? known.key : o.key, blocked };
       if (blocked) this.log(`partner ${o.domain} blocked: its key does not match its DNS record`);
     }
+    // Each person comes with every device they have, this person too: devices
+    // no longer listed are dropped first, then each listed one is pinned.
     const people = [];
     for (const p of res.people) {
-      if (p.address === this.me.address || this.#left(p.address)) continue;
-      const cert = p.devices[0];
-      if (!cert || cert.address !== p.address || this.acceptCert(cert) === 'rejected') continue;
+      if (this.#left(p.address)) continue;
+      const certs = Array.isArray(p.devices) ? p.devices.slice(0, MAX_DEVICES) : [];
+      if (!certs.length || !certs.every((c) => c && c.address === p.address && Number.isInteger(c.device))) continue;
+      this.#dropUnlisted(p.address, certs.map((c) => c.device));
+      const pinned = certs.map((c) => this.#accept(c, true)).some(Boolean);
+      if (p.address === this.me.address || !pinned) continue;
       people.push({ address: p.address, name: p.name, domain: parseAddress(p.address).domain });
     }
     d.people = people;
+    // From now on, a device this person adds is told of here.
+    d.devicesKnown = true;
     for (const dep of Array.isArray(res.left) ? res.left.slice(0, 2000) : []) this.#acceptDeparture(dep);
     // The organization's choice of how long to keep messages applies at once.
     if (RETENTION_DAYS.includes(res.retention)) d.retention = res.retention;
@@ -625,9 +752,11 @@ export class Engine extends EventEmitter {
   block(address) {
     return this.serial(async () => {
       this.#person(address);
-      (this.vault.data.blocked ||= {})[address] = Date.now();
+      const at = Date.now();
+      (this.vault.data.blocked ||= {})[address] = at;
       await this.vault.save();
       this.changed();
+      await this.#passOn({ v: 1, kind: 'block', id: newId(), to: address, on: true, at });
     });
   }
 
@@ -637,7 +766,14 @@ export class Engine extends EventEmitter {
       if (this.vault.data.blocked) delete this.vault.data.blocked[address];
       await this.vault.save();
       this.changed();
+      await this.#passOn({ v: 1, kind: 'block', id: newId(), to: address, on: false, at: Date.now() });
     });
+  }
+
+  // #passOn tells this person's other devices what changed here, encrypted
+  // like a message. An app its organization removed asks its server nothing.
+  async #passOn(payload) {
+    await this.#sendPayload(this.me.address, payload).catch((e) => this.log('not passed on to your other devices: ' + e.message));
   }
 
   // report tells this person's own admin about someone, with a reason and
@@ -678,56 +814,103 @@ export class Engine extends EventEmitter {
       (d.read ||= {})[address] = newest;
       await this.vault.save();
       this.changed();
+      const at = Date.now();
       if (!d.removed && !this.#blocked(address) && !this.#left(address)) {
-        const at = Date.now();
         for (const ids of batches(seen)) {
           await this.#sendPayload(address, { v: 1, kind: 'read', id: newId(), ids, at }).catch((e) => this.log('read receipt not sent: ' + e.message));
         }
       }
+      // This person's other devices count these messages as read too.
+      for (const ids of batches(seen)) await this.#passOn({ v: 1, kind: 'seen', id: newId(), to: address, ids, at });
       return true;
     });
   }
 
   // ── Sending ──
 
-  async #ensureSession(address) {
-    const pin = this.vault.data.pins[address];
-    const kept = pin && this.vault.data.signal.sessions[`${address}.${pin.device}`];
-    // A session nobody answered is given up after 30 days, so no message names
-    // a signed prekey its owner may have deleted; the next one starts afresh.
-    if (kept && Signal.SessionRecord.deserialize(unb64(kept)).hasCurrentState(new Date(this.clock()))) return pin;
+  // #devices lists the devices a payload for address goes to: every device of
+  // the person, or, for this person's own address, every other one.
+  #devices(address) {
+    const pin = own(this.vault.data.pins, address);
+    const ids = pin ? Object.keys(pin.devices).map(Number) : [];
+    return address === this.me.address ? ids.filter((id) => id !== this.me.device) : ids;
+  }
+
+  // #current says whether there is a session with a device. A session nobody
+  // answered is given up after 30 days, so no message names a signed prekey
+  // its owner may have deleted; the next one starts afresh.
+  #current(address, id) {
+    const kept = this.vault.data.signal.sessions[`${address}.${id}`];
+    return Boolean(kept) && Signal.SessionRecord.deserialize(unb64(kept)).hasCurrentState(new Date(this.clock()));
+  }
+
+  // #ensureSessions starts a session with each device of address that has
+  // none, from the keys its server hands out, and returns the devices a
+  // payload goes to. A device whose keys do not check out is left out.
+  async #ensureSessions(address) {
+    const self = address === this.me.address;
     const { domain } = parseAddress(address);
     if (!this.orgKey(domain)) throw new Error('Your organization is not connected with ' + domain + '.');
+    const ids = this.#devices(address);
+    // This person's other devices are known from the directory; with none,
+    // a message has no copies to make.
+    if (self && !ids.length) return [];
+    if (ids.length && ids.every((id) => this.#current(address, id))) return ids;
     const res = await this.api('GET', '/api/v1/keys?address=' + encodeURIComponent(address));
-    const b = res.bundles[0];
-    if (!b || b.cert.address !== address || this.acceptCert(b.cert) === 'rejected') throw new Error('That person\'s device could not be verified.');
-    const bundle = Signal.PreKeyBundle.new(b.registrationId, b.cert.device,
-      b.preKey ? b.preKey.id : null, b.preKey ? Signal.PublicKey.deserialize(unb64(b.preKey.pub)) : null,
-      b.signedPreKey.id, Signal.PublicKey.deserialize(unb64(b.signedPreKey.pub)), unb64(b.signedPreKey.sig),
-      Signal.PublicKey.deserialize(unb64(b.cert.identityKey)),
-      b.kyberPreKey.id, Signal.KEMPublicKey.deserialize(unb64(b.kyberPreKey.pub)), unb64(b.kyberPreKey.sig));
-    await Signal.processPreKeyBundle(bundle, Signal.ProtocolAddress.new(address, b.cert.device), this.#self(), this.sessions, this.identity,
-      new Date(this.clock()));
-    return this.vault.data.pins[address];
+    for (const b of Array.isArray(res.bundles) ? res.bundles.slice(0, MAX_DEVICES) : []) {
+      if (!b || !b.cert || b.cert.address !== address || !this.#accept(b.cert)) continue;
+      // This computer is in its own set, and needs no session with itself.
+      if (this.#current(address, b.cert.device) || !this.#devices(address).includes(b.cert.device)) continue;
+      try {
+        const bundle = Signal.PreKeyBundle.new(b.registrationId, b.cert.device,
+          b.preKey ? b.preKey.id : null, b.preKey ? Signal.PublicKey.deserialize(unb64(b.preKey.pub)) : null,
+          b.signedPreKey.id, Signal.PublicKey.deserialize(unb64(b.signedPreKey.pub)), unb64(b.signedPreKey.sig),
+          Signal.PublicKey.deserialize(unb64(b.cert.identityKey)),
+          b.kyberPreKey.id, Signal.KEMPublicKey.deserialize(unb64(b.kyberPreKey.pub)), unb64(b.kyberPreKey.sig));
+        await Signal.processPreKeyBundle(bundle, Signal.ProtocolAddress.new(address, b.cert.device), this.#self(), this.sessions, this.identity,
+          new Date(this.clock()));
+      } catch (e) {
+        this.log(`a device of ${address} has keys that do not check out: ${e.message}`);
+      }
+    }
+    const ready = this.#devices(address).filter((id) => this.#current(address, id));
+    if (!ready.length && !self) throw new Error('That person\'s device could not be verified.');
+    return ready;
   }
 
   #self() { return Signal.ProtocolAddress.new(this.me.address, this.me.device); }
 
-  async #encrypt(address, payload) {
-    const pin = await this.#ensureSession(address);
-    const remote = Signal.ProtocolAddress.new(address, pin.device);
-    const ct = await Signal.signalEncrypt(pad(Buffer.from(JSON.stringify(payload))), remote, this.#self(), this.sessions, this.identity,
-      new Date(this.clock()));
-    return { to: address, toDevice: pin.device, type: ct.type(), body: b64(ct.serialize()) };
+  async #encryptFor(address, id, payload) {
+    const ct = await Signal.signalEncrypt(pad(Buffer.from(JSON.stringify(payload))), Signal.ProtocolAddress.new(address, id), this.#self(), this.sessions,
+      this.identity, new Date(this.clock()));
+    return { to: address, toDevice: id, type: ct.type(), body: b64(ct.serialize()) };
   }
 
-  // #deliver encrypts and sends one payload; it keeps it in the outbox when
-  // the server or the partner cannot be reached, and tries again later.
-  async #deliver(item) {
-    const env = await this.#encrypt(item.to, item.payload);
-    if (item.blobs) env.blobs = item.blobs;
+  // #deliver encrypts one payload for every device that gets it and sends
+  // them in one request: each of the recipient's devices, and, for a message,
+  // a copy for each of the sender's other devices, which shows it as sent
+  // there. A payload for this person's own address goes to their other
+  // devices only. It keeps the payload in the outbox when the server or the
+  // partner cannot be reached, and tries again later. When the recipient's
+  // devices changed since the app last read them, it reads them again and
+  // tries once more.
+  async #deliver(item, again = true) {
+    const envs = [];
+    for (const id of await this.#ensureSessions(item.to)) envs.push(await this.#encryptFor(item.to, id, item.payload));
+    if (item.to !== this.me.address && COPIED.has(item.payload.kind)) {
+      const copy = { ...item.payload, to: item.to };
+      for (const id of await this.#ensureSessions(this.me.address)) envs.push(await this.#encryptFor(this.me.address, id, copy));
+    }
+    if (!envs.length) return;
+    if (item.blobs) for (const env of envs) env.blobs = item.blobs;
     await this.vault.save();
-    await this.api('POST', '/api/v1/send', { body: { envelopes: [env] } });
+    try {
+      await this.api('POST', '/api/v1/send', { body: { envelopes: envs } });
+    } catch (e) {
+      if (!again || !(e instanceof HttpError) || e.status !== 409) throw e;
+      await this.syncContacts(true);
+      await this.#deliver(item, false);
+    }
   }
 
   async #sendPayload(to, payload, blobs) {
@@ -811,7 +994,10 @@ export class Engine extends EventEmitter {
       const f = msg.file;
       if (!this.#saveable(msg)) throw new Error('That file is no longer available.');
       let sealed;
-      if (msg.dir === 'out') {
+      // A copy another of this person's devices sent comes from their server,
+      // like a received file.
+      const kept = msg.dir === 'out' && !f.copy;
+      if (kept) {
         const file = this.#sentPath(msg.id);
         try { sealed = file && await fs.readFile(file); } catch { sealed = null; }
         if (!sealed) throw new Error('That file is no longer available.');
@@ -819,7 +1005,7 @@ export class Engine extends EventEmitter {
         sealed = await this.api('GET', '/api/v1/blobs/' + encodeURIComponent(f.blob), { raw: true, timeout: 10 * 60000, limit: MAX_FILE + 64 });
       }
       if (b64(crypto.createHash('sha256').update(sealed).digest()) !== f.sha256) {
-        throw new Error(msg.dir === 'out' ? 'The copy of this file was changed and was not opened.' : 'The file was changed on the way and was not opened.');
+        throw new Error(kept ? 'The copy of this file was changed and was not opened.' : 'The file was changed on the way and was not opened.');
       }
       const d = crypto.createDecipheriv('aes-256-gcm', unb64(f.key), unb64(f.iv));
       d.setAAD(FILE_AAD);
@@ -873,16 +1059,53 @@ export class Engine extends EventEmitter {
   #store(address, msg) {
     const conv = (this.vault.data.convs[address] ||= []);
     if (msg.dir === 'in' && conv.some((m) => m.dir === 'in' && m.id === msg.id)) return false;
+    // A copy of a message sent from another of this person's devices is kept once.
+    if (msg.dir === 'out' && msg.copy && conv.some((m) => m.dir === 'out' && m.id === msg.id)) return false;
+    delete msg.copy;
     conv.push(msg);
     return true;
+  }
+
+  // #fileOf is a file as a message describes it, cut to size.
+  #fileOf(f) {
+    return { blob: f.blob, name: String(f.name).slice(0, 255), type: String(f.type).slice(0, 127), size: Number(f.size), key: f.key, iv: f.iv, sha256: f.sha256 };
+  }
+
+  // #fromOwn takes what another of this person's devices passed on, each
+  // naming the other person in `to`: a copy of a message it sent there, the
+  // messages read there, or someone blocked or unblocked there.
+  #fromOwn(p, env) {
+    const d = this.vault.data;
+    try { parseAddress(p.to); } catch { throw new Error('unknown payload'); }
+    if (p.to === this.me.address) throw new Error('unknown payload');
+    const at = typeof p.at === 'number' && Number.isFinite(p.at) ? p.at : Date.now();
+    if (p.kind === 'text' && typeof p.text === 'string') {
+      this.#store(p.to, { id: p.id, dir: 'out', kind: 'text', text: p.text.slice(0, 20000), at, status: 'sent', copy: true });
+    } else if (p.kind === 'file' && p.file && env.blobs && env.blobs.includes(p.file.blob)) {
+      this.#store(p.to, { id: p.id, dir: 'out', kind: 'file', file: { ...this.#fileOf(p.file), copy: true }, at, status: 'sent', copy: true });
+    } else if (p.kind === 'seen' && Array.isArray(p.ids)) {
+      const conv = d.convs[p.to];
+      if (!Array.isArray(conv)) return;
+      const named = new Set(p.ids.slice(0, MAX_IDS));
+      const newest = conv.reduce((t, m) => (m.dir === 'in' && named.has(m.id) ? Math.max(t, m.received || m.at || 0) : t), 0);
+      if (newest > this.#readMark(p.to)) (d.read ||= {})[p.to] = newest;
+    } else if (p.kind === 'block' && typeof p.on === 'boolean') {
+      if (p.on) (d.blocked ||= {})[p.to] = at;
+      else if (d.blocked) delete d.blocked[p.to];
+    } else {
+      throw new Error('unknown payload');
+    }
   }
 
   // ── Receiving ──
 
   async #open(env) {
     const { domain } = parseAddress(env.from);
-    if (!this.orgKey(domain) || !this.vault.data.pins[env.from]) await this.syncContacts(true).catch(() => {});
-    if (env.fromCert.address !== env.from || env.fromCert.device !== env.fromDevice || this.acceptCert(env.fromCert) === 'rejected') {
+    // A device not known yet is looked up in the directory first, which also
+    // drops any the person no longer has.
+    const pin = own(this.vault.data.pins, env.from);
+    if (!this.orgKey(domain) || !(own(pin && pin.devices, env.fromDevice) || own(pin && pin.gone, env.fromDevice))) await this.syncContacts(true).catch(() => {});
+    if (!env.fromCert || env.fromCert.address !== env.from || env.fromCert.device !== env.fromDevice || !this.#accept(env.fromCert)) {
       throw new Error('sender not verified');
     }
     const from = Signal.ProtocolAddress.new(env.from, env.fromDevice);
@@ -906,6 +1129,10 @@ export class Engine extends EventEmitter {
       try {
         const p = await this.#open(env);
         if (p.v !== 1 || typeof p.id !== 'string') throw new Error('unknown payload');
+        if (env.from === this.me.address) {
+          this.#fromOwn(p, env);
+          continue;
+        }
         // Opened so the keys stay in step; nothing from a blocked person is kept or answered.
         if (this.#blocked(env.from)) continue;
         if (p.kind === 'text' && typeof p.text === 'string') {
@@ -913,9 +1140,7 @@ export class Engine extends EventEmitter {
             (receipts[env.from] ||= []).push(p.id);
           }
         } else if (p.kind === 'file' && p.file && env.blobs && env.blobs.includes(p.file.blob)) {
-          const f = p.file;
-          const file = { blob: f.blob, name: String(f.name).slice(0, 255), type: String(f.type).slice(0, 127), size: Number(f.size), key: f.key, iv: f.iv, sha256: f.sha256 };
-          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'file', file, at: p.at || Date.now(), received: Date.now() })) {
+          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'file', file: this.#fileOf(p.file), at: p.at || Date.now(), received: Date.now() })) {
             (receipts[env.from] ||= []).push(p.id);
           }
         } else if (p.kind === 'receipt' || p.kind === 'read') {
@@ -924,7 +1149,7 @@ export class Engine extends EventEmitter {
       } catch (e) {
         if (e && e.code === Signal.ErrorCode.DuplicatedMessage) continue;
         this.log(`a message from ${env.from} could not be opened: ${e.message}`);
-        if (/^[a-z0-9._-]+@[a-z0-9.-]+$/.test(env.from || '')) this.#system(env.from, 'A message could not be opened and was dropped.');
+        if (env.from !== this.me.address && /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(env.from || '')) this.#system(env.from, 'A message could not be opened and was dropped.');
       }
     }
     // State first, then acknowledge: a crash in between means the server sends
@@ -945,7 +1170,11 @@ export class Engine extends EventEmitter {
   pollOnce(wait = false) {
     return this.api('GET', '/api/v1/inbox' + (wait ? '?wait=1' : ''), { timeout: 45000 }).then((res) => {
       if (res.directory !== undefined && this.directory !== undefined && res.directory !== this.directory) this.directoryChanged = true;
-      if (!res.envelopes.length) return 0;
+      if (!res.envelopes.length) {
+        // A computer that answers the code shown here wakes this wait.
+        if (this.#link) this.emit('link');
+        return 0;
+      }
       return this.serial(() => this.#receive(res.envelopes)).then(() => res.envelopes.length);
     });
   }
@@ -1062,6 +1291,161 @@ export class Engine extends EventEmitter {
     this.pruner = null;
   }
 
+  // ── Adding and removing devices ──
+  //
+  // A person adds a computer from a device they already use. That device
+  // shows a one-time code, the new computer sends its keys with it, both show
+  // the same six-digit number, and the person approves on the device that
+  // showed the code, which signs the new computer's address, name and keys.
+
+  // #link is the code this computer shows, while it waits.
+  #link = null;
+  // #approved holds the devices this computer approved while it runs; they
+  // need no notice here.
+  #approved = new Set();
+
+  static parseLinkCode(text) {
+    return readCode(text, 'That does not look like a code from Mohur. It looks like company.com/ABCD-EFGH-…');
+  }
+
+  // askToAdd is the new computer's side. It checks the organization, makes
+  // this computer's keys and sends their public halves with the code, and
+  // returns the number both screens show.
+  async askToAdd(text) {
+    if (this.joined) throw new Error('This app has already joined.');
+    const { domain, code } = Engine.parseLinkCode(text);
+    const doc = await this.verifyOrg(domain);
+    const keys = await this.#newDevice(domain, doc);
+    const link = `${domain}/${code}`;
+    await this.net.request('POST', `https://${doc.server}/api/v1/devices/link/ask`, { body: { code: link, label: this.label, ...keys }, app: this.appVersion });
+    this.vault.data.pending.link = link;
+    await this.vault.save();
+    return { org: doc.name, domain, number: linkNumber(link, keys.identityKey, keys.authKey) };
+  }
+
+  // addedYet asks whether the person approved this computer. Once they did,
+  // it takes the certificate the organization signed, and the app is joined.
+  async addedYet() {
+    if (this.joined) throw new Error('This app has already joined.');
+    const p = this.vault.data && this.vault.data.pending;
+    if (!p || !p.link) throw new Error('Enter a code first.');
+    let res;
+    try {
+      res = await this.net.request('POST', `https://${p.server}/api/v1/devices/link/result`, { body: { code: p.link, authKey: p.authKey } });
+    } catch (e) {
+      // Cancelled, out of time or spent by another computer: a new code
+      // starts again.
+      if (e instanceof HttpError && e.status === 403) {
+        delete p.link;
+        await this.vault.save();
+      }
+      throw e;
+    }
+    if (res && res.state === 'waiting') return { state: 'waiting' };
+    if (!res || res.state !== 'added') throw new Error('Your server gave an answer this app does not know.');
+    return { state: 'added', ...(await this.#joined(res.cert)) };
+  }
+
+  // showCode asks this person's server for a code that adds a computer to
+  // their account. It works once, for ten minutes; a newer one replaces it.
+  async showCode() {
+    const res = await this.api('POST', '/api/v1/devices/link', { body: {} });
+    const { domain, code } = Engine.parseLinkCode(res && res.code);
+    if (domain !== this.me.domain || typeof res.link !== 'string' || !Number.isSafeInteger(res.expires)) {
+      throw new Error('Your server gave an answer this app does not know.');
+    }
+    this.#link = { code: `${domain}/${code}`, shown: res.code.trim(), id: res.link, expires: res.expires * 1000, asked: null };
+    return { code: this.#link.shown, expires: this.#link.expires };
+  }
+
+  // codeAnswered says what became of the code shown here: still waiting, or a
+  // computer sent its keys with it, with that computer's name and the number
+  // the two screens share. 'over' is a code cancelled, out of time or
+  // replaced.
+  async codeAnswered() {
+    const l = this.#link;
+    if (!l) return { state: 'over' };
+    let res = null;
+    try {
+      res = await this.api('GET', '/api/v1/devices/link');
+    } catch (e) {
+      if (!(e instanceof HttpError) || e.status !== 404) throw e;
+    }
+    if (this.#link !== l) return { state: 'over' };
+    if (!res || res.link !== l.id) {
+      this.#link = null;
+      return { state: 'over' };
+    }
+    const a = res.asked;
+    if (!a) return { state: 'waiting', code: l.shown, expires: l.expires };
+    if (typeof a.label !== 'string' || !newKeysLookRight(a.identityKey, a.authKey)) {
+      this.#link = null;
+      return { state: 'over' };
+    }
+    l.asked = { label: a.label, identityKey: a.identityKey, authKey: a.authKey };
+    return { state: 'asked', code: l.shown, expires: l.expires, label: deviceName(a.label), number: linkNumber(l.code, a.identityKey, a.authKey) };
+  }
+
+  // approveCode adds the computer that answered the code shown here, once the
+  // person saw the same number on both screens. The signature covers the
+  // link, this person's address and that computer's name and keys, so the
+  // server can add no other computer with it.
+  async approveCode() {
+    const l = this.#link;
+    if (!l || !l.asked) throw new Error('No computer has answered the code yet.');
+    const key = crypto.createPrivateKey({ key: unb64(this.me.auth), format: 'der', type: 'pkcs8' });
+    const sig = sign(key, ContextLink, l.id, this.me.address, l.asked.label, l.asked.identityKey, l.asked.authKey);
+    const res = await this.api('POST', '/api/v1/devices/link/approve', { body: { link: l.id, sig } });
+    this.#link = null;
+    if (Number.isInteger(res && res.device)) this.#approved.add(res.device);
+    await this.serial(() => this.syncContacts(true));
+    return { device: res.device };
+  }
+
+  // cancelCode ends the code shown here; nothing is added with it.
+  async cancelCode() {
+    this.#link = null;
+    await this.api('POST', '/api/v1/devices/link/cancel', { body: {} });
+  }
+
+  // ownDevices lists this person's devices as their server knows them.
+  async ownDevices() {
+    const res = await this.api('GET', '/api/v1/devices');
+    const list = Array.isArray(res && res.devices) ? res.devices.slice(0, MAX_DEVICES) : [];
+    return {
+      most: MAX_DEVICES,
+      devices: list.filter((x) => x && Number.isInteger(x.id) && x.id > 0).map((x) => ({
+        id: x.id, label: deviceName(x.label), joined: Number.isSafeInteger(x.joined) ? x.joined * 1000 : 0,
+        addedBy: Number.isInteger(x.addedBy) ? x.addedBy : 0, app: typeof x.app === 'string' && APP_VERSION.test(x.app) ? x.app : '',
+        this: x.id === this.me.device,
+      })),
+    };
+  }
+
+  // removeDevice removes one of this person's devices. It is signed out at
+  // once, and deletes what it holds when it next reaches the server; this
+  // computer, removed from here, does so at once.
+  async removeDevice(id) {
+    if (!Number.isInteger(id) || id < 1) throw new Error('Choose a device.');
+    await this.api('POST', '/api/v1/devices/remove', { body: { device: id } });
+    if (id === this.me.device) {
+      this.token = null;
+      await this.serial(() => this.signIn().catch(() => {}));
+      return;
+    }
+    await this.serial(() => this.syncContacts(true));
+  }
+
+  // dismissNotice takes away a notice about an added device.
+  dismissNotice(id) {
+    return this.serial(async () => {
+      const d = this.vault.data;
+      d.notices = (d.notices || []).filter((n) => n.id !== id);
+      await this.vault.save();
+      this.changed();
+    });
+  }
+
   // ── What the window sees ──
 
   snapshot() {
@@ -1090,8 +1474,10 @@ export class Engine extends EventEmitter {
     return {
       joined: true, online: Boolean(this.online), outdated: this.outdated, removed: d.removed ? d.removed.text : '',
       retention: RETENTION_DAYS.includes(d.retention) ? d.retention : 0,
-      me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain },
+      me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain, device: this.me.device },
       people, convs,
+      // Devices added to this person's account since this computer joined.
+      added: (d.notices || []).filter((n) => n.kind === 'device-added').map((n) => ({ id: n.id, device: n.device, at: n.at })),
       partners: Object.entries(d.orgs).filter(([k]) => k !== this.me.domain).map(([domain, o]) => ({ domain, name: o.name, blocked: Boolean(o.blocked) })),
     };
   }

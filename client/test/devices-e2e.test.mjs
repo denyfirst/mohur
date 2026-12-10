@@ -1,0 +1,311 @@
+// Several devices per person, end to end: two real Mohur servers (mohur-lab),
+// real DNS answers and TLS, and an engine with libsignal on each computer.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import * as Signal from '@signalapp/libsignal-client';
+import { Engine } from '../src/core/engine.mjs';
+import { HttpError, Net } from '../src/core/net.mjs';
+import { b64 } from '../src/core/proto.mjs';
+import { Vault } from '../src/core/vault.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mohur-devices-'));
+let lab;
+let labProc;
+
+before(async () => {
+  const exe = path.join(tmp, process.platform === 'win32' ? 'mohur-lab.exe' : 'mohur-lab');
+  execFileSync('go', ['build', '-o', exe, './cmd/mohur-lab'], { cwd: root, stdio: 'inherit', env: { ...process.env, GOTOOLCHAIN: process.env.GOTOOLCHAIN || 'go1.27.4' } });
+  labProc = spawn(exe, ['-dir', path.join(tmp, 'lab'), '-orgs', 'alpha.devices.test,beta.devices.test',
+    '-invite', 'alpha.devices.test:aylin:Aylin Məmmədova', '-invite', 'alpha.devices.test:nigar:Nigar Quliyeva', '-invite', 'beta.devices.test:kamran:Kamran Əliyev'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  labProc.stderr.on('data', (c) => process.stderr.write(c));
+  await new Promise((resolve, reject) => {
+    let out = '';
+    labProc.stdout.on('data', (c) => { out += c; if (out.includes('READY')) resolve(); });
+    labProc.on('exit', (code) => reject(new Error('lab exited ' + code)));
+  });
+  lab = JSON.parse(fs.readFileSync(path.join(tmp, 'lab', 'lab.json'), 'utf8'));
+});
+
+after(() => {
+  if (labProc) labProc.stdin.end();
+});
+
+const appVersion = JSON.parse(fs.readFileSync(path.join(root, 'client', 'package.json'), 'utf8')).version;
+
+async function engine(name) {
+  const key = crypto.randomBytes(32);
+  const vault = await Vault.open(path.join(tmp, name, 'vault.bin'), async () => key);
+  const net = new Net({ resolver: lab.resolver, extraCA: fs.readFileSync(lab.ca, 'utf8') });
+  return new Engine(vault, net, { label: name.toUpperCase(), appVersion });
+}
+
+// addComputer adds a new computer to the account of the one that shows the
+// code, as the person does: both screens show the same number, then Add.
+async function addComputer(from, name) {
+  const pc = await engine(name);
+  const { code } = await from.showCode();
+  const asked = await pc.askToAdd(code);
+  assert.deepEqual(await pc.addedYet(), { state: 'waiting' });
+  const shown = await from.codeAnswered();
+  assert.equal(shown.state, 'asked');
+  assert.equal(shown.label, name.toUpperCase());
+  assert.equal(shown.number, asked.number);
+  await from.approveCode();
+  const added = await pc.addedYet();
+  assert.equal(added.state, 'added');
+  assert.equal(added.address, from.me.address);
+  await pc.syncContacts();
+  return pc;
+}
+
+// sendRaw encrypts a payload with a computer's own keys and sends it as its
+// app would, so a test can send what no app sends.
+async function sendRaw(from, to, toDevice, payload) {
+  const json = Buffer.from(JSON.stringify(payload));
+  const padded = Buffer.alloc(Math.ceil((json.length + 1) / 160) * 160);
+  json.copy(padded);
+  padded[json.length] = 0x80;
+  const ct = await Signal.signalEncrypt(padded, Signal.ProtocolAddress.new(to, toDevice), Signal.ProtocolAddress.new(from.me.address, from.me.device),
+    from.sessions, from.identity, new Date());
+  await from.api('POST', '/api/v1/send', { body: { envelopes: [{ to, toDevice, type: ct.type(), body: b64(ct.serialize()) }] } });
+}
+
+const AYLIN = 'aylin@alpha.devices.test';
+const KAMRAN = 'kamran@beta.devices.test';
+const NIGAR = 'nigar@alpha.devices.test';
+const convOf = (e, address) => e.snapshot().convs[address] || [];
+const texts = (e, address) => convOf(e, address).map((m) => `${m.dir}:${m.text ?? m.file?.name}`);
+const devicesOf = (e, address) => Object.keys(e.vault.data.pins[address].devices).map(Number);
+
+let laptop, desktop, kamran, nigar;
+
+test('a computer is added with a code shown on one the person uses, once both show the same number', async () => {
+  laptop = await engine('laptop');
+  kamran = await engine('kamran');
+  nigar = await engine('nigar');
+  await laptop.join(lab.invites[AYLIN]);
+  await kamran.join(lab.invites[KAMRAN]);
+  await nigar.join(lab.invites[NIGAR]);
+  await laptop.syncContacts();
+  await kamran.syncContacts();
+
+  desktop = await addComputer(laptop, 'desktop');
+  assert.equal(desktop.me.device, 2);
+  assert.equal(desktop.me.name, 'Aylin Məmmədova');
+  await assert.rejects(desktop.askToAdd('alpha.devices.test/ABCD-EFGH-IJKL-MNOP'), /already joined/);
+  await assert.rejects(desktop.addedYet(), /already joined/);
+  await laptop.syncContacts();
+  assert.deepEqual(devicesOf(laptop, AYLIN), [1, 2]);
+  assert.deepEqual(devicesOf(desktop, AYLIN), [1, 2]);
+  // The computer that approved, and the one added, have nothing to be told.
+  assert.deepEqual(laptop.snapshot().added, []);
+  assert.deepEqual(desktop.snapshot().added, []);
+  const { devices } = await desktop.ownDevices();
+  assert.deepEqual(devices.map((d) => [d.id, d.label, d.addedBy, d.this]), [[1, 'LAPTOP', 0, false], [2, 'DESKTOP', 1, true]]);
+});
+
+test('a message reaches each of the person\'s devices, and the sender\'s other devices show it as sent', async () => {
+  await kamran.syncContacts(true);
+  assert.deepEqual(devicesOf(kamran, AYLIN), [1, 2]);
+  await kamran.sendText(AYLIN, 'to both of your computers');
+  await laptop.pollOnce();
+  // The laptop's receipt goes to Kamran alone: no copy of it comes here.
+  assert.equal(await desktop.pollOnce(), 1);
+  assert.deepEqual(texts(laptop, KAMRAN), ['in:to both of your computers']);
+  assert.deepEqual(texts(desktop, KAMRAN), ['in:to both of your computers']);
+
+  await laptop.sendText(KAMRAN, 'from the laptop');
+  await desktop.pollOnce();
+  assert.deepEqual(texts(desktop, KAMRAN), ['in:to both of your computers', 'out:from the laptop']);
+  const copy = convOf(desktop, KAMRAN)[1];
+  assert.equal(copy.status, 'sent');
+  assert.equal(copy.id, convOf(laptop, KAMRAN)[1].id);
+
+  // Kamran's receipt reaches both of Aylin's computers.
+  await kamran.pollOnce();
+  assert.deepEqual(texts(kamran, AYLIN), ['out:to both of your computers', 'in:from the laptop']);
+  await laptop.pollOnce();
+  await desktop.pollOnce();
+  assert.equal(convOf(laptop, KAMRAN)[1].status, 'delivered');
+  assert.equal(convOf(desktop, KAMRAN)[1].status, 'delivered');
+  // Both of Aylin's computers sent a receipt; the first one counts.
+  await kamran.pollOnce();
+  assert.equal(convOf(kamran, AYLIN)[0].status, 'delivered');
+
+  // A file sent from one computer can be saved on the other, from the server.
+  const data = crypto.randomBytes(5000);
+  await desktop.sendFile(KAMRAN, { name: 'plan.pdf', type: 'application/pdf', data });
+  await kamran.pollOnce();
+  await laptop.pollOnce();
+  const sent = convOf(laptop, KAMRAN).at(-1);
+  assert.equal(sent.dir, 'out');
+  assert.equal(sent.file.saveable, true);
+  assert.deepEqual((await laptop.openFile(KAMRAN, sent.id)).data, data);
+  assert.deepEqual((await desktop.openFile(KAMRAN, sent.id)).data, data);
+  assert.deepEqual((await kamran.openFile(AYLIN, convOf(kamran, AYLIN).at(-1).id)).data, data);
+});
+
+test('what is read or blocked on one computer is so on the others', async () => {
+  await kamran.sendText(AYLIN, 'read me once');
+  await laptop.pollOnce();
+  await desktop.pollOnce();
+  const unread = (e) => e.snapshot().people.find((p) => p.address === KAMRAN).unread;
+  assert.ok(unread(laptop) > 0);
+  assert.ok(unread(desktop) > 0);
+  assert.equal(await laptop.markRead(KAMRAN), true);
+  await desktop.pollOnce();
+  assert.equal(unread(desktop), 0);
+  assert.equal(await desktop.markRead(KAMRAN), false, 'what was read on the laptop is read here');
+  await kamran.pollOnce();
+  assert.equal(convOf(kamran, AYLIN).at(-1).status, 'read');
+
+  const blocked = (e) => e.snapshot().people.find((p) => p.address === KAMRAN).blocked;
+  await desktop.block(KAMRAN);
+  await laptop.pollOnce();
+  assert.equal(blocked(laptop), true);
+  await laptop.unblock(KAMRAN);
+  await desktop.pollOnce();
+  assert.equal(blocked(desktop), false);
+});
+
+test('what another of one\'s devices passes on must name someone else, and be one of the kinds it passes on', async () => {
+  const before = JSON.stringify(laptop.vault.data.convs);
+  const blockedBefore = JSON.stringify(laptop.vault.data.blocked || {});
+  const at = Date.now();
+  const firstIn = convOf(laptop, KAMRAN).find((m) => m.dir === 'in').id;
+  const ownSent = convOf(laptop, KAMRAN).find((m) => m.dir === 'out').id;
+  const odd = {
+    'a copy of a message already here': { v: 1, kind: 'text', id: ownSent, text: 'changed', at, to: KAMRAN },
+    'a read mark older than the one here': { v: 1, kind: 'seen', id: 'seen-older-000000', to: KAMRAN, ids: [firstIn], at },
+    'a copy to oneself': { v: 1, kind: 'text', id: 'copy-to-self-000', text: 'me', at, to: AYLIN },
+    'a copy to no one': { v: 1, kind: 'text', id: 'copy-to-none-0000', text: 'x', at },
+    'a copy to a made-up address': { v: 1, kind: 'text', id: 'copy-to-bad-00000', text: 'x', at, to: 'not an address' },
+    'a block of oneself': { v: 1, kind: 'block', id: 'block-self-000000', to: AYLIN, on: true, at },
+    'a block that says neither': { v: 1, kind: 'block', id: 'block-odd-0000000', to: KAMRAN, on: 'yes', at },
+    'a file whose file is not attached': { v: 1, kind: 'file', id: 'file-no-blob-0000', at, to: KAMRAN, file: { blob: 'not-sent-with-it-000', name: 'x', type: 'x', size: 1, key: 'k', iv: 'i', sha256: 's' } },
+    'a receipt': { v: 1, kind: 'receipt', id: 'receipt-own-00000', ids: [], at, to: KAMRAN },
+    'a kind it does not know': { v: 1, kind: 'wipe', id: 'unknown-kind-0000', at, to: KAMRAN },
+  };
+  for (const payload of Object.values(odd)) await sendRaw(desktop, AYLIN, 1, payload);
+  assert.equal(await laptop.pollOnce(), Object.keys(odd).length);
+  assert.equal(JSON.stringify(laptop.vault.data.convs), before, 'something that was passed on was kept');
+  assert.equal(JSON.stringify(laptop.vault.data.blocked || {}), blockedBefore);
+  assert.equal(laptop.snapshot().convs[AYLIN], undefined, 'a conversation with oneself');
+  assert.equal(laptop.snapshot().people.find((p) => p.address === KAMRAN).unread, 0, 'the read mark moved back');
+});
+
+test('another computer added is told of on the person\'s other one, and in the partner\'s conversation', async () => {
+  const third = await addComputer(desktop, 'third');
+  assert.equal(third.me.device, 3);
+  await laptop.syncContacts();
+  await desktop.syncContacts();
+  const [notice] = laptop.snapshot().added;
+  assert.equal(notice.device, 3);
+  assert.deepEqual(desktop.snapshot().added, [], 'the computer that approved it');
+  assert.deepEqual(third.snapshot().added, []);
+  await kamran.syncContacts(true);
+  assert.deepEqual(devicesOf(kamran, AYLIN), [1, 2, 3]);
+  assert.equal(convOf(kamran, AYLIN).at(-1).text, 'Aylin Məmmədova added a device. It was confirmed by alpha.devices.test.');
+
+  // A colleague who wrote to all three has the third removed under her; her
+  // next message is told the devices changed, reads them again and goes.
+  await nigar.syncContacts();
+  await nigar.sendText(AYLIN, 'to all three');
+  assert.deepEqual(devicesOf(nigar, AYLIN), [1, 2, 3]);
+
+  // Removed, the third computer stops at once and deletes what it holds.
+  await kamran.sendText(AYLIN, 'all three');
+  await third.pollOnce();
+  assert.deepEqual(texts(third, KAMRAN), ['in:all three']);
+  await laptop.removeDevice(3);
+  assert.deepEqual(laptop.snapshot().added, [], 'the notice outlived the device');
+  await assert.rejects(third.pollOnce(), (e) => e instanceof HttpError && e.status === 410);
+  const gone = third.snapshot();
+  assert.match(gone.removed, /^This computer was removed from your Mohur account on \d+ \w+ \d{4}\./);
+  assert.deepEqual(gone.convs, {});
+  assert.deepEqual(gone.people, []);
+  await assert.rejects(third.sendText(KAMRAN, 'still here?'), /removed from your Mohur account/);
+  const after = await nigar.sendText(AYLIN, 'after one went');
+  assert.equal(convOf(nigar, AYLIN).find((m) => m.id === after).status, 'sent');
+  assert.deepEqual(devicesOf(nigar, AYLIN), [1, 2]);
+  await laptop.pollOnce();
+  assert.deepEqual(texts(laptop, NIGAR), ['in:to all three', 'in:after one went']);
+
+  // The others stop writing to it.
+  await kamran.syncContacts(true);
+  assert.deepEqual(devicesOf(kamran, AYLIN), [1, 2]);
+  assert.deepEqual(kamran.vault.data.pins[AYLIN].gone[3] !== undefined, true);
+  await kamran.sendText(AYLIN, 'two again');
+  await desktop.pollOnce();
+  assert.equal(texts(desktop, KAMRAN).at(-1), 'in:two again');
+  await desktop.sendText(KAMRAN, 'and back');
+  await laptop.pollOnce();
+  assert.equal(texts(laptop, KAMRAN).at(-1), 'out:and back');
+});
+
+test('a code works once, only for this organization, and nothing is added without the person\'s Add', async () => {
+  const someone = await engine('someone');
+  await assert.rejects(someone.askToAdd('alpha.devices.test/ABCD'), /does not look like a code from Mohur/);
+  await assert.rejects(someone.addedYet(), /Enter a code first/);
+
+  // A code for one organization is not taken by another's server.
+  const { code } = await laptop.showCode();
+  const elsewhere = code.replace('alpha.devices.test', 'beta.devices.test');
+  await assert.rejects(someone.askToAdd(elsewhere), /expired or was already used|not for this organization/);
+
+  // Someone who spends the code first gets a number the person does not see
+  // on their new computer, which is refused; the person cancels.
+  const eve = await engine('eve');
+  const theirs = await eve.askToAdd(code);
+  const real = await engine('real');
+  await assert.rejects(real.askToAdd(code), /expired or was already used/);
+  const shown = await laptop.codeAnswered();
+  assert.equal(shown.label, 'EVE');
+  assert.equal(shown.number, theirs.number);
+  await laptop.cancelCode();
+  await assert.rejects(eve.addedYet(), /was not added/);
+  await assert.rejects(eve.addedYet(), /Enter a code first/);
+  assert.equal(eve.joined, false);
+  assert.deepEqual((await laptop.ownDevices()).devices.map((d) => d.id), [1, 2]);
+
+  // A newer code replaces one not used yet.
+  const first = await laptop.showCode();
+  await laptop.showCode();
+  await assert.rejects(real.askToAdd(first.code), /expired or was already used/);
+  await laptop.cancelCode();
+  assert.deepEqual(await laptop.codeAnswered(), { state: 'over' });
+});
+
+test('a computer removes itself and deletes what it holds; the last one stays', async () => {
+  await desktop.removeDevice(2);
+  assert.match(desktop.snapshot().removed, /^This computer was removed from your Mohur account/);
+  assert.deepEqual(desktop.snapshot().convs, {});
+  await assert.rejects(laptop.removeDevice(1), /This is your only device, so it stays/);
+  await laptop.syncContacts();
+  assert.deepEqual(devicesOf(laptop, AYLIN), [1]);
+  await assert.rejects(laptop.removeDevice(2), /not on your account/);
+  // What the desktop sent before it was removed still opens at Kamran's,
+  // and does not bring it back.
+  await kamran.syncContacts(true);
+  await kamran.pollOnce();
+  assert.equal(texts(kamran, AYLIN).at(-1), 'in:and back');
+  assert.deepEqual(devicesOf(kamran, AYLIN), [1]);
+  await kamran.sendText(AYLIN, 'just the laptop');
+  await laptop.pollOnce();
+  assert.equal(texts(laptop, KAMRAN).at(-1), 'in:just the laptop');
+  // With sessions with every device, and no other device of one's own, a
+  // message takes no keys from anyone.
+  const keysLeft = async (e) => (await e.api('GET', '/api/v1/prekeys')).count;
+  const [mine, his] = [await keysLeft(laptop), await keysLeft(kamran)];
+  await laptop.sendText(KAMRAN, 'no copies to make');
+  await kamran.pollOnce();
+  assert.equal(texts(kamran, AYLIN).at(-1), 'in:no copies to make');
+  assert.deepEqual([await keysLeft(laptop), await keysLeft(kamran)], [mine, his]);
+});

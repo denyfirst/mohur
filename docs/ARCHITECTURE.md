@@ -95,8 +95,8 @@ notice; a device without a valid certificate is refused outright.
 
 The server keeps up to five devices per person, each with its own
 certificate, keys and waiting mail. The decisions behind this are in
-[design/devices.md](design/devices.md); the app's side of it is not built
-yet.
+[design/devices.md](design/devices.md). The app's engine does its part, as
+"In the app" below says; its window does not show it yet.
 
 The first device joins with the admin's invite. Further ones are added by the
 person, with a link code:
@@ -136,6 +136,41 @@ When a removed device next signs in with its key, the server answers 410 with
 when. This happens whatever the organization chose for people who leave, as a
 removed device is lost, stolen or replaced. Any other key gets the refusal it
 got before.
+
+### In the app
+
+- **Pins are a set.** The app pins each device of a person by number,
+  with the identity key its certificate names. A number is never given to
+  two devices, so a known number with another key is refused. A person has
+  at most five pinned devices.
+- **The directory decides the set.** A device the directory no longer
+  lists gets nothing more. Its number, key and session are kept, the latest
+  100 per person, so what it sent before still opens; only the directory
+  brings it back, and only with the key it had. This computer stays in its
+  own set until its server says it was removed.
+- **Every device gets each message.** The app encrypts a message for every
+  device of the recipient, and a copy, naming the recipient, for each of the
+  sender's other devices, and sends them in one request. A copy shows there
+  as sent, and its file is fetched from the server. Receipts go to the other
+  person only. When the server says the recipient's devices changed, the app
+  reads the directory again and tries once more.
+- **Reads and blocks are passed on.** Messages read on one device, and
+  someone blocked or unblocked there, go to the person's other devices,
+  encrypted like messages. What another device passes on must name someone
+  else, and be one of those kinds; anything else is dropped.
+- **Additions are told of.** A device someone added shows as one line in
+  the conversation with them, if there is one: "Aylin added a device. It was
+  confirmed by alpha.denyfirst.dev." A device added to one's own account
+  shows as a notice on the person's other devices, except the one that
+  approved it and those added before a device joined. The notice goes with
+  its device.
+- **Adding a computer.** The device that shows the code keeps it in memory
+  only. Both computers work out a six-digit number from the code and the new
+  computer's two public keys (SHA-256 over `mohur/link-number/v1` and those
+  fields, as signatures frame them). A computer that spent the code first
+  sent other keys, so the numbers differ, and the real new computer is
+  refused. The new computer takes only a certificate from its own
+  organization for its own two keys.
 
 ## Leaving
 
@@ -283,7 +318,9 @@ copied it, and a saved file stays where it was saved.
   the conversation. Only the vault holds its key, and the copy is checked by
   hash and GCM tag like a received file. A copy can be saved for 30 days, as
   long as the recipient's server keeps the file, and is deleted with its
-  message, after those 30 days, or when a removed app erases. The app sweeps
+  message, after those 30 days, or when a removed app erases. The sender's
+  other devices fetch it from their own server, which keeps it for them as
+  long. The app sweeps
   the folder as it starts, every ten minutes and when its organization's time
   for messages gets shorter, and deletes anything in it that is not a copy it
   still offers.

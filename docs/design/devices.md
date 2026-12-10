@@ -2,9 +2,9 @@
 
 Proposed on 10 December 2026. This is the first half of step 5 in the
 [product plan](../PRODUCT-PLAN.md); a phone app is the second half. The
-server's part is built, as "A person's devices" in
-[ARCHITECTURE.md](../ARCHITECTURE.md) describes; the app's is not yet. Once it
-is, ARCHITECTURE.md takes over what this document decides.
+server's part and the app's engine are built, as "A person's devices" in
+[ARCHITECTURE.md](../ARCHITECTURE.md) describes; the app's window is not yet.
+Once it is, ARCHITECTURE.md takes over what this document decides.
 
 ## What a device is
 
@@ -161,7 +161,8 @@ the design could have. Leaving it out also keeps the protocol as it is.
   identity key and issue time.
 - Device numbers are never reused. So a known number with a different key is
   refused, as an older certificate is refused today.
-- A device that leaves the list is dropped from the pins, with its sessions.
+- A device that leaves the list gets nothing more. Its key and session stay,
+  so what it sent before still opens, and only the list brings it back.
 
 ### 7. The server
 
