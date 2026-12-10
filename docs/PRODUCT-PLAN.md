@@ -31,4 +31,5 @@ The research phase built 26 separate synthetic studies. They are in history
 2. Windows installer for the app, signed, with signed updates.
 3. Offboarding in one click with a notice to partners, and retention settings.
 4. Signed prekey rotation and a server-side delivery queue.
-5. Several devices per person, then a mobile app.
+5. Several devices per person ([design](design/devices.md)), then a mobile
+   app.
