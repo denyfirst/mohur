@@ -7,6 +7,11 @@ export const ContextOrg = 'mohur/org/v1';
 export const ContextDevice = 'mohur/device/v1';
 export const ContextSession = 'mohur/session/v1';
 export const ContextLeft = 'mohur/left/v1';
+// ContextLink signs a person's approval of a computer they add, with the
+// sign-in key of the device that approves it.
+export const ContextLink = 'mohur/link/v1';
+// ContextLinkNumber names the number both computers show while one is added.
+const ContextLinkNumber = 'mohur/link-number/v1';
 
 export const b64 = (buf) => Buffer.from(buf).toString('base64url');
 
@@ -113,6 +118,15 @@ export function checkDeparture(d, orgKey, domain) {
   } catch {
     return false;
   }
+}
+
+// linkNumber is the six-digit number a link code and the keys sent with it
+// give, worked out the same way on both computers. Someone who overheard the
+// code and spent it first sent other keys, and the numbers differ; the real
+// new computer is then refused.
+export function linkNumber(code, identityKey, authKey) {
+  const h = crypto.createHash('sha256').update(signedBytes(ContextLinkNumber, code, identityKey, authKey)).digest();
+  return String(h.readUInt32BE(0) % 1000000).padStart(6, '0');
 }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
