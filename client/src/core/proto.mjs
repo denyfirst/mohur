@@ -123,7 +123,8 @@ export function checkDeparture(d, orgKey, domain) {
 // linkNumber is the six-digit number a link code and the keys sent with it
 // give, worked out the same way on both computers. Someone who overheard the
 // code and spent it first sent other keys, and the numbers differ; the real
-// new computer is then refused.
+// new computer is then refused. Both keys are public halves, the identity key
+// and the sign-in key the certificate will name: nothing secret is hashed.
 export function linkNumber(code, identityKey, authKey) {
   const h = crypto.createHash('sha256').update(signedBytes(ContextLinkNumber, code, identityKey, authKey)).digest();
   return String(h.readUInt32BE(0) % 1000000).padStart(6, '0');
