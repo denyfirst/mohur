@@ -22,9 +22,16 @@ import (
 const (
 	ContextOrg     = "mohur/org/v1"
 	ContextDevice  = "mohur/device/v1"
-	ContextFed     = "mohur/fed/v1"
 	ContextSession = "mohur/session/v1"
 	ContextLeft    = "mohur/left/v1"
+	// ContextFed signs federation requests. It became v2 with several devices
+	// per person, so a server from before them cannot check a newer server's
+	// requests and refuses them, instead of reading only one device of each
+	// person.
+	ContextFed = "mohur/fed/v2"
+	// ContextFedV1 is what servers before several devices signed with. It is
+	// checked only to tell such a server that it must update.
+	ContextFedV1 = "mohur/fed/v1"
 )
 
 // ErrInvalid is returned for any value that fails validation. Callers never

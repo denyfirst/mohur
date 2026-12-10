@@ -27,6 +27,23 @@ const (
 	hSig   = "Mohur-Signature"
 )
 
+// hFed is on every federation answer of a server that signs under
+// proto.ContextFed (v2, several devices per person). A refusal without it
+// comes from an older server, which cannot check our signatures: its admin
+// must update Mohur, and our mail for it waits until then.
+const (
+	hFed       = "Mohur-Fed"
+	fedVersion = "2"
+)
+
+// fedRoute marks a federation answer as this version's.
+func fedRoute(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(hFed, fedVersion)
+		h(w, r)
+	}
+}
+
 const maxFedBody = 2 * proto.MaxEnvelopesSend * proto.MaxBody
 
 func fedFields(method, path, from, to, at, nonce string, bodyHash []byte) []string {
@@ -54,6 +71,9 @@ type fedError struct {
 	partner string
 	status  int
 	msg     string
+	// older is set when the partner refused us without saying it signs
+	// as we do: it runs Mohur from before several devices.
+	older bool
 }
 
 func (e *fedError) Error() string {
@@ -63,6 +83,34 @@ func (e *fedError) Error() string {
 func unreachablePerson(err error) bool {
 	var fe *fedError
 	return errors.As(err, &fe) && fe.status == http.StatusNotFound
+}
+
+// partnerOlder reports whether a partner refused us because it runs an older
+// Mohur. Such a refusal is waitable: the mail goes once its admin updates.
+func partnerOlder(err error) bool {
+	var fe *fedError
+	return errors.As(err, &fe) && fe.older
+}
+
+// answered records what a partner's answer says of its version: the Partners
+// page says which partners must update Mohur.
+func (s *Server) answered(domain string, resp *http.Response) bool {
+	older := resp.StatusCode == http.StatusForbidden && resp.Header.Get(hFed) != fedVersion
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if older {
+		s.older[domain] = true
+	} else {
+		delete(s.older, domain)
+	}
+	return older
+}
+
+// mustUpdate reports whether a partner's last answer came from an older Mohur.
+func (s *Server) mustUpdate(domain string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.older[domain]
 }
 
 // localError is a failure on this server before anything reached the partner,
@@ -119,10 +167,11 @@ func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path s
 		return err
 	}
 	defer resp.Body.Close()
+	older := s.answered(c.Domain, resp)
 	if resp.StatusCode != http.StatusOK {
 		var p Problem
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&p)
-		return &fedError{partner: c.Domain, status: resp.StatusCode, msg: p.Error}
+		return &fedError{partner: c.Domain, status: resp.StatusCode, msg: p.Error, older: older}
 	}
 	if out == nil {
 		return nil
@@ -146,7 +195,7 @@ func (s *Server) forward(ctx context.Context, c store.Connection, envs []proto.E
 		return err
 	}
 	for _, id := range sent {
-		_ = s.st.DeleteBlob(id)
+		_ = s.st.ReleaseBlob(id)
 	}
 	return nil
 }
@@ -185,8 +234,9 @@ func (s *Server) putBlob(ctx context.Context, c store.Connection, id string) err
 		return err
 	}
 	defer resp.Body.Close()
+	older := s.answered(c.Domain, resp)
 	if resp.StatusCode != http.StatusOK {
-		return &fedError{partner: c.Domain, status: resp.StatusCode, msg: "a file was refused"}
+		return &fedError{partner: c.Domain, status: resp.StatusCode, msg: "a file was refused", older: older}
 	}
 	return nil
 }
@@ -213,9 +263,28 @@ func (s *Server) fedHeaders(r *http.Request) (fedRequest, bool) {
 	return f, true
 }
 
-func (s *Server) fedSigned(r *http.Request, f fedRequest, key ed25519.PublicKey, bodyHash []byte) bool {
+// fedSigned checks a request's signature and that its nonce is new. A request
+// signed the way servers before several devices sign is not taken; older
+// reports it, so the sender can be told to update instead of only refused.
+func (s *Server) fedSigned(r *http.Request, f fedRequest, key ed25519.PublicKey, bodyHash []byte) (ok, older bool) {
 	o, _, _ := s.org()
-	return proto.Verify(key, f.sig, proto.ContextFed, fedFields(r.Method, f.path, f.from, o.Domain, f.at, f.nonce, bodyHash)...) && s.st.FreshNonce(f.nonce)
+	fields := fedFields(r.Method, f.path, f.from, o.Domain, f.at, f.nonce, bodyHash)
+	if proto.Verify(key, f.sig, proto.ContextFed, fields...) {
+		return s.st.FreshNonce(f.nonce), false
+	}
+	return false, proto.Verify(key, f.sig, proto.ContextFedV1, fields...)
+}
+
+// refuseSigned answers a request whose signature did not check. An older
+// server hears 503, so it keeps its mail and tries again, with words for its
+// admin; anyone else is refused.
+func (s *Server) refuseSigned(w http.ResponseWriter, older bool) {
+	if older {
+		o, _, _ := s.org()
+		fail(w, http.StatusServiceUnavailable, o.Name+" ("+o.Domain+") runs a newer version of Mohur. Update Mohur on this server to keep writing with them; messages for them wait here until then.")
+		return
+	}
+	fail(w, http.StatusForbidden, "Refused.")
 }
 
 // fedConnect receives a connection request. The sender is not yet known, so
@@ -238,8 +307,8 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	key, _ := proto.PublicKey(doc.Key)
 	h := sha256.Sum256(body)
-	if !s.fedSigned(r, f, key, h[:]) {
-		fail(w, http.StatusForbidden, "Refused.")
+	if ok, older := s.fedSigned(r, f, key, h[:]); !ok {
+		s.refuseSigned(w, older)
 		return
 	}
 	c, err := s.st.Asked(doc)
@@ -279,8 +348,8 @@ func (s *Server) fed(h func(http.ResponseWriter, *http.Request, store.Connection
 			return
 		}
 		hash := sha256.Sum256(body)
-		if !s.fedSigned(r, f, key, hash[:]) {
-			fail(w, http.StatusForbidden, "Refused.")
+		if ok, older := s.fedSigned(r, f, key, hash[:]); !ok {
+			s.refuseSigned(w, older)
 			return
 		}
 		h(w, r, c, body)
@@ -398,11 +467,13 @@ func (s *Server) fedDeliver(w http.ResponseWriter, _ *http.Request, c store.Conn
 	for _, e := range in.Envelopes {
 		// The partner says when its server took the message. Mail that waited
 		// there for us to be reachable waits here only for the rest of its
-		// 30 days, and mail whose time is over is taken and dropped.
+		// 30 days, and mail whose time is over is taken and dropped. So is
+		// mail for a device that was removed: the partner cannot know yet,
+		// and its next directory read leaves the device out.
 		sent := time.Unix(e.Time, 0)
 		e.Time = s.now().Unix()
 		err := s.st.Enqueue(e, sent)
-		if errors.Is(err, store.ErrExpired) {
+		if errors.Is(err, store.ErrExpired) || errors.Is(err, store.ErrNoDevice) {
 			continue
 		}
 		if err != nil {
@@ -454,9 +525,9 @@ func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
-	if !s.fedSigned(r, f, key, h.Sum(nil)) {
+	if ok, older := s.fedSigned(r, f, key, h.Sum(nil)); !ok {
 		_ = s.st.DeleteBlob(b.ID)
-		fail(w, http.StatusForbidden, "Refused.")
+		s.refuseSigned(w, older)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})

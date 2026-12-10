@@ -63,6 +63,10 @@ const (
 	gateCut    // every request is cut off, as by a network that is down
 	gateBusy   // every request gets 503
 	gateRefuse // every request gets 403, as when a signature is not taken
+	// gateOld answers federation as a server from before several devices:
+	// it cannot check our signatures, so every request is refused, and its
+	// answers do not say Mohur-Fed: 2. Its other pages work.
+	gateOld
 )
 
 func newLab(t *testing.T) *lab {
@@ -142,8 +146,14 @@ func (l *lab) start(domain string) *org {
 			fail(w, http.StatusServiceUnavailable, "Busy.")
 			return
 		case gateRefuse:
+			w.Header().Set(hFed, fedVersion)
 			fail(w, http.StatusForbidden, "Refused.")
 			return
+		case gateOld:
+			if strings.HasPrefix(r.URL.Path, "/fed/") {
+				fail(w, http.StatusForbidden, "Refused.")
+				return
+			}
 		}
 		h.ServeHTTP(w, r)
 	})

@@ -190,7 +190,7 @@ func TestMailThatWaitedOnTheWayWaitsOnlyTheRest(t *testing.T) {
 	}
 	const day = 24 * time.Hour
 	enqueue := func(id string, sent time.Time) error {
-		return s.Enqueue(proto.Envelope{ID: id, From: "kamran@beta.test", To: "aylin@alpha.test", ToDevice: p.Device.ID,
+		return s.Enqueue(proto.Envelope{ID: id, From: "kamran@beta.test", To: "aylin@alpha.test", ToDevice: p.Devices[0].ID,
 			Type: proto.TypeWhisper, Body: "c2VhbGVk"}, sent)
 	}
 	if err := enqueue("waited", now.Add(-29*day)); err != nil {
@@ -205,7 +205,7 @@ func TestMailThatWaitedOnTheWayWaitsOnlyTheRest(t *testing.T) {
 	ids := func(at time.Time) []string {
 		t.Helper()
 		now = at
-		envs, err := s.Inbox("aylin", p.Device.ID, 100)
+		envs, err := s.Inbox("aylin", p.Devices[0].ID, 100)
 		if err != nil {
 			t.Fatal(err)
 		}

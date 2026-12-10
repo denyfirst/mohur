@@ -376,9 +376,13 @@ func prepareCopy(path, blobDir string, r *Restored) (map[string]bool, error) {
 			if err := json.Unmarshal(v, &p); err != nil {
 				return err
 			}
-			if p.Device != nil && len(p.Device.PreKeys) > 0 {
-				r.PreKeys += len(p.Device.PreKeys)
-				p.Device.PreKeys = nil
+			n := 0
+			for i := range p.Devices {
+				n += len(p.Devices[i].PreKeys)
+				p.Devices[i].PreKeys = nil
+			}
+			if n > 0 {
+				r.PreKeys += n
 				changed = append(changed, p)
 			}
 			return nil

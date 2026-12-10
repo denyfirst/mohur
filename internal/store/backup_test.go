@@ -172,7 +172,11 @@ func TestOnlyAWholeCopyIsACopy(t *testing.T) {
 func TestRestorePutsTheCopyBackAndKeepsTheDatabaseItReplaced(t *testing.T) {
 	s, keyFile, _ := setUpAdmin(t, "a long enough admin password")
 	dir := filepath.Dir(keyFile)
-	joinWithPreKeys(t, s, "aylin", 5)
+	aylin := joinWithPreKeys(t, s, "aylin", 5)
+	// A second device, with two prekeys of its own.
+	if _, err := s.AddDevice("aylin", aylin.Devices[0].ID, joinOther(2), func(*proto.DeviceCert) {}); err != nil {
+		t.Fatal(err)
+	}
 	putBlob(t, s, blobID("kept"))
 	putBlob(t, s, blobID("fetched-later"))
 	copyPath := writeCopy(t, s)
@@ -196,7 +200,7 @@ func TestRestorePutsTheCopyBackAndKeepsTheDatabaseItReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Org.Domain != "alpha.e2e.test" || r.PreKeys != 5 || r.Gone != 1 || r.Unknown != 1 {
+	if r.Org.Domain != "alpha.e2e.test" || r.PreKeys != 7 || r.Gone != 1 || r.Unknown != 1 {
 		t.Fatalf("restored %+v", r)
 	}
 	if want := filepath.Join(dir, "mohur.db.before-restore-20261203T120000Z"); r.Before != want {
@@ -219,7 +223,7 @@ func TestRestorePutsTheCopyBackAndKeepsTheDatabaseItReplaced(t *testing.T) {
 		t.Fatal("a sign-in with a wrong code worked")
 	}
 	p, err := back.Person("aylin")
-	if err != nil || p.Device == nil || len(p.Device.PreKeys) != 0 {
+	if err != nil || len(p.Devices) != 2 || len(p.Devices[0].PreKeys) != 0 || len(p.Devices[1].PreKeys) != 0 {
 		t.Fatalf("aylin after the restore: %+v, %v", p, err)
 	}
 	if _, err := back.Person("murad"); !errors.Is(err, ErrNotFound) {

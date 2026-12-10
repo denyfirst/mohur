@@ -72,15 +72,20 @@ func (s *Server) leftFor(username string, c store.Connection) bool {
 	return err == nil && slices.Contains(d.Partners, c.Domain)
 }
 
-// removedDevice answers the last device of a person who left, once it signs
-// the sign-in challenge with the key it had: it alone is told, plainly, that
-// it was removed, and when. It reports false for any other device.
+// removedDevice answers a device a person had when they left, once it signs
+// the sign-in challenge with the key it had: each of them, and nothing else,
+// is told plainly that it was removed, and when. It reports false for any
+// other device.
 func (s *Server) removedDevice(w http.ResponseWriter, user, domain, address string, device uint32, nonce, sig string) bool {
 	d, err := s.st.Departure(user)
-	if err != nil || d.AuthKey == "" || d.Device != device {
+	if err != nil {
 		return false
 	}
-	auth, err := proto.PublicKey(d.AuthKey)
+	gone := d.GoneDevice(device)
+	if gone == nil {
+		return false
+	}
+	auth, err := proto.PublicKey(gone.AuthKey)
 	if err != nil || !proto.Verify(auth, sig, proto.ContextSession, domain, address, strconv.FormatUint(uint64(device), 10), nonce) {
 		return false
 	}

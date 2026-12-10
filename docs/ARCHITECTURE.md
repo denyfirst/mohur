@@ -259,12 +259,16 @@ build the same bytes; there is no JSON canonicalization.
 |---|---|---|
 | `mohur/org/v1` | domain, name, server, key | organization key |
 | `mohur/device/v1` | address, name, device id, identity key, auth key, issued | organization key |
-| `mohur/fed/v1` | method, path, from, to, time, nonce, SHA-256 of body | organization key |
+| `mohur/fed/v2` | method, path, from, to, time, nonce, SHA-256 of body | organization key |
 | `mohur/session/v1` | domain, address, device id, nonce | device auth key |
 | `mohur/left/v1` | address, name, day left (Unix seconds) | organization key |
 
 Federation requests older than five minutes, or with a nonce already seen, are
-refused.
+refused. Servers from before several devices per person signed under
+`mohur/fed/v1`. Such a request is answered with 503 and words that ask its
+admin to update, so that server keeps its mail and tries again; every
+federation answer carries `Mohur-Fed: 2`, and a refusal without it tells a
+server that its partner must update.
 
 ## Blocking and reports
 

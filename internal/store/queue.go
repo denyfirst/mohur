@@ -39,8 +39,11 @@ func (s *Store) Enqueue(e proto.Envelope, sent time.Time) error {
 	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, user)
-		if err != nil || p.Device == nil || p.Device.ID != e.ToDevice {
+		if err != nil || p.State != Active {
 			return ErrNotFound
+		}
+		if p.Device(e.ToDevice) == nil {
+			return ErrNoDevice
 		}
 		b, err := tx.Bucket(bucketQueue).CreateBucketIfNotExists([]byte(user))
 		if err != nil {
@@ -87,8 +90,9 @@ func (s *Store) Inbox(user string, device uint32, limit int) ([]proto.Envelope, 
 	return out, err
 }
 
-// Ack deletes delivered envelopes by id.
-func (s *Store) Ack(user string, ids []string) error {
+// Ack deletes delivered envelopes by id. A device acknowledges only its own:
+// an id of an envelope for another of the person's devices is ignored.
+func (s *Store) Ack(user string, device uint32, ids []string) error {
 	want := map[string]bool{}
 	for _, id := range ids {
 		want[id] = true
@@ -101,7 +105,7 @@ func (s *Store) Ack(user string, ids []string) error {
 		var drop [][]byte
 		err := b.ForEach(func(k, v []byte) error {
 			var q queued
-			if json.Unmarshal(v, &q) == nil && want[q.Env.ID] {
+			if json.Unmarshal(v, &q) == nil && want[q.Env.ID] && q.Env.ToDevice == device {
 				drop = append(drop, append([]byte(nil), k...))
 			}
 			return nil
@@ -125,6 +129,10 @@ type Blob struct {
 	From    string `json:"from"`
 	Size    int64  `json:"size"`
 	Created int64  `json:"created"`
+	// Own means the sender's other devices were sent this file too, so it
+	// stays here after it reached its recipient, until the sweep takes it
+	// QueueLifetime after it came.
+	Own bool `json:"own,omitempty"`
 }
 
 // PutBlob stores up to proto.MaxBlob bytes from r as a blob for a recipient.
@@ -183,6 +191,47 @@ func (s *Store) OpenBlob(id string) (*os.File, error) {
 		return nil, ErrRefused
 	}
 	return s.blobs.Open(id)
+}
+
+// KeepForSender marks a blob as sent to its sender's other devices too, so it
+// is not deleted once its recipient has it.
+func (s *Store) KeepForSender(id string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b, err := get[Blob](tx, bucketBlobs, id)
+		if err != nil || b.Own {
+			return err
+		}
+		b.Own = true
+		return put(tx, bucketBlobs, id, b)
+	})
+}
+
+// ReleaseBlob deletes a blob its recipient no longer needs, unless the
+// sender's other devices still may fetch it. Like DeleteBlob, it is not an
+// error when the blob is already gone.
+func (s *Store) ReleaseBlob(id string) error {
+	if !proto.ID(id) {
+		return ErrRefused
+	}
+	gone := false
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		b, err := get[Blob](tx, bucketBlobs, id)
+		if errors.Is(err, ErrNotFound) {
+			gone = true
+			return nil
+		}
+		if err != nil || b.Own {
+			return err
+		}
+		gone = true
+		return tx.Bucket(bucketBlobs).Delete([]byte(id))
+	})
+	if err == nil && gone {
+		if rerr := s.blobs.Remove(id); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			err = rerr
+		}
+	}
+	return err
 }
 
 // DeleteBlob removes a blob.

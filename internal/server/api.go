@@ -36,7 +36,7 @@ func (s *Server) client(h func(http.ResponseWriter, *http.Request, clientSession
 		}
 		// A removed or reset person loses access at once, not at token expiry.
 		p, err := s.st.Person(c.user)
-		if err != nil || p.State != store.Active || p.Device == nil || p.Device.ID != c.device {
+		if err != nil || p.State != store.Active || p.Device(c.device) == nil {
 			fail(w, http.StatusUnauthorized, "This device is no longer part of the organization.")
 			return
 		}
@@ -119,8 +119,9 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	}
 	s.changed()
 	s.tellPartners("")
-	s.log.Info("device joined", "person", p.Username, "device", p.Device.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"cert": p.Device.Cert})
+	d := p.Devices[0]
+	s.log.Info("device joined", "person", p.Username, "device", d.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"cert": d.Cert})
 }
 
 func (s *Server) sessionChallenge(w http.ResponseWriter, r *http.Request) {
@@ -173,17 +174,18 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, store.ErrNotFound) && s.removedDevice(w, user, domain, in.Address, in.Device, in.Nonce, in.Sig) {
 		return
 	}
-	if err != nil || p.State != store.Active || p.Device == nil || p.Device.ID != in.Device {
+	dev := p.Device(in.Device)
+	if err != nil || p.State != store.Active || dev == nil {
 		fail(w, http.StatusUnauthorized, "This device is no longer part of the organization.")
 		return
 	}
-	auth, err := proto.PublicKey(p.Device.Cert.AuthKey)
+	auth, err := proto.PublicKey(dev.Cert.AuthKey)
 	if err != nil || !proto.Verify(auth, in.Sig, proto.ContextSession, domain, in.Address, strconv.FormatUint(uint64(in.Device), 10), in.Nonce) {
 		fail(w, http.StatusUnauthorized, "Refused.")
 		return
 	}
 	// Only a signed-in device records its version, and only when it changed.
-	if p.Device.App != app && s.st.SetDeviceApp(user, in.Device, app) != nil {
+	if dev.App != app && s.st.SetDeviceApp(user, in.Device, app) != nil {
 		fail(w, http.StatusUnauthorized, "This device is no longer part of the organization.")
 		return
 	}
@@ -200,7 +202,8 @@ type orgView struct {
 	Key    string `json:"key"`
 }
 
-// localPeople is this organization's directory: everyone with a device.
+// localPeople is this organization's directory: everyone with a device, and
+// each with all of their devices, oldest first.
 func (s *Server) localPeople() []proto.Person {
 	return s.directoryWhere(func(string) bool { return true })
 }
@@ -215,9 +218,14 @@ func (s *Server) directoryWhere(include func(username string) bool) []proto.Pers
 	people, _ := s.st.People()
 	out := []proto.Person{}
 	for _, p := range people {
-		if p.State == store.Active && p.Device != nil && include(p.Username) {
-			out = append(out, proto.Person{Address: p.Device.Cert.Address, Name: p.Name, Devices: []proto.DeviceCert{p.Device.Cert}})
+		if p.State != store.Active || len(p.Devices) == 0 || !include(p.Username) {
+			continue
 		}
+		certs := make([]proto.DeviceCert, 0, len(p.Devices))
+		for _, d := range p.Devices {
+			certs = append(certs, d.Cert)
+		}
+		out = append(out, proto.Person{Address: certs[0].Address, Name: p.Name, Devices: certs})
 	}
 	return out
 }
@@ -268,14 +276,18 @@ func checkDirectory(c store.Connection, got []proto.Person) []proto.Person {
 			continue
 		}
 		name, ok := proto.DisplayName(p.Name)
-		if !ok || len(p.Devices) == 0 || len(p.Devices) > 8 {
+		if !ok || len(p.Devices) == 0 || len(p.Devices) > proto.MaxDevices {
 			continue
 		}
+		// Each device of a person once, each certified by the partner for
+		// that person; one bad device drops the person, not just the device.
 		good := true
+		seen := map[uint32]bool{}
 		for _, d := range p.Devices {
-			if d.Check(key, c.Domain) != nil || d.Address != p.Address {
+			if d.Check(key, c.Domain) != nil || d.Address != p.Address || seen[d.Device] {
 				good = false
 			}
+			seen[d.Device] = true
 		}
 		if good {
 			valid = append(valid, proto.Person{Address: p.Address, Name: name, Devices: p.Devices})
@@ -397,7 +409,8 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 	}
 	o, _, _ := s.org()
 	me, err := s.st.Person(c.user)
-	if err != nil || me.Device == nil {
+	dev := me.Device(c.device)
+	if err != nil || dev == nil {
 		fail(w, http.StatusUnauthorized, "Sign in again.")
 		return
 	}
@@ -410,10 +423,17 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 			fail(w, http.StatusBadRequest, "Refused.")
 			return
 		}
-		e.ID, e.From, e.FromDevice, e.FromCert, e.Time = randomID(), from, c.device, me.Device.Cert, s.now().Unix()
+		e.ID, e.From, e.FromDevice, e.FromCert, e.Time = randomID(), from, c.device, dev.Cert, s.now().Unix()
+		// A copy for one of the sender's other devices carries the files of
+		// the message it copies; they were uploaded for its recipient.
+		own := e.To == from
+		if own && e.ToDevice == c.device {
+			fail(w, http.StatusBadRequest, "Refused.")
+			return
+		}
 		for _, id := range e.Blobs {
 			b, err := s.st.Blob(id)
-			if err != nil || b.From != from || b.To != e.To {
+			if err != nil || b.From != from || (b.To != e.To && !own) {
 				fail(w, http.StatusBadRequest, "An attached file is missing. Send it again.")
 				return
 			}
@@ -428,6 +448,29 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 			remote[domain] = append(remote[domain], e)
 		}
 		ids[i] = e.ID
+	}
+	// Every local envelope must be for a device its recipient has now, or the
+	// app is told to read the directory again; it is checked before anything
+	// is sent, so no part of a message goes out alone.
+	for _, e := range local {
+		user, _, _ := proto.Address(e.To)
+		if p, err := s.st.Person(user); err != nil || p.State != store.Active || p.Device(e.ToDevice) == nil {
+			fail(w, http.StatusConflict, "That person's devices changed. Try again.")
+			return
+		}
+	}
+	// Files sent to one's own other devices stay after the recipient has
+	// them, until they are QueueLifetime old.
+	for _, e := range local {
+		if e.To != from {
+			continue
+		}
+		for _, id := range e.Blobs {
+			if s.st.KeepForSender(id) != nil {
+				fail(w, http.StatusBadRequest, "An attached file is missing. Send it again.")
+				return
+			}
+		}
 	}
 	for domain, envs := range remote {
 		conn, err := s.st.Connection(domain)
@@ -475,8 +518,11 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 		}
 	}
 	for _, e := range local {
-		if err := s.st.Enqueue(e, s.now()); err != nil {
-			fail(w, http.StatusConflict, "That person's device changed. Try again.")
+		// A device removed since the check above simply misses this message.
+		if err := s.st.Enqueue(e, s.now()); errors.Is(err, store.ErrNoDevice) {
+			continue
+		} else if err != nil {
+			fail(w, http.StatusConflict, "That person's devices changed. Try again.")
 			return
 		}
 		user, _, _ := proto.Address(e.To)
@@ -523,7 +569,7 @@ func (s *Server) ack(w http.ResponseWriter, r *http.Request, c clientSession) {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
-	if err := s.st.Ack(c.user, in.IDs); err != nil {
+	if err := s.st.Ack(c.user, c.device, in.IDs); err != nil {
 		fail(w, http.StatusInternalServerError, "Refused.")
 		return
 	}
@@ -574,7 +620,10 @@ func (s *Server) blobDownload(w http.ResponseWriter, r *http.Request, c clientSe
 	o, _, _ := s.org()
 	id := r.PathValue("id")
 	b, err := s.st.Blob(id)
-	if err != nil || b.To != c.user+"@"+o.Domain {
+	me := c.user + "@" + o.Domain
+	// The recipient may fetch a file, and so may the sender's other devices
+	// when it was sent to them too.
+	if err != nil || (b.To != me && (b.From != me || !b.Own)) {
 		fail(w, http.StatusNotFound, "That file is no longer available.")
 		return
 	}
@@ -593,11 +642,12 @@ func (s *Server) blobDownload(w http.ResponseWriter, r *http.Request, c clientSe
 
 func (s *Server) prekeyCount(w http.ResponseWriter, _ *http.Request, c clientSession) {
 	p, err := s.st.Person(c.user)
-	if err != nil || p.Device == nil {
+	d := p.Device(c.device)
+	if err != nil || d == nil {
 		fail(w, http.StatusUnauthorized, "Sign in again.")
 		return
 	}
 	// The ids of the signed pair let an app see that a restored copy holds an
 	// older pair, and offer its current one again.
-	writeJSON(w, http.StatusOK, map[string]any{"count": len(p.Device.PreKeys), "signed": p.Device.SignedPreKey.ID, "kyber": p.Device.KyberPreKey.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(d.PreKeys), "signed": d.SignedPreKey.ID, "kyber": d.KyberPreKey.ID})
 }

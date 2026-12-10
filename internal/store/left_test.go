@@ -64,9 +64,9 @@ func TestRemovingSomeoneWhoJoinedKeepsTheirDepartureForGood(t *testing.T) {
 		t.Fatalf("removed: %v, left %v", err, left)
 	}
 	want := Departure{Username: "aylin", Name: "Aylin Məmmədova", Left: at.Unix(), By: "admin",
-		Partners: []string{"beta.e2e.test", "gamma.e2e.test"}, Device: aylin.Device.ID, AuthKey: "auth-of-aylin"}
+		Partners: []string{"beta.e2e.test", "gamma.e2e.test"}, Devices: []GoneDevice{{ID: aylin.Devices[0].ID, AuthKey: "auth-of-aylin"}}}
 	if d.Username != want.Username || d.Name != want.Name || d.Left != want.Left || d.By != want.By || !slices.Equal(d.Partners, want.Partners) ||
-		d.Device != want.Device || d.AuthKey != want.AuthKey {
+		!slices.Equal(d.Devices, want.Devices) {
 		t.Fatalf("departure %+v, want %+v", d, want)
 	}
 	if stored, err := s.Departure("aylin"); err != nil || stored.Name != want.Name || !slices.Equal(stored.Partners, want.Partners) {
@@ -104,7 +104,7 @@ func TestRemovingSomeoneWhoJoinedKeepsTheirDepartureForGood(t *testing.T) {
 	}
 	s.SetClock(func() time.Time { return at.Add(time.Hour) })
 	d, left, err = s.Remove("murad", "rash")
-	if err != nil || !left || d.Name != "Murad" || d.AuthKey != "" || d.Device != 0 || d.By != "rash" ||
+	if err != nil || !left || d.Name != "Murad" || len(d.Devices) != 0 || d.By != "rash" ||
 		!slices.Equal(d.Partners, []string{"beta.e2e.test", "omega.e2e.test"}) {
 		t.Fatalf("after a reset: %+v, left %v, %v", d, left, err)
 	}

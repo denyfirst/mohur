@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"sort"
 
@@ -24,16 +25,51 @@ type Departure struct {
 	// Partners are the partners who could write with them when they left,
 	// the only ones told.
 	Partners []string `json:"partners,omitempty"`
-	// Device and AuthKey are the device they last had, so that it alone can
-	// be told it was removed.
-	Device  uint32 `json:"device,omitempty"`
-	AuthKey string `json:"authKey,omitempty"`
+	// Devices are the devices they had when they left, so that each of them,
+	// and nothing else, can be told it was removed.
+	Devices []GoneDevice `json:"devices,omitempty"`
 	// Erase is whether, as the organization chose when they left, their app
 	// deletes what it holds. A later choice does not change it.
 	Erase bool `json:"erase,omitempty"`
 }
 
-// Remove takes a person out of the organization: their device, invites,
+// GoneDevice is a device that was removed: its number and the public key it
+// signs in with, by which it alone can learn so.
+type GoneDevice struct {
+	ID      uint32 `json:"id"`
+	AuthKey string `json:"authKey"`
+}
+
+// UnmarshalJSON also reads a departure recorded before several devices, which
+// kept its one device as "device" and "authKey".
+func (d *Departure) UnmarshalJSON(b []byte) error {
+	type plain Departure
+	var v struct {
+		plain
+		Device  uint32 `json:"device"`
+		AuthKey string `json:"authKey"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*d = Departure(v.plain)
+	if v.AuthKey != "" && len(d.Devices) == 0 {
+		d.Devices = []GoneDevice{{ID: v.Device, AuthKey: v.AuthKey}}
+	}
+	return nil
+}
+
+// GoneDevice returns the departed device with this number, or nil.
+func (d *Departure) GoneDevice(id uint32) *GoneDevice {
+	for i := range d.Devices {
+		if d.Devices[i].ID == id {
+			return &d.Devices[i]
+		}
+	}
+	return nil
+}
+
+// Remove takes a person out of the organization: their devices, invites,
 // queued messages, files waiting for them and their place on partners'
 // chosen lists. Someone who ever had a device is recorded as a Departure,
 // which it returns; someone only invited leaves no trace, and their user name
@@ -49,8 +85,10 @@ func (s *Store) Remove(username, by string) (Departure, bool, error) {
 		}
 		if p.NextDevice > 1 {
 			d = Departure{Username: username, Name: p.Name, Left: s.now().Unix(), By: by, Partners: []string{}, Erase: retentionIn(tx).EraseOnRemoval}
-			if p.Device != nil {
-				d.Name, d.Device, d.AuthKey = p.Device.Cert.Name, p.Device.ID, p.Device.Cert.AuthKey
+			// Others know them by the name on their newest certificate.
+			for _, x := range p.Devices {
+				d.Name = x.Cert.Name
+				d.Devices = append(d.Devices, GoneDevice{ID: x.ID, AuthKey: x.Cert.AuthKey})
 			}
 			err := tx.Bucket(bucketConnections).ForEach(func(_, v []byte) error {
 				var c Connection
@@ -99,13 +137,14 @@ func (s *Store) Remove(username, by string) (Departure, bool, error) {
 }
 
 // dropFilesFor forgets the files waiting for an address and returns their
-// names, to be removed once the change is written.
+// names, to be removed once the change is written. A file its sender also
+// sent to their own other devices stays for them.
 func dropFilesFor(tx *bolt.Tx, address string) ([]string, error) {
 	b := tx.Bucket(bucketBlobs)
 	var drop []string
 	err := b.ForEach(func(k, v []byte) error {
 		var f Blob
-		if jsonUnmarshal(v, &f) == nil && f.To == address && proto.ID(string(k)) {
+		if jsonUnmarshal(v, &f) == nil && f.To == address && !f.Own && proto.ID(string(k)) {
 			drop = append(drop, string(k))
 		}
 		return nil
