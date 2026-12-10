@@ -130,6 +130,13 @@ the design could have. Leaving it out also keeps the protocol as it is.
   your admin." A **Remove** button is next to it.
 - **Partners** see the notice they already see: "Aylin added a device. It was
   confirmed by alpha.denyfirst.dev."
+  - It is theirs to see because their own words now reach one more device.
+  - A partner does not run that organization's server, so this line is how a
+    device added there in secret still shows. Whoever added it might be someone
+    who broke into the server, or an admin acting in bad faith. The partner can
+    then ask the person by another way.
+  - The notice is one line in the conversation. Nothing has to be pressed.
+  - It does not name the computer, whose name can say more than it needs to.
 - **The admin's People page** lists each person's devices: their names, when
   each was added and by which device, the app version and the last sign-in.
 
