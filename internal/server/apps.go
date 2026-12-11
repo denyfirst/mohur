@@ -7,9 +7,14 @@ import (
 )
 
 // OldestApp is the oldest desktop app this server works with. Raise it only
-// when a change needs a newer app, and only once that app is in the Microsoft
-// Store, so no one is asked to update to an app they cannot get yet.
-const OldestApp = "0.1.0"
+// when a change needs a newer app, and only once people can get that app, so
+// no one is asked to update to an app they cannot get yet: from the Microsoft
+// Store once Mohur is listed there, and until then from the release's tag.
+//
+// 0.2.0 brings several devices per person. Older apps understand one device
+// and would break conversations without a word (docs/design/devices.md,
+// section 8).
+const OldestApp = "0.2.0"
 
 // AppHeader carries the app's version when it joins and signs in. It is what
 // the app says about itself: it decides whom to ask to update, never whom to

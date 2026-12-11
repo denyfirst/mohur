@@ -4,8 +4,9 @@ Proposed on 10 December 2026. This is the first half of step 5 in the
 [product plan](../PRODUCT-PLAN.md); a phone app is the second half. The
 server's part, the app's and the admin pages are built, as "A person's
 devices" in [ARCHITECTURE.md](../ARCHITECTURE.md) describes, and
-ARCHITECTURE.md now takes over what this document decides. A test on two real
-servers and a release are left.
+ARCHITECTURE.md now takes over what this document decides. On 11 December 2026
+the code passed a test on lab servers, with two computers on each side; a release and
+a test on two real servers are left.
 
 ## What a device is
 

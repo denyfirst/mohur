@@ -1,6 +1,6 @@
 # Status
 
-10 December 2026. v0.1.6 is released; no users yet.
+11 December 2026. v0.1.6 is released; no users yet.
 
 ## Works, with tests
 
@@ -26,7 +26,14 @@
   day and keeps the newest seven, which the Server page shows;
   `sudo mohurd restore` puts one back. The People page shows which app version
   each person runs, and an app too old for the server is asked to update.
-  Removing someone who joined takes one step: their app is signed out and
+  A person has up to five devices. The first joins with an invite; the person
+  adds each further one from a device they already have, with a one-time code
+  that works for ten minutes, and the server signs the new device only once
+  the device that showed the code approves it with its own key. Each device gets its own mail.
+  The People page lists each person's devices, which device added each and
+  when, its app version and the day it last signed in, and an admin can
+  remove one; the last one stays until New device.
+  Removing someone who joined takes one step: their apps are signed out and
   told, what waits for them is deleted, their user name is never given again,
   and for 90 days colleagues' apps and the partners they could write with are
   told, signed by the organization key; the People page lists who left.
@@ -44,8 +51,9 @@
   operating system, a new signed prekey and post-quantum prekey every week
   (a replaced pair kept for 63 days, while a message can still name it, and
   a session nobody answered given up by its sender after 30 days), a
-  message that waits in the app while its own server cannot be reached and
-  is tried again less and less often, unread counts that
+  message that waits in the app while its own server cannot be reached, or
+  while the recipient's organization cannot take it yet, and is tried again
+  less and less often without holding up messages to anyone else, unread counts that
   survive a restart, a Refresh button for the contact list, blocking a
   person on this computer and reporting someone to one's own admin, the
   privacy page and terms of use shown in the app (joining accepts them),
@@ -55,6 +63,14 @@
   and keeps its conversations, unless the organization chose that it deletes
   them. An app deletes messages older than its organization keeps them,
   counted from when they reached it, and says so in every conversation.
+  Several devices: **Your devices** lists them and adds a computer with a
+  code, and both computers show the same six-digit number before **Add**;
+  a message goes to every device of the recipient and, as sent, to the
+  sender's other devices, with its file; reads and blocks pass between a
+  person's devices; a computer added to one's account shows as a notice on
+  the other devices, with **Remove it**, and partners see one line that a device was
+  added; a removed computer deletes its keys and conversations. A new
+  computer starts empty.
 - **Tests**: Go end-to-end tests run three organizations over real TLS and DNS
   and check refusals: an unconnected organization, a replayed or altered
   request, an old request, a forged device certificate, a sender outside the
@@ -185,10 +201,31 @@
   install lines change nothing and say how to retry the certificate and how
   to upgrade, without the certificate part on a server with its own.
   App versions: an app gives its version on joining and signing in; it is
-  recorded only after the device proves its key and only for its current
-  device, compared as numbers, and never shown to colleagues or partners; a
+  recorded only after the device proves its key and only for that device,
+  with the day, at most one write a day, compared as numbers, and never shown to colleagues or partners; a
   missing or older version is asked to update, and a malformed or repeated
   one is refused.
+  Several devices, on the server: a link code is stored hashed, taken once
+  and only within ten minutes, ends when cancelled or replaced, and is not
+  made for a sixth device; only the device that showed it approves, and
+  forged, misdirected and replayed approvals, known or removed keys, eleven
+  shapes of a bad request and every rate limit are refused. Each device gets
+  and acknowledges only its own mail, from colleagues and partners, with
+  files; a person's devices fetch files the person sent; a partner's mail for
+  a device no longer listed is dropped. A removed device is signed out at
+  once, loses its mail and is told to delete, by the person, by itself or by
+  the admin, and still after its person left; numbers are never given again.
+  An older partner is told to update and mail for it waits. The sign-in day
+  is kept as the day only, and a second sign-in that day writes nothing. A
+  first message to someone at a partner that cannot give keys now, because
+  it cannot be reached, is busy or runs an older Mohur, waits instead of
+  failing. In the app, without servers: pins as a set, what the directory
+  adds, drops and brings back, notices, link codes and the number, and odd
+  answers. On two running servers, one person on three computers: adding
+  with matching numbers, every device getting each message with copies,
+  receipts and a file, reads and blocks passed on, ten odd payloads from
+  one's own device, removal erasing at once, and spent, cancelled, replaced
+  and foreign codes.
   Releases: CI builds the release on Linux and on Windows and requires the
   same bytes, also with a machine's own Go settings in the way. The release
   check accepts a signed release
@@ -233,8 +270,9 @@
   authenticator from before.
   Leaving: the departure is kept only for someone who joined, keeps their user
   name from any new invite, and lists only partners that were connected and
-  allowed them; files waiting for them go, and files they sent stay. Only their
-  last device, signing with the key it had, is told it was removed; a forged
+  allowed them; files waiting for them go, and files they sent stay. Only the
+  devices they had, each signing with the key it had, are told they were
+  removed; a forged
   key is refused as before. Colleagues and those partners get the signed
   departure for 90 days, newest first and bounded; a partner that was not
   allowed them, and a third organization, learn nothing, and get 403 or 404,
@@ -284,7 +322,20 @@
   The 53 offboarding checks were switched off the same way, and
   each was caught. So were the 51 retention checks, the 33 file checks,
   the 22 receipt checks, the 13 signed-prekey checks and the 39
-  retry checks.
+  retry checks. For several devices, 135 checks on the server, 68 in the
+  app, 8 on the admin pages and 9 for keys that wait were switched off the
+  same way, and each was caught.
+
+## Tried in the lab
+
+- Several devices, on 11 December 2026: two organizations on separate
+  virtual machines were taken from v0.1.6 to the code of this release, with
+  two computers on each side. The added computers showed the same number;
+  messages reached every device and showed as sent on the sender's other
+  one; partners saw that a device was added; one admin saw two devices with
+  their sign-in day and removed one, and a person removed their own second
+  computer. A message to a third organization still on v0.1.6 waited and
+  went, and arrived, once that organization was updated.
 
 ## Tried on real servers
 
@@ -305,5 +356,5 @@
   from the Store. Still needed: the privacy page and terms on denyfirst's
   website, a test organization for Microsoft's testers, and published hashes
   of each release's files, so the Store build can be compared with a rebuild.
-- More than one device per person, mobile apps, groups.
+- Mobile apps, groups, and copying conversation history to a new device.
 - Independent security review.

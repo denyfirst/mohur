@@ -205,5 +205,6 @@ it to the release's own number before the tag, so the People page and the
 Store package tell the new app from the old; a release that leaves the app
 alone leaves it. A server refuses apps older than
 `OldestApp` in `internal/server/apps.go`, and asks them to update. Raise it
-only in a server release that needs the newer app, and only once that app is
-in the Store.
+only in a server release that needs the newer app, and only once people can
+get that app: from the Store once Mohur is listed there, and until then from
+the release's tag, so it can rise in the release that brings the app.

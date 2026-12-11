@@ -188,7 +188,7 @@ got before.
 An admin removes a person from the People page in one step. Someone who only
 had an invite leaves nothing behind: the invite stops working and the user name
 is free again. For someone who joined:
-- Their device is signed out at once, and their place on every chosen list,
+- Their devices are signed out at once, and their place on every chosen list,
   their invites and everything waiting for them (messages and files) are
   deleted. Files they sent before stay until they expire, so the people they
   sent them to can still save them.
@@ -196,7 +196,7 @@ is free again. For someone who joined:
   admin who removed them, the partners that could write with them then and
   whether their app is to delete what it holds, as chosen then. The user name
   is never given again, so no one is taken for them.
-- When their app next signs in with the key it had, the server answers 410 and
+- When one of their apps next signs in with the key it had, the server answers 410 and
   says that the organization removed them and on which day. The app says so,
   stops for good and keeps its conversations on that computer, unless the
   organization chose that a removed app deletes them (see Retention). Any
