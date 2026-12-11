@@ -35,7 +35,7 @@ What each part keeps, and the terms of use: [docs/policies](docs/policies/README
 
 ## Run the checks
 
-Needs Go 1.27.4 (fetched by the toolchain line in `go.mod`) and Node 26.
+Needs Go 1.27.5 (fetched by the toolchain line in `go.mod`) and Node 26.
 
 ```powershell
 ./scripts/check.ps1

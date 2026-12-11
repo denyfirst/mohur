@@ -23,7 +23,7 @@ let labLog = '';
 
 before(async () => {
   const exe = path.join(tmp, process.platform === 'win32' ? 'mohur-lab.exe' : 'mohur-lab');
-  execFileSync('go', ['build', '-o', exe, './cmd/mohur-lab'], { cwd: root, stdio: 'inherit', env: { ...process.env, GOTOOLCHAIN: process.env.GOTOOLCHAIN || 'go1.27.4' } });
+  execFileSync('go', ['build', '-o', exe, './cmd/mohur-lab'], { cwd: root, stdio: 'inherit', env: { ...process.env, GOTOOLCHAIN: process.env.GOTOOLCHAIN || 'go1.27.5' } });
   labProc = spawn(exe, ['-dir', path.join(tmp, 'lab'), '-log-all', '-orgs', 'alpha.e2e.test,beta.e2e.test', '-invite', 'alpha.e2e.test:aylin:Aylin Məmmədova', '-invite', 'beta.e2e.test:kamran:Kamran Əliyev',
     '-invite', 'beta.e2e.test:leyla:Leyla Həsənova'], { stdio: ['pipe', 'pipe', 'pipe'] });
   // The servers log every event, as mohurd does. The log is kept to check it
