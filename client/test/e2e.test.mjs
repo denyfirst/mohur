@@ -46,6 +46,9 @@ after(() => {
 
 // The version the app gives its server, as the packaged app does.
 const appVersion = JSON.parse(fs.readFileSync(path.join(root, 'client', 'package.json'), 'utf8')).version;
+// The oldest app the servers take, as the server's own source says.
+const oldestApp = fs.readFileSync(path.join(root, 'internal', 'server', 'apps.go'), 'utf8').match(/^const OldestApp = "(\d+\.\d+\.\d+)"$/m)[1];
+const updateTo = new RegExp('Update Mohur to ' + oldestApp.replaceAll('.', '\\.') + ' or newer');
 
 const keys = {};
 async function engine(name, version = appVersion, clock = undefined) {
@@ -74,15 +77,17 @@ test('an invite shows the verified organization, then joins once', async () => {
 test('an app older than its server is asked to update, and keeps the invite', async () => {
   // Leyla's invite is used for real later on; an old app must not spend it.
   const old = await engine('leyla-old-app', '0.0.9');
-  await assert.rejects(old.join(lab.invites['leyla@beta.e2e.test']), /Update Mohur to 0\.1\.0 or newer/);
+  await assert.rejects(old.join(lab.invites['leyla@beta.e2e.test']), updateTo);
   assert.throws(() => new Engine({ data: null }, null, { appVersion: 'v0.1.0' }), /must look like 0\.1\.0/);
 
   // A joined app that the server finds too old says so, and recovers once
-  // it is new enough again.
-  aylin.appVersion = '0.0.9';
+  // it is new enough again. 0.1.6 knew one device per person, so servers
+  // that know several do not take it.
+  aylin.appVersion = '0.1.6';
   aylin.token = null;
   await assert.rejects(aylin.api('GET', '/api/v1/contacts'), /too old for your organization's server/);
-  assert.match(aylin.snapshot().outdated, /Update Mohur to 0\.1\.0 or newer, then open it again/);
+  assert.match(aylin.snapshot().outdated, updateTo);
+  assert.match(aylin.snapshot().outdated, /, then open it again\.$/);
   aylin.appVersion = appVersion;
   await aylin.api('GET', '/api/v1/contacts');
   assert.equal(aylin.snapshot().outdated, '');
