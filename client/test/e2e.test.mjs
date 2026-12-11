@@ -826,6 +826,65 @@ test('a message that cannot go yet is tried less and less often, and one the ser
   }
 });
 
+test('a message for an organization that cannot take it yet holds up no one else\'s, and those behind it for the same person keep their order', async () => {
+  let now = Date.now();
+  const ilkin = await engine('ilkin', appVersion, () => now);
+  await joinAs(ilkin, 'alpha.e2e.test', 'ilkin', 'İlkin Rzayev', 'beta.e2e.test');
+  const toNigar = 'nigar@beta.e2e.test';
+  const toSamir = 'samir@alpha.e2e.test';
+  const status = (to, id) => ilkin.snapshot().convs[to].find((m) => m.id === id).status;
+  const api = ilkin.api;
+  let serverDown = true;
+  let betaWaits = false;
+  const tries = [];
+  ilkin.api = async function (method, apiPath, opts) {
+    if (method === 'POST' && apiPath === '/api/v1/send') {
+      const to = opts.body.envelopes[0].to;
+      tries.push(to);
+      if (serverDown) throw new Error('connect ECONNREFUSED');
+      if (betaWaits && to === toNigar) throw new HttpError(503, 'Beta LLC (beta.e2e.test) runs an older version of Mohur. Your message waits until its admin updates Mohur.');
+    }
+    return api.call(this, method, apiPath, opts);
+  };
+  try {
+    const n1 = await ilkin.sendText(toNigar, 'First for Nigar.');
+    const n2 = await ilkin.sendText(toNigar, 'Second for Nigar.');
+    const s1 = await ilkin.sendText(toSamir, 'For Samir, next door.');
+    assert.deepEqual([status(toNigar, n1), status(toNigar, n2), status(toSamir, s1)], ['waiting', 'waiting', 'waiting']);
+    // While the server cannot be reached, a pass stops at its first try.
+    tries.length = 0;
+    now += 60 * 60 * 1000;
+    await ilkin.flushOutbox();
+    assert.deepEqual(tries, [toNigar]);
+
+    // The server is back, but Beta cannot take mail yet: Samir's goes, and
+    // Nigar's second is not tried ahead of her first.
+    serverDown = false;
+    betaWaits = true;
+    tries.length = 0;
+    now += 60 * 60 * 1000;
+    await ilkin.flushOutbox();
+    assert.deepEqual(tries, [toNigar, toSamir]);
+    assert.deepEqual([status(toNigar, n1), status(toNigar, n2), status(toSamir, s1)], ['waiting', 'waiting', 'sent']);
+    assert.deepEqual(ilkin.vault.data.outbox.map((i) => i.payload.id), [n1, n2]);
+    while (await samir.pollOnce() > 0) { /* drain */ }
+    assert.equal(texts(samir, 'ilkin@alpha.e2e.test').at(-1), 'For Samir, next door.');
+
+    // Not before the wait is over; then both go, in order.
+    betaWaits = false;
+    tries.length = 0;
+    await ilkin.flushOutbox();
+    assert.deepEqual(tries, [], 'tried again before the wait was over');
+    now += 60 * 60 * 1000;
+    await ilkin.flushOutbox();
+    assert.deepEqual([status(toNigar, n1), status(toNigar, n2), ilkin.vault.data.outbox.length], ['sent', 'sent', 0]);
+    while (await nigar.pollOnce() > 0) { /* drain */ }
+    assert.deepEqual(texts(nigar, 'ilkin@alpha.e2e.test'), ['First for Nigar.', 'Second for Nigar.']);
+  } finally {
+    ilkin.api = api;
+  }
+});
+
 test('while its server cannot be reached the app sends nothing, and once it can, what waited goes at once', async () => {
   // The app's clock stands still here, so only reaching the server again can
   // end the wait after a failed try.

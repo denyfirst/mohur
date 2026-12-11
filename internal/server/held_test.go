@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -335,5 +336,44 @@ func TestMailWaitsThirtyDaysInAll(t *testing.T) {
 		if got := at(step.after); !slices.Equal(got, step.want) {
 			t.Fatalf("%v later: %v, want %v", step.after, got, step.want)
 		}
+	}
+}
+
+// A person writing first to someone at a partner that cannot give keys now,
+// because it cannot be reached, is busy, does not take our signature or runs
+// an older Mohur, is told to wait, as for mail: the app keeps the message and
+// tries again. A partner that answers there is no one to write to is final.
+func TestKeysWaitForAPartnerThatCannotGiveThemNow(t *testing.T) {
+	alpha, beta, aylin, kamran, _ := heldLab(t)
+	keys := "/api/v1/keys?address=" + kamran.address
+	for _, c := range []struct {
+		gate int32
+		says string
+	}{
+		{gateCut, "could not be reached. Mohur will try again."},
+		{gateBusy, "could not be reached. Mohur will try again."},
+		{gateRefuse, "could not be reached. Mohur will try again."},
+		{gateOld, "runs an older version of Mohur. Your message waits until its admin updates Mohur."},
+	} {
+		beta.gate.Store(c.gate)
+		if code, msg := aylin.raw("GET", keys, nil); code != http.StatusServiceUnavailable || !strings.HasSuffix(msg, c.says) || !strings.Contains(msg, beta.domain) {
+			t.Fatalf("gate %d: %d %q", c.gate, code, msg)
+		}
+	}
+	beta.gate.Store(gateOpen)
+	var got struct {
+		Bundles []proto.Bundle `json:"bundles"`
+	}
+	aylin.call("GET", keys, nil, &got, 200)
+	if len(got.Bundles) != 1 || got.Bundles[0].Cert.Address != kamran.address {
+		t.Fatalf("keys once beta answers: %+v", got)
+	}
+	// No such person there, or one its admin has not chosen: nothing to wait for.
+	if code, msg := aylin.raw("GET", "/api/v1/keys?address=nobody@"+beta.domain, nil); code != http.StatusNotFound || msg != "That person has no device yet." {
+		t.Fatalf("someone not there: %d %q", code, msg)
+	}
+	beta.access(alpha.domain, []string{}, 200)
+	if code, _ := aylin.raw("GET", keys, nil); code != http.StatusNotFound {
+		t.Fatalf("someone beta has not chosen: %d", code)
 	}
 }

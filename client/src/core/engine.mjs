@@ -1020,30 +1020,42 @@ export class Engine extends EventEmitter {
 
   // flushOutbox sends what waits in the outbox, oldest first, once the wait
   // after the last failed try is over. A message the server refuses is marked
-  // not sent, and the rest go on.
+  // not sent, and the rest go on. One the server cannot take yet, because the
+  // person's organization cannot be reached or must update Mohur, keeps the
+  // rest for that person waiting behind it, in order, but not those for
+  // anyone else. While the server itself cannot be reached, everything waits.
   async flushOutbox() {
     return this.serial(async () => {
       const box = this.vault.data.outbox;
       if (!box.length || this.clock() < this.#retryAt) return;
-      while (box.length) {
+      const later = () => {
+        this.#retryWait = Math.min(Math.max(RETRY_FIRST, 2 * this.#retryWait), RETRY_MOST);
+        this.#retryAt = this.clock() + this.#retryWait;
+      };
+      const waits = new Set();
+      for (let i = 0; i < box.length;) {
+        const item = box[i];
+        if (waits.has(item.to)) { i++; continue; }
         let sent = true;
         try {
-          await this.#deliver(box[0]);
+          await this.#deliver(item);
         } catch (e) {
-          if (!(e instanceof HttpError) || e.status === 502 || e.status === 503) {
-            this.#retryWait = Math.min(Math.max(RETRY_FIRST, 2 * this.#retryWait), RETRY_MOST);
-            this.#retryAt = this.clock() + this.#retryWait;
-            return;
+          if (!(e instanceof HttpError)) return later();
+          if (e.status === 502 || e.status === 503) {
+            waits.add(item.to);
+            i++;
+            continue;
           }
           sent = false;
         }
-        this.#retryWait = 0;
-        const item = box.shift();
+        box.splice(i, 1);
         if (sent) this.#markSent(item);
         else this.#markFailed(item);
         await this.vault.save();
         this.changed();
       }
+      if (waits.size) later();
+      else this.#retryWait = 0;
     });
   }
 

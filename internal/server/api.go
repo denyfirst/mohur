@@ -377,8 +377,18 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 			return
 		}
 		err = s.fedCall(r.Context(), conn, "GET", "/fed/v1/keys?user="+user, nil, &bundles)
-		if partnerLeft(err) {
+		// A partner that cannot give keys now, because it cannot be reached,
+		// is busy or runs an older Mohur, is answered as mail for it is: the
+		// app keeps the message and tries again.
+		switch {
+		case partnerLeft(err):
 			fail(w, http.StatusGone, noLongerAt(conn))
+			return
+		case err != nil && partnerOlder(err):
+			fail(w, http.StatusServiceUnavailable, conn.Name+" ("+domain+") runs an older version of Mohur. Your message waits until its admin updates Mohur.")
+			return
+		case err != nil && waitable(err):
+			fail(w, http.StatusServiceUnavailable, domain+" could not be reached. Mohur will try again.")
 			return
 		}
 	}
