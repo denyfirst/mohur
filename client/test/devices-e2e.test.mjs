@@ -21,7 +21,7 @@ let labProc;
 
 before(async () => {
   const exe = path.join(tmp, process.platform === 'win32' ? 'mohur-lab.exe' : 'mohur-lab');
-  execFileSync('go', ['build', '-o', exe, './cmd/mohur-lab'], { cwd: root, stdio: 'inherit', env: { ...process.env, GOTOOLCHAIN: process.env.GOTOOLCHAIN || 'go1.27.4' } });
+  execFileSync('go', ['build', '-o', exe, './cmd/mohur-lab'], { cwd: root, stdio: 'inherit', env: { ...process.env, GOTOOLCHAIN: process.env.GOTOOLCHAIN || 'go1.27.5' } });
   labProc = spawn(exe, ['-dir', path.join(tmp, 'lab'), '-orgs', 'alpha.devices.test,beta.devices.test',
     '-invite', 'alpha.devices.test:aylin:Aylin Məmmədova', '-invite', 'alpha.devices.test:nigar:Nigar Quliyeva', '-invite', 'beta.devices.test:kamran:Kamran Əliyev'], { stdio: ['pipe', 'pipe', 'pipe'] });
   labProc.stderr.on('data', (c) => process.stderr.write(c));
