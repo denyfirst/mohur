@@ -288,12 +288,17 @@ copied it, and a saved file stays where it was saved.
   paused connection keeps its mail, and removing the partner drops it. At
   most 5,000 messages wait for one partner; beyond that the app keeps the
   message itself.
-- A message that cannot go waits in the app's outbox only while its own
-  server cannot be reached or cannot take it. The app encrypts it again at
+- A message that cannot go waits in the app's outbox while its own server
+  cannot be reached or cannot take it, and also when it is the first to
+  someone whose organization's server cannot give their keys now, because it
+  cannot be reached, is busy or runs an older Mohur: the sender's server
+  answers 503 for those keys, as for mail. The app encrypts it again at
   each try, and libsignal opens a message at most 25,000 steps ahead in its
   chain, so tries come 5 seconds after one that failed, then twice as long
   each time, at most ten minutes apart; none is made while the server
-  cannot be reached, and the outbox goes at once when it answers again.
+  cannot be reached, and the outbox goes at once when it answers again. A
+  message that waits keeps later ones for the same person behind it, in
+  order, but holds up no one else's.
 - The recipient's app decrypts, then returns an encrypted delivery receipt the
   same way. When the person sees the conversation in a window that has focus,
   their app returns a read receipt for the messages that arrived since they
