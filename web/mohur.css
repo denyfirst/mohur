@@ -555,6 +555,9 @@ details[open] > summary::before { transform: rotate(45deg) translate(-2px, -1px)
 .access-line strong { display: inline; font-size: 14px; color: var(--ink); font-weight: 600; }
 .access-line .link-button { min-height: 24px; }
 .access-line[data-kind="none"] strong { color: var(--warn); }
+.must-update { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; font-size: 14px; line-height: 1.45; color: var(--ink-soft); }
+.must-update .glyph { width: 17px; height: 17px; margin-top: 1.5px; color: var(--warn); }
+.must-update strong { display: inline; font-size: 14px; font-weight: 600; color: var(--warn); }
 .code-groups { display: inline-block; margin: 8px 0 4px; padding: 8px 12px; font-family: var(--mono); font-size: 14px; letter-spacing: 0.06em; color: var(--ink); background: var(--well); border: 1px solid var(--rule); border-radius: var(--r-s); }
 .report-note { margin: 10px 0 4px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; color: var(--ink); background: var(--well); border-left: 3px solid color-mix(in srgb, var(--warn) 60%, var(--rule)); border-radius: 0 var(--r-s) var(--r-s) 0; }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 12px; margin: 0; padding: 48px 32px; text-align: center; color: var(--ink-soft); background: color-mix(in srgb, var(--card) 60%, transparent); border: 1.5px dashed var(--rule-strong); border-radius: var(--r-l); }

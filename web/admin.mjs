@@ -639,6 +639,15 @@ function theirsWords(p) {
   return ` · you see ${p.theirs} of their people`;
 }
 
+// mustUpdateLine says that a partner runs a Mohur older than this one, as its
+// last answer showed, and what that means for the people on both sides.
+function mustUpdateLine(p) {
+  if (!p.mustUpdate || p.state === 'incoming') return null;
+  return el('span', { class: 'must-update' }, glyph('i-wait'),
+    el('span', {}, el('strong', {}, `${p.name} runs an older version of Mohur.`),
+      ' Messages between your people and theirs wait until its admin updates Mohur.'));
+}
+
 function accessWords(p, names) {
   if (!p.people.length) return 'No one yet';
   return listWords(p.people.map((u) => names[u] || u));
@@ -651,12 +660,17 @@ async function partners() {
   const ul = $('partner-list');
   ul.replaceChildren();
   $('partner-empty').hidden = list.length > 0;
-  const order = { incoming: 0, 'key-changed': 1, connected: 2, outgoing: 3 };
-  list.sort((a, b) => order[a.state] - order[b.state] || a.domain.localeCompare(b.domain));
+  // What needs the admin comes first: a partner that must update Mohur
+  // right after a changed key.
+  const order = { incoming: 0, 'key-changed': 1, connected: 3, outgoing: 4 };
+  const rank = (p) => (p.state === 'connected' && p.mustUpdate ? 2 : order[p.state]);
+  list.sort((a, b) => rank(a) - rank(b) || a.domain.localeCompare(b.domain));
   for (const p of list) {
-    const [word, kind] = stateWords[p.state] || [p.state, 'none'];
+    const older = mustUpdateLine(p);
+    const [word, kind] = older && p.state === 'connected' ? ['Must update', 'warn'] : stateWords[p.state] || [p.state, 'none'];
     const side = el('div', { class: 'row-side' }, pill(word, kind));
     const li = el('li', { class: 'row' });
+    if (older) li.dataset.attention = '';
     if (p.state === 'incoming') {
       li.dataset.attention = '';
       side.append(el('button', { type: 'button', class: 'small', onclick: () => accept(p) }, 'Accept'));
@@ -675,7 +689,7 @@ async function partners() {
       el('p', { class: 'help' }, 'Both admins see the same code. You do not need to compare it, but you can, on a call, for extra certainty.'),
       el('p', { class: 'code-groups' }, p.securityCode)) : null;
     li.append(el('span', { class: 'avatar org', 'aria-hidden': 'true' }, initials(p.name).slice(0, 1)),
-      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), access), side);
+      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), older, access), side);
     if (details) li.append(details);
     ul.append(li);
   }
