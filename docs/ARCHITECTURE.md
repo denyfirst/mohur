@@ -368,7 +368,11 @@ refused. Servers from before several devices per person signed under
 `mohur/fed/v1`. Such a request is answered with 503 and words that ask its
 admin to update, so that server keeps its mail and tries again; every
 federation answer carries `Mohur-Fed: 2`, and a refusal without it tells a
-server that its partner must update.
+server that its partner must update. Its Partners page then marks that
+partner **Must update**, says that messages between the two organizations'
+people wait until the partner's admin updates Mohur, and lists it right after
+partners whose key changed. The mark goes once the partner answers in any
+other way.
 
 ## Blocking and reports
 
