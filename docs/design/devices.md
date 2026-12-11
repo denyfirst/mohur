@@ -5,8 +5,8 @@ Proposed on 10 December 2026. This is the first half of step 5 in the
 server's part, the app's and the admin pages are built, as "A person's
 devices" in [ARCHITECTURE.md](../ARCHITECTURE.md) describes, and
 ARCHITECTURE.md now takes over what this document decides. On 11 December 2026
-the code passed a test on lab servers, with two computers on each side; a release and
-a test on two real servers are left.
+the code passed a test on lab servers, with two computers on each side, and was
+released as v0.2.0; a test on two real servers is left.
 
 ## What a device is
 
