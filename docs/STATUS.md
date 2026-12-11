@@ -32,7 +32,9 @@
   the device that showed the code approves it with its own key. Each device gets its own mail.
   The People page lists each person's devices, which device added each and
   when, its app version and the day it last signed in, and an admin can
-  remove one; the last one stays until New device.
+  remove one; the last one stays until New device. A partner whose server
+  is older than several devices is marked Must update on the Partners page,
+  as messages between the two wait until it updates.
   Removing someone who joined takes one step: their apps are signed out and
   told, what waits for them is deleted, their user name is never given again,
   and for 90 days colleagues' apps and the partners they could write with are
