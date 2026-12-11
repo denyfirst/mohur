@@ -64,7 +64,7 @@ func TestOnePersonDeviceBecomesTheFirstOfTheList(t *testing.T) {
 	if err := s.Enqueue(proto.Envelope{ID: "m1", To: "aylin@alpha.e2e.test", ToDevice: 1}, s.now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDeviceApp("aylin", 1, "0.1.7"); err != nil {
+	if err := s.DeviceSignedIn("aylin", 1, "0.1.7"); err != nil {
 		t.Fatal(err)
 	}
 	raw := rawPerson(t, s, "aylin")
@@ -217,7 +217,7 @@ func TestEachDeviceHasItsOwnKeysAndMail(t *testing.T) {
 	if _, err := s.AddPreKeys("aylin", 99, nil, nil, nil); !errors.Is(err, ErrRefused) {
 		t.Fatalf("prekeys for no device: %v", err)
 	}
-	if err := s.SetDeviceApp("aylin", two.ID, "0.2.0"); err != nil {
+	if err := s.DeviceSignedIn("aylin", two.ID, "0.2.0"); err != nil {
 		t.Fatal(err)
 	}
 	if p, _ := s.Person("aylin"); p.Device(one).App != "" || p.Device(two.ID).App != "0.2.0" {

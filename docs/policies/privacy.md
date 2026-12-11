@@ -1,6 +1,6 @@
 # Mohur privacy
 
-Last changed 9 December 2026.
+Last changed 10 December 2026.
 
 Mohur lets people at organizations that each run their own server write to each other, end to end encrypted. It is two programs: the Mohur app for Windows, and the Mohur server, `mohurd`, which each organization runs for itself. denyfirst writes both and publishes them as free software under the AGPL-3.0. denyfirst runs no Mohur server for you.
 
@@ -72,25 +72,25 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 
 ## What the app sends
 
-- **To your organization's server, when you join:** the invite code, this computer's name (your admin sees it as the device name), your public keys and the app's version number.
+- **To your organization's server, when you join or add this computer to your account:** the invite or the code, this computer's name (your admin and your other devices see it as the device name), your public keys and the app's version number.
 - **To your organization's server, after that:** encrypted messages, files, and delivery and read receipts, requests for your contacts and their public keys, the reports you choose to send, and the app's version number each time it signs in.
 - **To the DNS servers your computer uses:** the names it looks up, which are your organization's and your partners' domains.
 
 ## What your organization's server keeps
 
-- About you: your user name and display name, which your admin gives you, when you joined, the device name, the version of the Mohur app on it, your public keys and your device's certificate.
+- About you: your user name and display name, which your admin gives you, and for each of your devices: its name, when it was added and from which of your devices, the version of the Mohur app on it, the day it last signed in (the date in UTC, not the time), its public keys and its certificate.
 - Encrypted messages and files waiting for you, with their sender, recipient, time and size.
 - The reports you send, until 90 days after your admin handled them.
 - The partners your admin connected, and those of their people you may write to.
 - How long your organization's apps keep messages, and whether a removed person's app deletes them, as your admin chose.
 - A log of events, such as a device joining, a person being removed or a report arriving, with user names. It holds no message content and not the IP address of anyone who connects. Your organization decides how long the log is kept.
-- If you leave, once your admin removes you: your keys, your device and everything waiting for you are deleted. The server keeps, for good, your user name, your display name, the day you left, which admin removed you, which partners you could write with then and whether your app was to delete your conversations, so that your user name is never given to anyone else and no one is taken for you.
+- If you leave, once your admin removes you: your keys, your devices and everything waiting for you are deleted. The server keeps, for good, your user name, your display name, the day you left, which admin removed you, which partners you could write with then and whether your app was to delete your conversations, so that your user name is never given to anyone else and no one is taken for you.
 - A copy of its database each day, of which it keeps the newest seven. Something deleted from the server stays in those copies for up to seven days. Encrypted files waiting to be collected are kept beside the database, not in the copies.
 - In memory only: the IP addresses of recent requests, for at most eleven minutes, to limit how often anyone may call.
 
 The server sees who writes to whom, when, and how large each message is. It never sees what is written. Your organization's admin sees the People, Partners and Reports pages. In the database, the organization's key, the admins' authenticator secrets and report notes are sealed with a key kept in a separate file, so a copy of the database alone does not reveal them.
 
-Your admin can reset your device, so that you, or someone else, can join again as you. Everyone you write with then sees that your device changed, so it cannot happen unnoticed, and messages from before stay on the old device.
+Your admin can remove one of your devices, or all of them with a new invite, so that you, or someone else, can join again as you. A device added to your account shows on your other devices and in the conversations of everyone you write with, and a new invite shows them that your devices changed, so neither happens unnoticed. Messages from before stay on the devices that had them; a new device starts empty.
 
 ## Updates
 
@@ -99,7 +99,7 @@ Your admin can reset your device, so that you, or someone else, can join again a
 
 ## What a partner's server receives
 
-Only if your admin lets you write with that partner: your address, your display name, your device's public keys and certificate, and the encrypted messages and files you send to their people, with sender, recipient, time and size. If you leave, those partners receive a note, signed by your organization, with your address, display name and the day you left; their people's apps show it in their conversations with you for 90 days. A partner never hears of your reports, whom you block or which version of the app you use. What a partner's server keeps is up to that organization.
+Only if your admin lets you write with that partner: your address, your display name, your devices' public keys and certificates, and the encrypted messages and files you send to their people, with sender, recipient, time and size. If you leave, those partners receive a note, signed by your organization, with your address, display name and the day you left; their people's apps show it in their conversations with you for 90 days. A partner never hears of your reports, whom you block, which version of the app you use or when your devices last signed in. What a partner's server keeps is up to that organization.
 
 ## Microsoft Store
 

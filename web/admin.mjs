@@ -52,16 +52,21 @@ function initials(name) {
   return name.trim().split(/\s+/).filter(Boolean).map((w) => [...w][0]).join('').slice(0, 2).toUpperCase() || '?';
 }
 
-// copyButton makes a small Copy button for the output with this id.
-function copyButton(id) {
+// glyph draws one of the symbols in index.html.
+function glyph(id) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('class', 'glyph');
   svg.setAttribute('aria-hidden', 'true');
   const use = document.createElementNS(ns, 'use');
-  use.setAttribute('href', '#i-copy');
+  use.setAttribute('href', '#' + id);
   svg.append(use);
-  return el('button', { type: 'button', class: 'secondary small copy', 'data-copy': id }, svg, el('span', {}, 'Copy'));
+  return svg;
+}
+
+// copyButton makes a small Copy button for the output with this id.
+function copyButton(id) {
+  return el('button', { type: 'button', class: 'secondary small copy', 'data-copy': id }, glyph('i-copy'), el('span', {}, 'Copy'));
 }
 
 // ── Look: light or dark ──────────────────────────────────────────────────
@@ -401,6 +406,44 @@ function appOlder(a, b) {
   return false;
 }
 
+// seenWords says the day, in UTC, a device last signed in: the server keeps
+// the day, not the time.
+function seenWords(seen) {
+  if (!seen) return '';
+  const today = Math.floor(Date.now() / 86400000) * 86400;
+  if (seen === today) return 'last signed in today';
+  if (seen === today - 86400) return 'last signed in yesterday';
+  const d = new Date(seen * 1000);
+  const year = d.getUTCFullYear() === new Date().getUTCFullYear() ? {} : { year: 'numeric' };
+  return 'last signed in ' + d.toLocaleDateString(undefined, { timeZone: 'UTC', day: 'numeric', month: 'short', ...year });
+}
+
+// shortDay says a date such as 3 Dec, with the year when it is not this one.
+function shortDay(unix) {
+  const d = new Date(unix * 1000);
+  const year = d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' };
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...year });
+}
+
+// deviceLines lists a person's devices: which device added each and when,
+// the app on it and the day it last signed in, and Remove on any but the
+// last.
+function deviceLines(p, oldestApp) {
+  const byId = new Map(p.devices.map((d) => [d.id, d]));
+  return el('ul', { class: 'device-lines', 'aria-label': `${p.name}'s devices` }, ...p.devices.map((d) => {
+    const how = !d.addedBy ? 'joined with an invite' : byId.has(d.addedBy) ? `added from ${byId.get(d.addedBy).label}` : 'added from a device since removed';
+    const old = d.app && oldestApp && appOlder(d.app, oldestApp);
+    const facts = el('span', { class: 'device-facts' }, `${how}, ${shortDay(d.joined)}`);
+    if (d.app) facts.append(' · ', el('span', old ? { class: 'old-app', title: `Older than Mohur ${oldestApp}, the oldest this server takes` } : {}, `Mohur\u00a0${d.app}${old ? ' (out of date)' : ''}`));
+    const seen = seenWords(d.seen);
+    if (seen) facts.append(' · ' + seen);
+    const remove = p.devices.length > 1
+      ? el('button', { type: 'button', class: 'link-button', 'aria-label': `Remove ${d.label} from ${p.name}'s devices`, onclick: () => removeDevice(p, d) }, 'Remove')
+      : null;
+    return el('li', {}, glyph('i-device'), el('span', { class: 'device-who' }, el('strong', {}, d.label), facts), remove);
+  }));
+}
+
 async function people() {
   $('people-title').textContent = 'People in ' + state.org.name;
   const [list, choices, upd, left, kept] = await Promise.all([api('people'), api('partners/choices'), api('updates'), api('people/left'), api('retention')]);
@@ -410,10 +453,11 @@ async function people() {
   ul.replaceChildren();
   $('people-empty').hidden = list.length > 0;
   for (const p of list) {
+    p.devices ||= [];
     const side = el('div', { class: 'row-side' });
     if (p.state === 'active') {
       // An app older than this server allows was last seen before an upgrade.
-      if (p.app && appOlder(p.app, upd.oldestApp)) side.append(pill('App out of date', 'warn'));
+      if (p.devices.some((d) => d.app && appOlder(d.app, upd.oldestApp))) side.append(pill('App out of date', 'warn'));
       else side.append(pill('Joined', 'good'));
       side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => resetDevice(p) }, 'New device'));
     } else {
@@ -422,12 +466,12 @@ async function people() {
       side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => openInvite(p) }, 'New invite'));
     }
     side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => removePerson(p) }, p.known ? 'Remove' : 'Withdraw'));
-    const app = p.app ? ` · Mohur ${p.app}` : '';
-    const sub = p.state === 'active' ? `${p.address} · ${p.device}${app} · joined ${when(p.joined)}` : `${p.address} · invite works until ${when(p.inviteExpires)}`;
+    const sub = p.state === 'active' ? `${p.address} · joined ${when(p.joined)}` : `${p.address} · invite works until ${when(p.inviteExpires)}`;
     const writes = el('span', { class: 'access-line' }, writesWith(p));
     if (choices.length) writes.append(el('button', { type: 'button', class: 'link-button', onclick: () => openPerson(p) }, 'Change partners'));
     ul.append(el('li', { class: 'row' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(p.name)),
-      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), writes), side));
+      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), writes), side,
+      p.state === 'active' && p.devices.length ? deviceLines(p, upd.oldestApp) : null));
   }
   drawLeft(left);
 }
@@ -485,12 +529,31 @@ function showInvite(name, res) {
 }
 
 async function resetDevice(p) {
-  if (!await confirmAction(`New device for ${p.name}?`, `Their current device stops working at once. Use this when ${p.name} has a new or lost computer. Their partners will see that the device changed.`, 'Reset device')) return;
+  const first = p.name.split(/\s+/)[0];
+  const n = p.devices.length;
+  const stop = n > 1 ? `All ${n} of ${first}'s devices stop` : `${first}'s device stops`;
+  if (!await confirmAction(`New device for ${p.name}?`, `${stop} working at once, and you get a new invite for ${first}. Use this when ${first} has lost every device; a computer is added from one they still have. Everyone who writes with ${first} sees that their devices changed.`, 'Reset devices')) return;
   try {
     const res = await api('people/reset', { username: p.username });
     await people();
     openInvite();
     showInvite(p.name, res);
+  } catch (e) { notice($('page-people'), e.message, 'bad'); }
+}
+
+// removeDevice takes one device away from a person who has others.
+async function removeDevice(p, d) {
+  const first = p.name.split(/\s+/)[0];
+  const rest = p.devices.length - 1;
+  if (!await confirmAction(`Remove ${d.label}?`, `${first} keeps using Mohur on ${rest === 1 ? 'their other device' : `their other ${rest} devices`}.`, 'Remove device', [
+    `${d.label} is signed out at once and says it was removed. The next time it connects, it deletes ${first}'s keys and conversations on it.`,
+    `Messages waiting for it are deleted. ${first}'s other ${rest === 1 ? 'device keeps' : 'devices keep'} everything.`,
+    'Colleagues and partners stop sending to it. They are not told.',
+  ])) return;
+  try {
+    await api('people/devices/remove', { username: p.username, device: d.id });
+    await people();
+    notice($('page-people'), `${d.label} was removed from ${p.name}'s devices.`);
   } catch (e) { notice($('page-people'), e.message, 'bad'); }
 }
 

@@ -770,3 +770,13 @@ fieldset.keep-choice .hint { margin: 12px 0 0; }
   .kept dd { padding-top: 0; }
   .kept > div + div > dd { border-top: 0; }
 }
+
+/* A person's devices, under their row on the People page. */
+.device-lines { grid-column: 2 / -1; display: grid; gap: 2px; margin: -4px 0 0; padding: 10px 0 0; list-style: none; border-top: 1px solid var(--rule); }
+.device-lines li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 34px; font-size: 14px; line-height: 1.45; }
+.device-lines .glyph { width: 18px; height: 18px; color: var(--ink-faint); }
+.device-who { min-width: 0; }
+.device-who strong { margin-right: 8px; font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
+.device-facts { color: var(--ink-faint); }
+.device-facts .old-app { color: var(--warn); font-weight: 600; }
+.device-lines .link-button { min-height: 28px; font-size: 13.5px; }
