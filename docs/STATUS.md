@@ -349,6 +349,14 @@
 - One of the two has run the releases since v0.1.0. `sudo mohurd upgrade`
   took it from v0.1.0 to v0.1.1 and from v0.1.3 to v0.1.4, keeping its
   certificate and data, and after the second it made its first daily copy.
+- Several devices, on 11 December 2026: `sudo mohurd upgrade` took both from
+  v0.1.6 to v0.2.0, keeping their certificates and data, and the apps updated
+  to 0.2.0 kept their conversations. A person in each added a second computer
+  from the one they had, with the code and the matching number, and no admin
+  was asked. Messages reached both computers on the other side, and the
+  admin saw the person's two devices on the People page. Then one admin
+  removed an added computer and the other person removed theirs, and both
+  removed apps deleted their keys and conversations.
 
 ## Not yet
 
