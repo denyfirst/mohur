@@ -104,53 +104,16 @@ func (s *Store) remove(username, by string, onlyInvite bool) (Departure, bool, e
 			return ErrJoined
 		}
 		if p.NextDevice > 1 {
-			d = Departure{Username: username, Name: p.Name, Left: s.now().Unix(), By: by, Partners: []string{}, Erase: retentionIn(tx).EraseOnRemoval}
-			// Devices removed before stay told; others know them by the name
-			// on their newest certificate.
-			d.Devices = append(d.Devices, p.Removed...)
-			for _, x := range p.Devices {
-				d.Name = x.Cert.Name
-				d.Devices = append(d.Devices, GoneDevice{ID: x.ID, AuthKey: x.Cert.AuthKey})
-			}
-			err := tx.Bucket(bucketConnections).ForEach(func(_, v []byte) error {
-				var c Connection
-				if err := jsonUnmarshal(v, &c); err != nil {
-					return err
-				}
-				if c.Allows(username) && (c.State == Connected || c.State == KeyChanged) {
-					d.Partners = append(d.Partners, c.Domain)
-				}
-				return nil
-			})
-			if err != nil {
+			if d, err = departureOf(tx, p, by, s.now().Unix()); err != nil {
 				return err
 			}
-			sort.Strings(d.Partners)
 			if err := put(tx, bucketLeft, username, d); err != nil {
 				return err
 			}
 			left = true
 		}
-		if err := dropInvites(tx, username); err != nil {
-			return err
-		}
-		if err := dropLinks(tx, func(l Link) bool { return l.Username == username }); err != nil {
-			return err
-		}
-		if q := tx.Bucket(bucketQueue); q.Bucket([]byte(username)) != nil {
-			if err := q.DeleteBucket([]byte(username)); err != nil {
-				return err
-			}
-		}
-		if err := forgetAccess(tx, username); err != nil {
-			return err
-		}
-		if o, err := get[Org](tx, bucketMeta, "org"); err == nil {
-			if files, err = dropFilesFor(tx, username+"@"+o.Domain); err != nil {
-				return err
-			}
-		}
-		return tx.Bucket(bucketPeople).Delete([]byte(username))
+		files, err = dropPerson(tx, username)
+		return err
 	})
 	if err != nil {
 		return Departure{}, false, err
@@ -159,6 +122,58 @@ func (s *Store) remove(username, by string, onlyInvite bool) (Departure, bool, e
 		_ = s.blobs.Remove(id)
 	}
 	return d, left, nil
+}
+
+// departureOf records a person who had a device as leaving now: by whom,
+// the partners who could write with them, and each of their devices.
+func departureOf(tx *bolt.Tx, p Person, by string, now int64) (Departure, error) {
+	d := Departure{Username: p.Username, Name: p.Name, Left: now, By: by, Partners: []string{}, Erase: retentionIn(tx).EraseOnRemoval}
+	// Devices removed before stay told; others know them by the name on
+	// their newest certificate.
+	d.Devices = append(d.Devices, p.Removed...)
+	for _, x := range p.Devices {
+		d.Name = x.Cert.Name
+		d.Devices = append(d.Devices, GoneDevice{ID: x.ID, AuthKey: x.Cert.AuthKey})
+	}
+	err := tx.Bucket(bucketConnections).ForEach(func(_, v []byte) error {
+		var c Connection
+		if err := jsonUnmarshal(v, &c); err != nil {
+			return err
+		}
+		if c.Allows(p.Username) && (c.State == Connected || c.State == KeyChanged) {
+			d.Partners = append(d.Partners, c.Domain)
+		}
+		return nil
+	})
+	sort.Strings(d.Partners)
+	return d, err
+}
+
+// dropPerson takes a person out in tx: their record, invites, link codes,
+// waiting mail and place on partners' chosen lists, and the files waiting
+// for them, whose names it returns, to remove the bytes once tx is written.
+func dropPerson(tx *bolt.Tx, username string) ([]string, error) {
+	if err := dropInvites(tx, username); err != nil {
+		return nil, err
+	}
+	if err := dropLinks(tx, func(l Link) bool { return l.Username == username }); err != nil {
+		return nil, err
+	}
+	if q := tx.Bucket(bucketQueue); q.Bucket([]byte(username)) != nil {
+		if err := q.DeleteBucket([]byte(username)); err != nil {
+			return nil, err
+		}
+	}
+	if err := forgetAccess(tx, username); err != nil {
+		return nil, err
+	}
+	var files []string
+	if o, err := get[Org](tx, bucketMeta, "org"); err == nil {
+		if files, err = dropFilesFor(tx, username+"@"+o.Domain); err != nil {
+			return nil, err
+		}
+	}
+	return files, tx.Bucket(bucketPeople).Delete([]byte(username))
 }
 
 // dropFilesFor forgets the files waiting for an address and returns their

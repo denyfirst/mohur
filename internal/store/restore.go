@@ -1,0 +1,526 @@
+package store
+
+import (
+	"bytes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/denyfirst/mohur/internal/proto"
+	bolt "go.etcd.io/bbolt"
+)
+
+// A copy put back must never undo what was taken away after it was made: a
+// removed device signing in again, someone who left back on partners' lists,
+// a partner disconnected for abuse reconnected, old admin credentials working
+// again. Nor may it give a device number twice, since apps that saw the first
+// device under that number refuse any other for good.
+//
+// When the database a copy replaces opens with this instance key and is this
+// organization's, Restore reads it and carries forward what only ever shrinks:
+// departures, removed devices, withdrawn invites, disconnected and paused
+// partners, the people chosen for each partner, spent recovery and reset
+// codes; and each person's next device number, which only grows. What was
+// added since is not carried: people and devices that joined, partners that
+// connected, new admin credentials. They join, connect or reset again.
+//
+// When there is no such database, as on a new server after the old one was
+// lost, or when it is damaged, nothing tells what happened since. Every device
+// number then moves on by RestoreGap, and the admin signs in again only after
+// a reset; what else may be back, Restore reports for the operator to undo.
+
+// RestoreGap is how far device numbers move on when a copy is put back with
+// nothing to tell which numbers were given since it was made.
+const RestoreGap = 32
+
+// maxFloor bounds the first device number of new people, so that after any
+// number of restores a new person still has RestoreGap numbers to use.
+const maxFloor = proto.MaxDeviceID - RestoreGap + 1
+
+// firstDevice returns the first device number for a new person with this
+// user name: above every number a restore found may have been given to it.
+func firstDevice(tx *bolt.Tx, username string) (uint32, error) {
+	floor, floors, err := deviceFloors(tx)
+	if err != nil {
+		return 0, err
+	}
+	return max(1, floor, floors[username]), nil
+}
+
+// deviceFloors returns the first device number for anyone new, and for user
+// names that may have had devices a restored copy does not know.
+func deviceFloors(tx *bolt.Tx) (uint32, map[string]uint32, error) {
+	floor, err := get[uint32](tx, bucketMeta, "device-floor")
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return 0, nil, err
+	}
+	floors, err := get[map[string]uint32](tx, bucketMeta, "device-floors")
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return 0, nil, err
+	}
+	if floors == nil {
+		floors = map[string]uint32{}
+	}
+	return floor, floors, nil
+}
+
+func putDeviceFloors(tx *bolt.Tx, floor uint32, floors map[string]uint32) error {
+	if err := put(tx, bucketMeta, "device-floor", floor); err != nil {
+		return err
+	}
+	return put(tx, bucketMeta, "device-floors", floors)
+}
+
+// restoredAt returns when a copy was last put back, or 0.
+func restoredAt(tx *bolt.Tx) int64 {
+	t, _ := get[int64](tx, bucketMeta, "restored")
+	return t
+}
+
+// replaced is what Restore reads from the database a copy replaces.
+type replaced struct {
+	people map[string]Person
+	left   map[string]Departure
+	conns  map[string]Connection
+	admins map[string]Admin
+	spent  resetSpent
+	floor  uint32
+	floors map[string]uint32
+}
+
+var errNoOrg = fmt.Errorf("%w: it holds no organization", ErrNotACopy)
+
+// readReplaced reads the database in root that a copy is to replace, if it is
+// a whole database of the organization org opened with this instance key. It
+// reads a copy of the file, checked as a copy is. Otherwise it returns nil and
+// why the database is not read; an error means nothing could be decided, such
+// as a full disk.
+func readReplaced(root *os.Root, dir string, aead cipher.AEAD, org Org) (*replaced, string, error) {
+	if _, err := root.Lstat("mohur.db"); errors.Is(err, os.ErrNotExist) {
+		return nil, "there was none", nil
+	} else if err != nil {
+		return nil, "", err
+	}
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return nil, "", err
+	}
+	name := ".mohur-replaced-" + hex.EncodeToString(random)
+	defer func() { _ = root.Remove(name) }()
+	if err := copyWithin(root, "mohur.db", name); err != nil {
+		return nil, "", err
+	}
+	path := filepath.Join(dir, name)
+	o, err := checkCopy(path, aead)
+	switch {
+	case errors.Is(err, ErrOtherKey):
+		return nil, "it opens only with another instance key", nil
+	case errors.Is(err, errNoOrg):
+		return nil, "it holds no organization yet", nil
+	case errors.Is(err, ErrNotACopy):
+		return nil, "it is damaged", nil
+	case err != nil:
+		return nil, "", err
+	}
+	if o.Domain != org.Domain || !bytes.Equal(o.Pub, org.Pub) {
+		return nil, "it is another organization's, " + o.Domain, nil
+	}
+	var old *replaced
+	err = guarded(func() error {
+		var err error
+		old, err = loadReplaced(path)
+		return err
+	})
+	if err != nil {
+		return nil, "it is damaged", nil
+	}
+	return old, "", nil
+}
+
+func loadReplaced(path string) (*replaced, error) {
+	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: time.Second, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	old := &replaced{people: map[string]Person{}, left: map[string]Departure{}, conns: map[string]Connection{}, admins: map[string]Admin{}}
+	err = db.View(func(tx *bolt.Tx) error {
+		each := func(bucket []byte, f func(k string, v []byte) error) error {
+			b := tx.Bucket(bucket)
+			if b == nil {
+				return nil
+			}
+			return b.ForEach(func(k, v []byte) error {
+				if v == nil {
+					return nil // a nested bucket
+				}
+				return f(string(k), v)
+			})
+		}
+		err := each(bucketPeople, func(k string, v []byte) error {
+			var p Person
+			err := jsonUnmarshal(v, &p)
+			old.people[k] = p
+			return err
+		})
+		if err == nil {
+			err = each(bucketLeft, func(k string, v []byte) error {
+				var d Departure
+				err := jsonUnmarshal(v, &d)
+				old.left[k] = d
+				return err
+			})
+		}
+		if err == nil {
+			err = each(bucketConnections, func(k string, v []byte) error {
+				var c Connection
+				err := jsonUnmarshal(v, &c)
+				old.conns[k] = c
+				return err
+			})
+		}
+		if err == nil {
+			err = each(bucketAdmins, func(k string, v []byte) error {
+				var a Admin
+				err := jsonUnmarshal(v, &a)
+				old.admins[k] = a
+				return err
+			})
+		}
+		if err != nil {
+			return err
+		}
+		if old.spent, err = spentCodes(tx); err != nil {
+			return err
+		}
+		old.floor, old.floors, err = deviceFloors(tx)
+		return err
+	})
+	return old, err
+}
+
+// copyWithin copies the regular file from to a new file to, both named in
+// root, and syncs it.
+func copyWithin(root *os.Root, from, to string) error {
+	info, err := root.Lstat(from)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", from)
+	}
+	in, err := root.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	return copyInto(root, to, in)
+}
+
+// keepRemovals carries into the copy, in tx, what was taken away since it was
+// made, as the replaced database old shows it.
+func keepRemovals(tx *bolt.Tx, old *replaced, now int64, r *Restored) error {
+	// People who left since stay gone, and their user names stay theirs.
+	for _, u := range sortedKeys(old.left) {
+		if tx.Bucket(bucketLeft).Get([]byte(u)) != nil {
+			continue
+		}
+		if err := put(tx, bucketLeft, u, old.left[u]); err != nil {
+			return err
+		}
+		if tx.Bucket(bucketPeople).Get([]byte(u)) != nil {
+			if _, err := dropPerson(tx, u); err != nil {
+				return err
+			}
+		}
+		r.LeftSince = append(r.LeftSince, u)
+	}
+
+	people, err := allPeople(tx)
+	if err != nil {
+		return err
+	}
+	for _, p := range people {
+		o, ok := old.people[p.Username]
+		if !ok {
+			// Not in the replaced database, and not recorded as gone: an
+			// invite withdrawn since, which leaves no trace. Someone who had
+			// a device leaves only with a departure, so such a person is
+			// recorded as leaving now.
+			if p.NextDevice > 1 {
+				d, err := departureOf(tx, p, "", now)
+				if err != nil {
+					return err
+				}
+				if err := put(tx, bucketLeft, p.Username, d); err != nil {
+					return err
+				}
+				r.LeftSince = append(r.LeftSince, p.Username)
+			} else {
+				r.Withdrawn = append(r.Withdrawn, p.Username)
+			}
+			if _, err := dropPerson(tx, p.Username); err != nil {
+				return err
+			}
+			continue
+		}
+		p.NextDevice = max(p.NextDevice, o.NextDevice)
+		for _, d := range slices.Clone(p.Devices) {
+			if x := o.Device(d.ID); x != nil && x.Cert.AuthKey == d.Cert.AuthKey {
+				continue
+			}
+			// Removed since, alone or with a New device.
+			at := now
+			if g := o.Gone(d.ID); g != nil && g.Removed > 0 {
+				at = g.Removed
+			}
+			p.remove(d.ID, at)
+			if err := dropQueued(tx, p.Username, func(e proto.Envelope) bool { return e.ToDevice == d.ID }); err != nil {
+				return err
+			}
+			r.DevicesRemoved++
+		}
+		for _, g := range o.Removed {
+			if p.Gone(g.ID) == nil {
+				p.Removed = append(p.Removed, g)
+			}
+		}
+		sort.SliceStable(p.Removed, func(i, j int) bool { return p.Removed[i].Removed < p.Removed[j].Removed })
+		if len(p.Removed) > MaxRemoved {
+			p.Removed = p.Removed[len(p.Removed)-MaxRemoved:]
+		}
+		if p.State == Active && len(p.Devices) == 0 {
+			// Every device went since: they join again with a new invite.
+			p.State = Invited
+		}
+		if err := put(tx, bucketPeople, p.Username, p); err != nil {
+			return err
+		}
+	}
+
+	// People who joined since are not in the copy; the numbers their devices
+	// had stay taken, for when they are invited again.
+	floor, floors, err := deviceFloors(tx)
+	if err != nil {
+		return err
+	}
+	floor = max(floor, old.floor)
+	for u, f := range old.floors {
+		floors[u] = max(floors[u], f)
+	}
+	for u, o := range old.people {
+		if tx.Bucket(bucketPeople).Get([]byte(u)) == nil && tx.Bucket(bucketLeft).Get([]byte(u)) == nil && o.NextDevice > 1 {
+			floors[u] = max(floors[u], o.NextDevice)
+		}
+	}
+	if err := putDeviceFloors(tx, floor, floors); err != nil {
+		return err
+	}
+
+	if err := keepPartnerRemovals(tx, old, r); err != nil {
+		return err
+	}
+	return keepAdminRemovals(tx, old, r)
+}
+
+// keepPartnerRemovals ends in tx every connection the replaced database no
+// longer has, and makes no connection more trusted than either database
+// shows it.
+func keepPartnerRemovals(tx *bolt.Tx, old *replaced, r *Restored) error {
+	conns, err := allConnections(tx)
+	if err != nil {
+		return err
+	}
+	trusted := func(c Connection) bool { return c.State == Connected || c.State == KeyChanged }
+	for _, c := range conns {
+		o, ok := old.conns[c.Domain]
+		if !ok {
+			// Disconnected since.
+			_ = tx.Bucket(bucketDirectory).Delete([]byte(c.Domain))
+			dropHeld(tx, c.Domain)
+			if err := tx.Bucket(bucketConnections).Delete([]byte(c.Domain)); err != nil {
+				return err
+			}
+			r.Disconnected = append(r.Disconnected, c.Domain)
+			continue
+		}
+		people := []string{}
+		for _, u := range c.People {
+			if o.Allows(u) {
+				people = append(people, u)
+			}
+		}
+		switch {
+		case trusted(c) && !trusted(o):
+			// Ended since and asked for again: only the request stands.
+			c = o
+			_ = tx.Bucket(bucketDirectory).Delete([]byte(c.Domain))
+			r.Disconnected = append(r.Disconnected, c.Domain)
+		case trusted(c) && o.Key != c.Key:
+			// A newer key was accepted since: the copy's older one is
+			// trusted no more, until the admin accepts the newer again.
+			c.State, c.NewKey, c.NewName, c.NewServer = KeyChanged, o.Key, o.Name, o.Server
+			r.Paused = append(r.Paused, c.Domain)
+		case trusted(c) && o.State == KeyChanged && c.State != KeyChanged:
+			c.State, c.NewKey, c.NewName, c.NewServer = KeyChanged, o.NewKey, o.NewName, o.NewServer
+			r.Paused = append(r.Paused, c.Domain)
+		}
+		c.People = people
+		if err := put(tx, bucketConnections, c.Domain, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keepAdminRemovals keeps an admin's credentials only where the replaced
+// database has the same password and authenticator, and then without the
+// recovery codes spent since; otherwise the admin resets before signing in. Reset codes spent since stay spent.
+func keepAdminRemovals(tx *bolt.Tx, old *replaced, r *Restored) error {
+	admins, err := allAdmins(tx)
+	if err != nil {
+		return err
+	}
+	for _, a := range admins {
+		o, ok := old.admins[a.Username]
+		if ok && bytes.Equal(a.Salt, o.Salt) && bytes.Equal(a.Sum, o.Sum) && bytes.Equal(a.Seed, o.Seed) && !o.MustReset {
+			a.Recovery = o.Recovery
+			a.LastCounter = max(a.LastCounter, o.LastCounter)
+		} else {
+			a.MustReset = true
+			r.AdminReset = true
+		}
+		if err := put(tx, bucketAdmins, a.Username, a); err != nil {
+			return err
+		}
+	}
+	sp, err := spentCodes(tx)
+	if err != nil {
+		return err
+	}
+	for k, until := range old.spent {
+		sp[k] = max(sp[k], until)
+	}
+	return put(tx, bucketMeta, "reset-spent", sp)
+}
+
+// moveNumbersOn is for a copy put back with nothing to tell what happened
+// since: every device number moves on by RestoreGap, for everyone in the copy
+// and anyone new, and the admin resets before signing in.
+func moveNumbersOn(tx *bolt.Tx, r *Restored) error {
+	people, err := allPeople(tx)
+	if err != nil {
+		return err
+	}
+	on := func(n uint32) uint32 { return min(max(n, 1)+RestoreGap, proto.MaxDeviceID+1) }
+	for _, p := range people {
+		p.NextDevice = on(p.NextDevice)
+		if err := put(tx, bucketPeople, p.Username, p); err != nil {
+			return err
+		}
+		r.People++
+		r.Devices += len(p.Devices)
+	}
+	floor, floors, err := deviceFloors(tx)
+	if err != nil {
+		return err
+	}
+	for u, f := range floors {
+		floors[u] = on(f)
+	}
+	if err := putDeviceFloors(tx, min(on(floor), maxFloor), floors); err != nil {
+		return err
+	}
+	conns, err := allConnections(tx)
+	if err != nil {
+		return err
+	}
+	for _, c := range conns {
+		if c.State == Connected || c.State == KeyChanged {
+			r.Partners = append(r.Partners, c.Domain)
+		}
+	}
+	admins, err := allAdmins(tx)
+	if err != nil {
+		return err
+	}
+	for _, a := range admins {
+		a.MustReset = true
+		r.AdminReset = true
+		if err := put(tx, bucketAdmins, a.Username, a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropAllInvites stops every invite in the copy, spent or not: one used since
+// would work again. People invited and not joined get a new invite.
+func dropAllInvites(tx *bolt.Tx) error {
+	if err := dropInvitesWhere(tx, func(invite) bool { return true }); err != nil {
+		return err
+	}
+	people, err := allPeople(tx)
+	if err != nil {
+		return err
+	}
+	for _, p := range people {
+		if p.InviteExpires == 0 {
+			continue
+		}
+		p.InviteExpires = 0
+		if err := put(tx, bucketPeople, p.Username, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func allPeople(tx *bolt.Tx) ([]Person, error) {
+	var out []Person
+	err := tx.Bucket(bucketPeople).ForEach(func(_, v []byte) error {
+		var p Person
+		err := jsonUnmarshal(v, &p)
+		out = append(out, p)
+		return err
+	})
+	return out, err
+}
+
+func allConnections(tx *bolt.Tx) ([]Connection, error) {
+	var out []Connection
+	err := tx.Bucket(bucketConnections).ForEach(func(_, v []byte) error {
+		var c Connection
+		err := jsonUnmarshal(v, &c)
+		out = append(out, c)
+		return err
+	})
+	return out, err
+}
+
+func allAdmins(tx *bolt.Tx) ([]Admin, error) {
+	var out []Admin
+	err := tx.Bucket(bucketAdmins).ForEach(func(_, v []byte) error {
+		var a Admin
+		err := jsonUnmarshal(v, &a)
+		out = append(out, a)
+		return err
+	})
+	return out, err
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

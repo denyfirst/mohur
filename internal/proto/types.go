@@ -133,7 +133,7 @@ func IdentityKeyBytes(s string) ([]byte, error) {
 // Check validates the certificate against the organization key and domain.
 func (c DeviceCert) Check(org ed25519.PublicKey, domain string) error {
 	_, d, err := Address(c.Address)
-	if err != nil || d != domain || c.Device < 1 || c.Device > 1<<20 || c.Issued <= 0 {
+	if err != nil || d != domain || c.Device < 1 || c.Device > MaxDeviceID || c.Issued <= 0 {
 		return ErrInvalid
 	}
 	if n, ok := DisplayName(c.Name); !ok || n != c.Name {
@@ -181,14 +181,18 @@ const (
 	MaxEnvelopesSend = 32
 	// MaxDevices is how many devices one person may have. A message then
 	// goes to at most five of the recipient's and four more of the sender's.
-	MaxDevices    = 5
+	MaxDevices = 5
+	// MaxDeviceID is the highest device number: the Signal protocol library
+	// the apps use takes device numbers from 1 to 127. Numbers are never
+	// given twice, so a person who used them all adds no more devices.
+	MaxDeviceID   = 127
 	QueueLifetime = 30 * 24 * time.Hour
 	FedClockSkew  = 5 * time.Minute
 )
 
 // CheckShape validates the parts of an envelope a sender controls.
 func (e Envelope) CheckShape() error {
-	if _, _, err := Address(e.To); err != nil || e.ToDevice < 1 || e.ToDevice > 1<<20 {
+	if _, _, err := Address(e.To); err != nil || e.ToDevice < 1 || e.ToDevice > MaxDeviceID {
 		return ErrInvalid
 	}
 	if e.Type != TypeWhisper && e.Type != TypePreKey {

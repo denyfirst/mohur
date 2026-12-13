@@ -99,7 +99,7 @@ func checkCopy(path string, aead cipher.AEAD) (Org, error) {
 			}
 			var err error
 			if o, err = get[Org](tx, bucketMeta, "org"); err != nil {
-				return fmt.Errorf("%w: it holds no organization", ErrNotACopy)
+				return errNoOrg
 			}
 			return nil
 		})
@@ -262,21 +262,56 @@ type Restored struct {
 	// Unknown is how many files in transit here the copy did not know; they
 	// were removed.
 	Unknown int
+
+	// Kept is whether the database the copy replaced was read, so that what
+	// was taken away since the copy stays away. Unread says why it was not.
+	Kept   bool
+	Unread string
+	// LeftSince are the people who left since the copy; they stay gone.
+	LeftSince []string
+	// Withdrawn are the people whose invites were withdrawn since.
+	Withdrawn []string
+	// DevicesRemoved is how many devices in the copy were removed since.
+	DevicesRemoved int
+	// Disconnected are the partners disconnected since; Paused are those
+	// whose new key the admin accepts again.
+	Disconnected []string
+	Paused       []string
+
+	// People and Devices count what the copy holds, and Partners are the
+	// partners it trusts, when the database it replaced was not read: then
+	// anything removed since is back.
+	People   int
+	Devices  int
+	Partners []string
+
+	// Invited are the people with no invite now, who need a new one: every
+	// invite in the copy is stopped.
+	Invited []string
+	// AdminReset is whether the admin signs in again only after a reset.
+	AdminReset bool
 }
 
 // Restore puts a copy back as the database in dir, while mohurd is stopped.
 // keyFile is the instance key the server uses; the copy must open with it.
 //
-// The database it replaces is kept beside it, renamed. In the copy put back:
+// The database it replaces is kept beside it, renamed, and what was taken
+// away since the copy stays away (see restore.go). In the copy put back:
 //   - One-time prekeys are dropped. Apps may have used some of them since
 //     the copy was made, and a prekey must not be handed out twice. Apps
 //     upload new ones when they next connect; until then, sessions start
 //     without one, as the Signal protocol allows.
+//   - Invites and link codes are dropped: one used since would work again.
+//   - Reset codes made before now no longer work.
 //   - Files in transit that are no longer here are forgotten, and files here
 //     the copy does not know are removed.
 //
 // Messages waiting in the copy stay. Apps that fetched them already drop
 // them as duplicates.
+//
+// Every name in dir is reached through an os.Root, and a link where the
+// database or the files' folder should be is refused: dir belongs to the
+// server's user, and Restore runs as root.
 func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 	var r Restored
 	info, err := os.Stat(dir)
@@ -286,6 +321,11 @@ func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 	if !info.IsDir() {
 		return r, fmt.Errorf("the data directory %s is not a directory", dir)
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return r, err
+	}
+	defer root.Close()
 	key, err := readInstanceKey(keyFile)
 	if err != nil {
 		return r, err
@@ -295,14 +335,32 @@ func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 	if err != nil {
 		return r, err
 	}
-	live := filepath.Join(dir, "mohur.db")
+	for _, name := range []string{"mohur.db", "blobs"} {
+		info, err := root.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return r, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || (name == "mohur.db") != info.Mode().IsRegular() || (name == "blobs") != info.IsDir() {
+			return r, fmt.Errorf("%s in %s is a link or not what it should be, so nothing was changed. Find out what made it, move it away, and run this again", name, dir)
+		}
+	}
 	// The lock mohurd takes on its database, held until the end: mohurd is
 	// not running, and cannot start meanwhile.
-	unlock, err := lockDatabase(live)
+	unlock, err := lockDatabase(root, "mohur.db")
 	if err != nil {
 		return r, err
 	}
 	defer unlock()
+	var blobs *os.Root
+	if _, err := root.Lstat("blobs"); err == nil {
+		if blobs, err = root.OpenRoot("blobs"); err != nil {
+			return r, err
+		}
+		defer blobs.Close()
+	}
 	// The copy is read only as plain bytes. What is checked, changed and put
 	// back is a file of our own.
 	if err := regularFile(copyPath); err != nil {
@@ -312,48 +370,55 @@ func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 	if _, err := rand.Read(random); err != nil {
 		return r, err
 	}
-	tmp := filepath.Join(dir, ".mohur-restore-"+hex.EncodeToString(random))
-	defer func() { _ = os.Remove(tmp) }() // gone once renamed; removed if anything failed
-	if err := copyFile(copyPath, tmp); err != nil {
+	tmpName := ".mohur-restore-" + hex.EncodeToString(random)
+	tmp := filepath.Join(dir, tmpName)
+	defer func() { _ = root.Remove(tmpName) }() // gone once renamed; removed if anything failed
+	if err := copyFile(copyPath, root, tmpName); err != nil {
 		return r, err
 	}
 	if r.Org, err = checkCopy(tmp, aead); err != nil {
 		return r, err
 	}
-	known, err := prepare(tmp, filepath.Join(dir, "blobs"), &r)
+	old, why, err := readReplaced(root, dir, aead, r.Org)
+	if err != nil {
+		return r, fmt.Errorf("the database it would replace could not be read, so nothing was changed: %w", err)
+	}
+	r.Kept, r.Unread = old != nil, why
+	known, err := prepare(tmp, blobs, old, now, &r)
 	if err != nil {
 		return r, err
 	}
-	if err := ownLike(tmp, dir); err != nil {
+	if err := ownLike(root, tmpName); err != nil {
 		return r, err
 	}
 
-	if _, err := os.Lstat(live); err == nil {
-		r.Before = live + ".before-restore-" + now.UTC().Format("20060102T150405Z")
+	if _, err := root.Lstat("mohur.db"); err == nil {
+		before := "mohur.db.before-restore-" + now.UTC().Format("20060102T150405Z")
 		// A second name for the database it replaces, so there is never a
 		// moment without a mohur.db.
-		if err := os.Link(live, r.Before); err != nil {
+		if err := root.Link("mohur.db", before); err != nil {
 			return r, err
 		}
+		r.Before = filepath.Join(dir, before)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return r, err
 	}
-	if err := os.Rename(tmp, live); err != nil {
+	if err := root.Rename(tmpName, "mohur.db"); err != nil {
 		return r, err
 	}
-	syncDir(dir)
-	r.Unknown = removeUnknown(filepath.Join(dir, "blobs"), known)
+	syncDir(root)
+	r.Unknown = removeUnknown(blobs, known)
 	return r, nil
 }
 
-// prepare drops one-time prekeys and forgets files that are gone, in the
-// copy at path before it is put back. It returns the files in transit the
-// copy keeps.
-func prepare(path, blobDir string, r *Restored) (map[string]bool, error) {
+// prepare makes the copy at path ready to put back (see Restore), with what
+// the replaced database old shows was taken away since, or with numbers moved
+// on when old is nil. It returns the files in transit the copy keeps.
+func prepare(path string, blobs *os.Root, old *replaced, now time.Time, r *Restored) (map[string]bool, error) {
 	var known map[string]bool
 	err := guarded(func() error {
 		var err error
-		known, err = prepareCopy(path, blobDir, r)
+		known, err = prepareCopy(path, blobs, old, now, r)
 		return err
 	})
 	if err != nil && !errors.Is(err, ErrNotACopy) {
@@ -362,13 +427,21 @@ func prepare(path, blobDir string, r *Restored) (map[string]bool, error) {
 	return known, err
 }
 
-func prepareCopy(path, blobDir string, r *Restored) (map[string]bool, error) {
+func prepareCopy(path string, blobs *os.Root, old *replaced, now time.Time, r *Restored) (map[string]bool, error) {
 	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: time.Second})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNotACopy, err)
 	}
 	known := map[string]bool{}
 	err = db.Update(func(tx *bolt.Tx) error {
+		for _, b := range allBuckets {
+			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
+				return err
+			}
+		}
+		if err := migrateQueue(tx); err != nil {
+			return err
+		}
 		people := tx.Bucket(bucketPeople)
 		var changed []Person
 		err := people.ForEach(func(_, v []byte) error {
@@ -395,24 +468,48 @@ func prepareCopy(path, blobDir string, r *Restored) (map[string]bool, error) {
 				return err
 			}
 		}
-		// Link codes are one-time too, and one may have been used since.
-		if tx.Bucket(bucketLinks) != nil {
-			if err := tx.DeleteBucket(bucketLinks); err != nil {
-				return err
+		// Link codes and invites are one-time, and one may have been used
+		// since.
+		if err := tx.DeleteBucket(bucketLinks); err != nil {
+			return err
+		}
+		if _, err := tx.CreateBucket(bucketLinks); err != nil {
+			return err
+		}
+		if err := dropAllInvites(tx); err != nil {
+			return err
+		}
+		if old != nil {
+			err = keepRemovals(tx, old, now.Unix(), r)
+		} else {
+			err = moveNumbersOn(tx, r)
+		}
+		if err != nil {
+			return err
+		}
+		// Reset codes made before now no longer work: one spent since would.
+		if err := put(tx, bucketMeta, "restored", now.Unix()); err != nil {
+			return err
+		}
+		all, err := allPeople(tx)
+		if err != nil {
+			return err
+		}
+		for _, p := range all {
+			if p.State == Invited {
+				r.Invited = append(r.Invited, p.Username)
 			}
 		}
-		blobs := tx.Bucket(bucketBlobs)
-		if blobs == nil {
-			return nil
-		}
+
+		files := tx.Bucket(bucketBlobs)
 		var gone [][]byte
-		err = blobs.ForEach(func(k, _ []byte) error {
+		err = files.ForEach(func(k, _ []byte) error {
 			id := string(k)
-			if !proto.ID(id) {
+			if !proto.ID(id) || blobs == nil {
 				gone = append(gone, k)
 				return nil
 			}
-			if info, err := os.Lstat(filepath.Join(blobDir, id)); err == nil && info.Mode().IsRegular() {
+			if info, err := blobs.Lstat(id); err == nil && info.Mode().IsRegular() {
 				known[id] = true
 			} else {
 				gone = append(gone, k)
@@ -423,7 +520,7 @@ func prepareCopy(path, blobDir string, r *Restored) (map[string]bool, error) {
 			return err
 		}
 		for _, k := range gone {
-			if err := blobs.Delete(k); err != nil {
+			if err := files.Delete(k); err != nil {
 				return err
 			}
 		}
@@ -438,8 +535,16 @@ func prepareCopy(path, blobDir string, r *Restored) (map[string]bool, error) {
 
 // removeUnknown removes the files in transit the restored database does not
 // know, and returns how many.
-func removeUnknown(blobDir string, known map[string]bool) int {
-	entries, err := os.ReadDir(blobDir)
+func removeUnknown(blobs *os.Root, known map[string]bool) int {
+	if blobs == nil {
+		return 0
+	}
+	d, err := blobs.Open(".")
+	if err != nil {
+		return 0
+	}
+	entries, err := d.ReadDir(-1)
+	_ = d.Close()
 	if err != nil {
 		return 0
 	}
@@ -448,22 +553,26 @@ func removeUnknown(blobDir string, known map[string]bool) int {
 		if known[e.Name()] || !e.Type().IsRegular() {
 			continue
 		}
-		if os.Remove(filepath.Join(blobDir, e.Name())) == nil {
+		if blobs.Remove(e.Name()) == nil {
 			n++
 		}
 	}
 	return n
 }
 
-// copyFile copies a regular file to a new file, readable by its owner only,
-// and syncs it.
-func copyFile(from, to string) error {
+// copyFile copies a regular file to a new file named in root, readable by its
+// owner only, and syncs it.
+func copyFile(from string, root *os.Root, to string) error {
 	in, err := os.Open(from) // #nosec G304 -- the operator names the copy
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- a new name in the data directory
+	return copyInto(root, to, in)
+}
+
+func copyInto(root *os.Root, to string, in io.Reader) error {
+	out, err := root.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -478,10 +587,10 @@ func copyFile(from, to string) error {
 	return out.Close()
 }
 
-// syncDir makes a rename in dir last through a power cut, where the system
+// syncDir makes a rename in root last through a power cut, where the system
 // allows it.
-func syncDir(dir string) {
-	if d, err := os.Open(dir); err == nil { // #nosec G304 -- the data directory
+func syncDir(root *os.Root) {
+	if d, err := root.Open("."); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}

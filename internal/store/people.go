@@ -157,6 +157,11 @@ var ErrJoined = errors.New("joined meanwhile")
 // or has as many people chosen as it may.
 var ErrPartners = errors.New("a partner cannot be chosen")
 
+// ErrNoNumbers means a person used every device number there is
+// (proto.MaxDeviceID), so no device can be added for them: not with an
+// invite, and not with a link code.
+var ErrNoNumbers = errors.New("every device number is used")
+
 // MaxPreKeys bounds the one-time prekeys a device may keep on the server.
 const MaxPreKeys = 200
 
@@ -199,7 +204,14 @@ func (s *Store) NewInvite(username, name string, partners []string) (string, Per
 		case err != ErrNotFound:
 			return err
 		}
-		p = Person{Username: username, Name: name, State: Invited, Created: s.now().Unix(), NextDevice: 1}
+		next, err := firstDevice(tx, username)
+		if err != nil {
+			return err
+		}
+		if next > proto.MaxDeviceID {
+			return ErrNoNumbers
+		}
+		p = Person{Username: username, Name: name, State: Invited, Created: s.now().Unix(), NextDevice: next}
 		changed, err = s.invite(tx, &p, code, partners)
 		return err
 	})
@@ -230,6 +242,8 @@ func (s *Store) RenewInvite(username, name string, created int64, partners []str
 			return ErrRefused
 		case p.NextDevice > 1 && name != p.Name:
 			return ErrNameKept
+		case p.NextDevice > proto.MaxDeviceID:
+			return ErrNoNumbers
 		}
 		p.Name = name
 		changed, err = s.invite(tx, &p, code, partners)
@@ -337,6 +351,9 @@ func (s *Store) Redeem(j Join, sign func(*proto.DeviceCert)) (Person, Device, er
 		if p.State != Invited {
 			return ErrRefused
 		}
+		if p.NextDevice > proto.MaxDeviceID {
+			return ErrNoNumbers
+		}
 		d = newDevice(&p, o.Domain, j, now, sign)
 		p.Devices, p.State, p.InviteExpires = []Device{d}, Active, 0
 		in.Device, in.IdentityKey, in.AuthKey = d.ID, j.IdentityKey, j.AuthKey
@@ -384,6 +401,9 @@ func addDevice(tx *bolt.Tx, domain, username string, by uint32, j Join, now time
 	p, err := get[Person](tx, bucketPeople, username)
 	if err != nil || !canAdd(p, by, j) {
 		return Device{}, ErrRefused
+	}
+	if p.NextDevice > proto.MaxDeviceID {
+		return Device{}, ErrNoNumbers
 	}
 	d := newDevice(&p, domain, j, now, sign)
 	d.AddedBy = by
@@ -455,6 +475,9 @@ func (s *Store) ResetDevice(username string) (string, Person, error) {
 		if p.State != Active {
 			return ErrRefused
 		}
+		if p.NextDevice > proto.MaxDeviceID {
+			return ErrNoNumbers
+		}
 		for len(p.Devices) > 0 {
 			p.remove(p.Devices[0].ID, now)
 		}
@@ -471,7 +494,7 @@ func (s *Store) ResetDevice(username string) (string, Person, error) {
 		return err
 	})
 	if err != nil {
-		return "", Person{}, err
+		return "", p, err
 	}
 	return code, p, nil
 }

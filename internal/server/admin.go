@@ -251,7 +251,12 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := strings.ToLower(strings.TrimSpace(in.Username))
-	if s.st.SignIn(user, in.Password, strings.TrimSpace(in.Code)) != nil {
+	err := s.st.SignIn(user, in.Password, strings.TrimSpace(in.Code))
+	if errors.Is(err, store.ErrMustReset) {
+		fail(w, http.StatusUnauthorized, "This server was put back from a copy, and the password and authenticator in the copy may be ones replaced since. Sign in with a reset code: whoever runs the server makes one with sudo mohurd reset-admin, then choose Forgot your password?.")
+		return
+	}
+	if err != nil {
 		fail(w, http.StatusUnauthorized, "The name, password or code was not accepted.")
 		return
 	}
@@ -534,6 +539,12 @@ func (s *Server) peopleInvite(w http.ResponseWriter, r *http.Request, admin stri
 	case errors.Is(err, store.ErrPartners):
 		fail(w, http.StatusBadRequest, "Choose partners from your Partners page. No invite was made.")
 		return
+	case errors.Is(err, store.ErrNoNumbers) && in.Renew != 0:
+		fail(w, http.StatusConflict, noNumbers(p.Name))
+		return
+	case errors.Is(err, store.ErrNoNumbers):
+		fail(w, http.StatusConflict, "The user name "+user+" had every device number Mohur gives one person, after the server was put back from copies. Choose another user name.")
+		return
 	case err != nil:
 		fail(w, http.StatusInternalServerError, "The invite could not be made.")
 		return
@@ -680,6 +691,10 @@ func (s *Server) peopleReset(w http.ResponseWriter, r *http.Request, admin strin
 	// The devices go and the new invite is made in one change, so a reset
 	// always comes with a code to send.
 	code, p, err := s.st.ResetDevice(in.Username)
+	if errors.Is(err, store.ErrNoNumbers) {
+		fail(w, http.StatusConflict, noNumbers(p.Name))
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusBadRequest, "That device could not be reset.")
 		return
@@ -946,4 +961,10 @@ func (s *Server) partnersAccess(w http.ResponseWriter, r *http.Request, admin st
 	s.tellPartners(c.Domain)
 	s.log.Info("partner access changed", "admin", admin, "partner", c.Domain, "people", len(c.People))
 	writeJSON(w, http.StatusOK, map[string]any{"people": append([]string{}, c.People...)})
+}
+
+// noNumbers says why no device can join for someone who had every device
+// number there is.
+func noNumbers(name string) string {
+	return name + " had every device number Mohur gives one person, so no new device can join for them. Remove them, then invite them under a new user name."
 }

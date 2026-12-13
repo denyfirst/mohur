@@ -11,8 +11,8 @@ import (
 // lockDatabase takes the lock mohurd holds on its database while it runs,
 // without reading the database, which may be too damaged to read. It
 // returns ErrRunning while mohurd has it.
-func lockDatabase(path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- the database in the data directory
+func lockDatabase(root *os.Root, name string) (func(), error) {
+	f, err := root.OpenFile(name, os.O_RDWR, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return func() {}, nil
 	}

@@ -127,6 +127,10 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, d, err := s.st.Redeem(j, func(c *proto.DeviceCert) { proto.SignDevice(c, key) })
+	if errors.Is(err, store.ErrNoNumbers) {
+		fail(w, http.StatusForbidden, "Every device number for you is used, so no computer can join for you. Your admin removes you and invites you under a new user name.")
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusForbidden, "That invite has expired or was already used. Ask your admin for a new one.")
 		return

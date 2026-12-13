@@ -163,3 +163,24 @@ func TestFingerprintIsTheSameOnBothSides(t *testing.T) {
 		t.Fatalf("fingerprint %q / %q", Fingerprint(a, b), Fingerprint(b, a))
 	}
 }
+
+// Device numbers run from 1 to MaxDeviceID, the range the apps' Signal
+// library takes: a certificate or an envelope past it is refused.
+func TestDeviceNumbersStopAtTheLast(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	auth, _, _ := ed25519.GenerateKey(rand.Reader)
+	ik := make([]byte, 33)
+	_, _ = rand.Read(ik)
+	ik[0] = 5
+	for device, ok := range map[uint32]bool{MaxDeviceID: true, MaxDeviceID + 1: false} {
+		c := DeviceCert{Address: "aylin@example.com", Name: "Aylin", Device: device, IdentityKey: B64(ik), AuthKey: B64(auth), Issued: 1700000000}
+		SignDevice(&c, priv)
+		if err := c.Check(pub, "example.com"); (err == nil) != ok {
+			t.Errorf("a signed certificate for device %d: %v", device, err)
+		}
+		e := Envelope{To: "aylin@example.com", ToDevice: device, Type: TypeWhisper, Body: B64([]byte("sealed"))}
+		if err := e.CheckShape(); (err == nil) != ok {
+			t.Errorf("an envelope for device %d: %v", device, err)
+		}
+	}
+}

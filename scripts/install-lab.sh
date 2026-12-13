@@ -152,6 +152,8 @@ test "$(sudo sha256sum /var/lib/mohur/mohur.db)" = "${db}" || fail 'a refused re
 echo '--- restore on the same server'
 sudo /usr/local/bin/mohurd restore "${copy}" | tee "${work}/restore.out"
 grep -q 'The copy of CI LLC (ci.test) is back in place' "${work}/restore.out" || fail 'restore did not say what it put back'
+grep -q 'The database it replaced was read, so what was taken away since the copy stays away' "${work}/restore.out" || fail 'the restore on the same server did not read the database it replaced'
+if grep -q 'sudo mohurd reset-admin' "${work}/restore.out"; then fail 'an admin whose credentials did not change was asked for a reset'; fi
 check_mode /var/lib/mohur/mohur.db '600 mohur mohur'
 sudo sh -c 'ls /var/lib/mohur/mohur.db.before-restore-*' >/dev/null 2>&1 || fail 'the replaced database is not kept'
 sudo systemctl start mohurd
@@ -171,11 +173,15 @@ if sudo /usr/local/bin/mohurd restore "${work}/kept.db" > "${work}/restore.out" 
 grep -q 'made with another instance key, so nothing was changed' "${work}/restore.out" || { cat "${work}/restore.out" >&2; fail 'the other key was not named'; }
 sudo install -m 0640 -o root -g mohur "${work}/kept.key" /etc/mohur/instance.key
 sudo /usr/local/bin/mohurd restore "${work}/kept.db" | tee "${work}/restore.out"
+grep -q 'could not be read (it holds no organization yet)' "${work}/restore.out" || fail 'the restore on a new server did not say it had nothing to compare'
+grep -q 'sudo mohurd reset-admin' "${work}/restore.out" || fail 'the restore on a new server did not ask for an admin reset'
 sudo systemctl start mohurd
 wait_https
+reset="$(sudo /usr/local/bin/mohurd reset-admin | sed -n 's/^ \{4\}\([A-Z2-7-]\{20,\}\)$/\1/p')"
+test -n "${reset}" || fail 'reset-admin showed no code after the restore'
 test "$(curl_lab "${url}/.well-known/mohur")" = "${doc}" || fail 'the organization changed on the new server'
 sudo test ! -e /var/lib/mohur/setup-code || fail 'the new install'\''s setup code outlived the restore'
-MOHUR_LAB_URL="${url}" MOHUR_LAB_CA="${work}/cert.pem" MOHUR_LAB_SEED="${work}/seed" \
+MOHUR_LAB_URL="${url}" MOHUR_LAB_CA="${work}/cert.pem" MOHUR_LAB_SEED="${work}/seed" MOHUR_LAB_RESET="${reset}" \
   go test -tags=installlab -run '^TestRestoredServer$' -count=1 -v ./internal/server/ > "${work}/restored.out" 2>&1 \
   || { cat "${work}/restored.out" >&2; fail 'the admin cannot sign in after the restore'; }
 grep -q -- '--- PASS: TestRestoredServer' "${work}/restored.out" || { cat "${work}/restored.out" >&2; fail 'the restored sign-in did not run'; }

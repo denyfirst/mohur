@@ -461,12 +461,14 @@ async function people() {
       else side.append(pill('Joined', 'good'));
       side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => resetDevice(p) }, 'New device'));
     } else {
-      const expired = p.inviteExpires && p.inviteExpires * 1000 < Date.now();
-      side.append(pill(expired ? 'Invite expired' : 'Invited', expired ? 'warn' : 'none'));
+      // No invite at all: a restore stopped every invite in its copy.
+      const label = !p.inviteExpires ? 'No invite' : p.inviteExpires * 1000 < Date.now() ? 'Invite expired' : 'Invited';
+      side.append(pill(label, label === 'Invited' ? 'none' : 'warn'));
       side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => openInvite(p) }, 'New invite'));
     }
     side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => removePerson(p) }, p.known ? 'Remove' : 'Withdraw'));
-    const sub = p.state === 'active' ? `${p.address} · joined ${when(p.joined)}` : `${p.address} · invite works until ${when(p.inviteExpires)}`;
+    const sub = p.state === 'active' ? `${p.address} · joined ${when(p.joined)}`
+      : p.inviteExpires ? `${p.address} · invite works until ${when(p.inviteExpires)}` : `${p.address} · needs a new invite`;
     const writes = el('span', { class: 'access-line' }, writesWith(p));
     if (choices.length) writes.append(el('button', { type: 'button', class: 'link-button', onclick: () => openPerson(p) }, 'Change partners'));
     ul.append(el('li', { class: 'row' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(p.name)),
