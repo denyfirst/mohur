@@ -119,11 +119,14 @@ try {
   $build = Join-Path $root ".work/release/$Tag"
   if (Test-Path $build) { Remove-Item -Recurse -Force $build }
   & (Join-Path $PSScriptRoot 'release-build.ps1') -Version $Tag
-  $ours = [IO.File]::ReadAllText((Join-Path $build 'SHA256SUMS'))
-  $theirs = [IO.File]::ReadAllText($sums)
-  if ($ours -cne $theirs) {
-    $differ = @(Compare-Object @($theirs.Split("`n")) @($ours.Split("`n")) | Where-Object { $_.SideIndicator -eq '<=' } |
-        ForEach-Object { ($_.InputObject -split '  ')[-1] })
+  # Compared as bytes, because the bytes are what is signed. Read as text, a
+  # byte-order mark in front would vanish, and a signed list whose first line
+  # sha256sum cannot read leaves that file unchecked.
+  $ourList = Join-Path $build 'SHA256SUMS'
+  if ((Get-FileHash -Algorithm SHA256 $ourList).Hash -ne (Get-FileHash -Algorithm SHA256 $sums).Hash) {
+    $differ = @(Compare-Object @([IO.File]::ReadAllText($sums).Split("`n")) @([IO.File]::ReadAllText($ourList).Split("`n")) |
+        Where-Object { $_.SideIndicator -eq '<=' } | ForEach-Object { ($_.InputObject -split '  ')[-1] })
+    if (-not $differ.Count) { $differ = @('bytes around the lines, such as a byte-order mark or line ends') }
     throw "The draft is not what $Tag builds here. Different: $($differ -join ', '). Nothing was signed."
   }
   Write-Host '  the same bytes' -ForegroundColor DarkGray

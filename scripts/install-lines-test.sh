@@ -242,5 +242,21 @@ sign
 rm "${rel}/install.sh"
 stops 'the install script missing from the release'
 
+# A genuinely signed list with a byte-order mark in front: sha256sum cannot
+# read its first line, install.sh's, and would skip it.
+release
+{ printf '\357\273\277'; cat "${build}/SHA256SUMS"; } >"${rel}/SHA256SUMS"
+sign
+printf 'id\n' >>"${rel}/install.sh"
+stops 'a list with a byte-order mark, and the install script changed'
+
+# A genuinely signed list for another program whose name holds this version:
+# the program downloaded under this version's name is on no line.
+release
+{ grep '  install\.sh$' "${build}/SHA256SUMS"; printf '%s  other_%s_linux_%s\n' "$(sha256sum <"${build}/install.sh" | cut -d' ' -f1)" "${version}" "${arch}"; } >"${rel}/SHA256SUMS"
+sign
+printf 'x' >>"${rel}/${binary}"
+stops "a list for another program with this version in its name"
+
 [ "${failed}" -eq 0 ] || fail 'the lines did something wrong'
 echo 'The install lines did the right thing in every case.'

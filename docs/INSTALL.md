@@ -75,7 +75,7 @@ A=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 mkdir -p ~/"mohur-${V}" && cd ~/"mohur-${V}"
 for f in "mohurd_${V}_linux_${A}" install.sh SHA256SUMS SHA256SUMS.sig; do for try in 1 2 3; do curl -fsSLO "https://github.com/denyfirst/mohur/releases/download/${V}/${f}" && break; sleep 2; done; done
 echo 'releases@denyfirst.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDD7Ie9zRf76RynH052/Abkv5k2nzosQd2DihyQMixVR' > allowed_signers
-ssh-keygen -Y verify -f allowed_signers -I releases@denyfirst.dev -n file -s SHA256SUMS.sig < SHA256SUMS && grep -qF "_${V}_" SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && test -f install.sh && test -f "mohurd_${V}_linux_${A}" || { rm -f mohurd_* install.sh; echo 'STOP: the download failed or did not verify, and was removed'; }
+ssh-keygen -Y verify -f allowed_signers -I releases@denyfirst.dev -n file -s SHA256SUMS.sig < SHA256SUMS && grep -qxE "[0-9a-f]{64}  mohurd_${V}_linux_${A}" SHA256SUMS && grep -qxE '[0-9a-f]{64}  install\.sh' SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && test -f install.sh && test -f "mohurd_${V}_linux_${A}" || { rm -f mohurd_* install.sh; echo 'STOP: the download failed or did not verify, and was removed'; }
 rm -f allowed_signers SHA256SUMS SHA256SUMS.sig
 sudo sh install.sh --binary="mohurd_${V}_linux_${A}" --server="${SERVER}"
 ```
@@ -97,8 +97,9 @@ from the same place as the release, and whoever could replace one could
 replace the other. It is the key in [.allowed_signers](../.allowed_signers).
 The release is named rather than taken from GitHub's *latest* for the same
 reason: a signature says who made a release, not that it is the newest, so a
-redirect to an older release would pass it. The `grep` checks that the signed
-list is `V`'s.
+redirect to an older release would pass it. The two `grep`s check that the
+signed list names this release's program and `install.sh`, each on a line of
+its own that `sha256sum` reads, so neither file can reach `sudo` unchecked.
 
 The last line starts Mohur, says whether the certificate came, and prints a
 one-time setup code. Open the server's name in a browser, such as

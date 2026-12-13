@@ -117,6 +117,11 @@ try {
       Set = { $d = New-Draft extra; Copy-Item "$d/$amd64" "$d/mohurd"; $global:MohurDraft = $d } }
     'missing'   = @{ Why = 'a file missing from the draft'; Refuse = 'Missing: install.sh'
       Set = { $d = New-Draft missing; Remove-Item "$d/install.sh"; $global:MohurDraft = $d } }
+    'bom'       = @{ Why = 'a list with a byte-order mark in front'; Refuse = "is not what $tag builds here"
+      Set = {
+        $d = New-Draft bom
+        [IO.File]::WriteAllBytes("$d/SHA256SUMS", [byte[]]([byte[]](0xEF, 0xBB, 0xBF) + [IO.File]::ReadAllBytes("$d/SHA256SUMS")))
+        $global:MohurDraft = $d } }
     'malformed' = @{ Why = 'a list with a line that is not a hash'; Refuse = "is not what $tag builds here"
       Set = { $d = New-Draft malformed; [IO.File]::AppendAllText("$d/SHA256SUMS", "not a hash  install.sh`n"); $global:MohurDraft = $d } }
     'published' = @{ Why = 'a release that is already published'; Refuse = 'is already published'
