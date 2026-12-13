@@ -170,9 +170,9 @@ the design could have. Leaving it out also keeps the protocol as it is.
 
 - **People.** A person keeps a list of devices. When the store is opened, the
   one `Device` of today becomes the first entry.
-- **Waiting mail** stays per person and is handed out per device. A device
-  acknowledges only its own envelopes; today any device of the person could
-  acknowledge another's.
+- **Waiting mail** is kept per device, each with its own bound, and handed
+  out per device. A device acknowledges only its own envelopes; today any
+  device of the person could acknowledge another's.
 - **Keys and the directory.** The keys answer has one bundle per device. The
   directory lists devices oldest first.
 - **Federation.** Mail for a device that is no longer listed is taken and

@@ -94,7 +94,13 @@ notice; a device without a valid certificate is refused outright.
 ## A person's devices
 
 The server keeps up to five devices per person, each with its own
-certificate, keys and waiting mail. The decisions behind this are in
+certificate, keys and waiting mail. At most 5,000 envelopes wait for one
+device, so a device nobody opens holds up none of the person's others: a
+message goes to the devices that have room. When none of a recipient's
+devices has room, a colleague's app is told to wait and keeps the message,
+and mail from a partner for that person is left out and named in the
+server's journal; a copy for one of the sender's own full devices is only
+left out. The decisions behind this are in
 [design/devices.md](design/devices.md). The app does its part, as "In the
 app" below says. The People page lists each person's devices: the name, when
 and from which device it was added, the app version on it and the day it last
@@ -278,16 +284,26 @@ copied it, and a saved file stays where it was saved.
   server. A server forwards to the partner's server with a request signed by
   its organization key. The partner's server checks the signature against the
   pinned key, the connection, the sender's domain and the recipient.
-- When the partner's server cannot be reached, is busy or does not take the
-  signature, the sender's server keeps the ciphertext and tells the app it
-  was sent. It tries again after 30 seconds, then after twice as long each
-  time, at most every ten minutes, and sends the partner its waiting mail in
-  the order it was sent; later mail goes behind it. Mail goes only while its
-  sender is still chosen for that partner. Mail the partner refuses, or whose
-  file is gone, is dropped with its files and holds up nothing behind it. A
-  paused connection keeps its mail, and removing the partner drops it. At
-  most 5,000 messages wait for one partner; beyond that the app keeps the
-  message itself.
+- A file goes to a partner once for each try, however many of the
+  recipient's devices the message is for. A message the partner refuses as
+  malformed or too large is shown as not sent; it would be refused again.
+- When the partner's server cannot be reached, is busy, cannot store it now
+  or does not take the signature, the sender's server keeps the ciphertext
+  and tells the app it was sent. It tries again after 30 seconds, then after
+  twice as long each time, at most every ten minutes, and sends the partner
+  its waiting mail in the order it was sent, up to 32 envelopes a request;
+  later mail goes behind it. Each partner's waiting mail is sent on its own,
+  so one that is slow, or keeps getting new mail, holds up no other. Mail
+  goes only while its sender is still chosen for that partner, read again
+  before each request. Mail the partner refuses, or whose file is gone, is
+  dropped and holds up nothing behind it; when the partner refuses a
+  request, each envelope in it is tried alone, so only the one it refuses
+  is dropped. A held file stays until the last waiting envelope that names
+  it has gone. While a partner runs an older Mohur, a held file goes only
+  once a small signed request shows it updated, as an older Mohur takes a
+  whole file before it refuses it. A paused connection keeps its mail, and
+  removing the partner drops it and its wait. At most 5,000 messages wait
+  for one partner; beyond that the app keeps the message itself.
 - A message that cannot go waits in the app's outbox while its own server
   cannot be reached or cannot take it, and also when it is the first to
   someone whose organization's server cannot give their keys now, because it
@@ -308,13 +324,24 @@ copied it, and a saved file stays where it was saved.
 - The sender's app believes that time only between when it sent the message
   and when the receipt arrived, so a wrong clock or a false time stays within
   what it saw itself. Read is never earlier than delivered, the first time
-  given stays, no receipt moves a message back, and a message that was not
-  sent takes none. Apps from before read receipts send delivery receipts with
+  given stays, and no receipt moves a message back. A message shown as not
+  sent takes a receipt too: the answer to its sending can be lost on the way
+  back after the message went, and the receipt shows it arrived. Apps from before read receipts send delivery receipts with
   no time, which counts as the moment they arrive, and ignore read receipts.
 - Servers drop ciphertext that nobody fetched 30 days after the sender's
   server took it, counting the time it waited there. The partner keeps such
   mail only for what is left; the sending server says when it took it, and a
-  time ahead of the partner's clock gives no extra days.
+  time ahead of the partner's clock gives no extra days. A message that
+  names a file waits no longer than the file, which a server keeps at most
+  30 days from when it came, so neither outlives the other.
+- A file is written under a name of its own until it is whole, and takes
+  its real name in the same change that records it, so two tries of one
+  file, or one cut off when the server stopped, never stand in each other's
+  way. Files no record names, such as one cut off, are removed as the
+  server starts, and while it runs once they are an hour old, or a day for
+  one still being received. A full disk is told apart from a sender that
+  stopped: the app hears that its server cannot store files now, and a
+  partner that it may try again.
 
 ## Files
 
