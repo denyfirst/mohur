@@ -24,7 +24,7 @@ func TestMailAndFilesGoAfterThirtyDays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := s.Redeem(Join{Code: code, Label: "laptop"}, func(*proto.DeviceCert) {})
+	p, _, err := s.Redeem(Join{Code: code, Label: "laptop"}, func(*proto.DeviceCert) {})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -133,7 +133,29 @@ func (d *Device) SignInChanges(app string, now time.Time) bool {
 type invite struct {
 	Username string `json:"username"`
 	Expires  int64  `json:"expires"`
+	// A spent invite keeps the keys of the device that joined with it until
+	// it would have expired, so a join whose answer was lost is answered
+	// again with the same certificate, and anyone else is refused.
+	Device      uint32 `json:"device,omitempty"`
+	IdentityKey string `json:"identityKey,omitempty"`
+	AuthKey     string `json:"authKey,omitempty"`
 }
+
+// ErrInvited means a new invite named someone already invited, whom it
+// returns: a new invite never takes over someone's record.
+var ErrInvited = errors.New("already invited")
+
+// ErrNameKept means a renewal would change the name of someone who had a
+// device; colleagues and partners know them by it.
+var ErrNameKept = errors.New("the name of someone who had a device stays")
+
+// ErrJoined means an invite was to be withdrawn, but the person joined with
+// it meanwhile.
+var ErrJoined = errors.New("joined meanwhile")
+
+// ErrPartners means a partner chosen for someone is not on the partner list,
+// or has as many people chosen as it may.
+var ErrPartners = errors.New("a partner cannot be chosen")
 
 // MaxPreKeys bounds the one-time prekeys a device may keep on the server.
 const MaxPreKeys = 200
@@ -148,47 +170,110 @@ func NormalizeCode(code string) string {
 	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(code))
 }
 
-// Invite creates a person, or renews the invite of one not yet active, and
-// returns a new one-time code. Any earlier code for the person stops working.
-// A user name that belonged to someone who left is refused with ErrLeft.
+// Invite makes a new person and returns their one-time code.
 func (s *Store) Invite(username, name string) (string, Person, error) {
+	code, p, _, err := s.NewInvite(username, name, nil)
+	return code, p, err
+}
+
+// NewInvite makes a new person, who they may write with and their one-time
+// code, all in one change, and returns the partners whose chosen lists
+// changed. A user name someone has now is refused: ErrInvited with that
+// person, or ErrRefused for someone active. One that belonged to someone who
+// left is refused with ErrLeft.
+func (s *Store) NewInvite(username, name string, partners []string) (string, Person, []string, error) {
 	code := RandomCode(15)
-	now := s.now()
 	var p Person
+	var changed []string
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		if tx.Bucket(bucketLeft).Get([]byte(username)) != nil {
 			return ErrLeft
 		}
 		existing, err := get[Person](tx, bucketPeople, username)
 		switch {
-		case err == ErrNotFound:
-			p = Person{Username: username, Name: name, State: Invited, Created: now.Unix(), NextDevice: 1}
+		case err == nil && existing.State == Active:
+			return ErrRefused
+		case err == nil:
+			p = existing
+			return ErrInvited
+		case err != ErrNotFound:
+			return err
+		}
+		p = Person{Username: username, Name: name, State: Invited, Created: s.now().Unix(), NextDevice: 1}
+		changed, err = s.invite(tx, &p, code, partners)
+		return err
+	})
+	if err != nil {
+		return "", p, nil, err
+	}
+	return code, p, changed, nil
+}
+
+// RenewInvite gives someone not active a new one-time code, and with
+// partners not nil who they may write with, in one change. created is the
+// record's Created as the admin saw it: a record withdrawn and made again
+// meanwhile is not renewed (ErrNotFound). Someone who had a device keeps
+// their name (ErrNameKept); someone active is refused (ErrRefused).
+func (s *Store) RenewInvite(username, name string, created int64, partners []string) (string, Person, []string, error) {
+	code := RandomCode(15)
+	var p Person
+	var changed []string
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		var err error
+		p, err = get[Person](tx, bucketPeople, username)
+		switch {
 		case err != nil:
 			return err
-		case existing.State == Active:
+		case p.Created != created:
+			return ErrNotFound
+		case p.State == Active:
 			return ErrRefused
-		default:
-			p = existing
-			p.Name = name
+		case p.NextDevice > 1 && name != p.Name:
+			return ErrNameKept
 		}
-		if err := dropInvites(tx, username); err != nil {
-			return err
-		}
-		p.InviteExpires = now.Add(InviteLifetime).Unix()
-		if err := put(tx, bucketInvites, inviteKey(code), invite{Username: username, Expires: p.InviteExpires}); err != nil {
-			return err
-		}
-		return put(tx, bucketPeople, username, p)
+		p.Name = name
+		changed, err = s.invite(tx, &p, code, partners)
+		return err
 	})
-	return code, p, err
+	if err != nil {
+		return "", p, nil, err
+	}
+	return code, p, changed, nil
+}
+
+// invite stops any code the person has, gives them code and keeps them; with
+// partners not nil, it also sets who they may write with.
+func (s *Store) invite(tx *bolt.Tx, p *Person, code string, partners []string) ([]string, error) {
+	if err := dropInvites(tx, p.Username); err != nil {
+		return nil, err
+	}
+	p.InviteExpires = s.now().Add(InviteLifetime).Unix()
+	if err := put(tx, bucketInvites, inviteKey(code), invite{Username: p.Username, Expires: p.InviteExpires}); err != nil {
+		return nil, err
+	}
+	if err := put(tx, bucketPeople, p.Username, *p); err != nil {
+		return nil, err
+	}
+	if partners == nil {
+		return nil, nil
+	}
+	changed, err := setPartners(tx, p.Username, partners)
+	if errors.Is(err, ErrRefused) {
+		return nil, ErrPartners
+	}
+	return changed, err
 }
 
 func dropInvites(tx *bolt.Tx, username string) error {
+	return dropInvitesWhere(tx, func(in invite) bool { return in.Username == username })
+}
+
+func dropInvitesWhere(tx *bolt.Tx, drops func(invite) bool) error {
 	b := tx.Bucket(bucketInvites)
 	var drop [][]byte
 	err := b.ForEach(func(k, v []byte) error {
 		var in invite
-		if jsonUnmarshal(v, &in) == nil && in.Username == username {
+		if jsonUnmarshal(v, &in) != nil || drops(in) {
 			drop = append(drop, append([]byte(nil), k...))
 		}
 		return nil
@@ -218,14 +303,17 @@ type Join struct {
 }
 
 // Redeem spends an invite code, makes the person active and signs the device
-// certificate. The code works once; a second redeem of the same code fails.
-func (s *Store) Redeem(j Join, sign func(*proto.DeviceCert)) (Person, error) {
+// certificate, which it returns with the device. The code makes one device:
+// asked again with the same keys before it would have expired, after an
+// answer was lost, it returns the same device; anything else is refused.
+func (s *Store) Redeem(j Join, sign func(*proto.DeviceCert)) (Person, Device, error) {
 	now := s.now()
 	o, _, err := s.Org()
 	if err != nil {
-		return Person{}, err
+		return Person{}, Device{}, err
 	}
 	var p Person
+	var d Device
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		k := inviteKey(j.Code)
 		in, err := get[invite](tx, bucketInvites, k)
@@ -233,17 +321,34 @@ func (s *Store) Redeem(j Join, sign func(*proto.DeviceCert)) (Person, error) {
 			return ErrRefused
 		}
 		p, err = get[Person](tx, bucketPeople, in.Username)
-		if err != nil || p.State != Invited {
+		if err != nil {
 			return ErrRefused
 		}
-		if err := tx.Bucket(bucketInvites).Delete([]byte(k)); err != nil {
+		if in.Device != 0 {
+			x := p.Device(in.Device)
+			if p.State != Active || x == nil || j.AuthKey == "" || j.IdentityKey == "" ||
+				in.AuthKey != j.AuthKey || in.IdentityKey != j.IdentityKey ||
+				x.Cert.AuthKey != j.AuthKey || x.Cert.IdentityKey != j.IdentityKey {
+				return ErrRefused
+			}
+			d = *x
+			return nil
+		}
+		if p.State != Invited {
+			return ErrRefused
+		}
+		d = newDevice(&p, o.Domain, j, now, sign)
+		p.Devices, p.State, p.InviteExpires = []Device{d}, Active, 0
+		in.Device, in.IdentityKey, in.AuthKey = d.ID, j.IdentityKey, j.AuthKey
+		if err := put(tx, bucketInvites, k, in); err != nil {
 			return err
 		}
-		d := newDevice(&p, o.Domain, j, now, sign)
-		p.Devices, p.State, p.InviteExpires = []Device{d}, Active, 0
 		return put(tx, bucketPeople, p.Username, p)
 	})
-	return p, err
+	if err != nil {
+		return Person{}, Device{}, err
+	}
+	return p, d, nil
 }
 
 // newDevice signs a certificate for a device the person is getting, under the
@@ -333,14 +438,17 @@ func (s *Store) People() ([]Person, error) {
 	return out, err
 }
 
-// ResetDevice removes all of a person's devices so they can be invited again,
-// for someone who lost or replaced every computer. Partners will see a new
-// device when they rejoin. Each removed device is told so when it next signs
-// in, and deletes what it holds.
-func (s *Store) ResetDevice(username string) error {
+// ResetDevice removes all of a person's devices and gives them a new invite,
+// whose code it returns, in one change, for someone who lost or replaced
+// every computer. Partners will see a new device when they rejoin. Each
+// removed device is told so when it next signs in, and deletes what it holds.
+func (s *Store) ResetDevice(username string) (string, Person, error) {
+	code := RandomCode(15)
 	now := s.now().Unix()
-	return s.db.Update(func(tx *bolt.Tx) error {
-		p, err := get[Person](tx, bucketPeople, username)
+	var p Person
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		var err error
+		p, err = get[Person](tx, bucketPeople, username)
 		if err != nil {
 			return err
 		}
@@ -359,8 +467,13 @@ func (s *Store) ResetDevice(username string) error {
 		if err := dropLinks(tx, func(l Link) bool { return l.Username == username }); err != nil {
 			return err
 		}
-		return put(tx, bucketPeople, username, p)
+		_, err = s.invite(tx, &p, code, nil)
+		return err
 	})
+	if err != nil {
+		return "", Person{}, err
+	}
+	return code, p, nil
 }
 
 // ErrLastDevice means the device is the person's only one. It is removed only

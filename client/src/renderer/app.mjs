@@ -195,11 +195,12 @@ function drawPeople() {
           el('span', { class: 'line' }, el('strong', {}, p.name), el('time', {}, short(p.lastAt))),
           el('span', { class: 'line' }, preview,
             p.left ? el('span', { class: 'tag' }, 'Left')
+              : p.away ? el('span', { class: 'tag' }, 'Not listed')
               : p.blocked ? el('span', { class: 'tag' }, 'Blocked')
               : p.unread ? el('span', { class: 'badge', 'aria-label': `${p.unread} unread` }, p.unread > 99 ? '99+' : String(p.unread)) : null)));
       if (p.unread) b.dataset.unread = '';
       if (p.blocked) b.dataset.blocked = '';
-      if (p.left) b.dataset.left = '';
+      if (p.left || p.away) b.dataset.left = '';
       b.addEventListener('click', () => {
         if (pending && pending.to !== p.address) dropPending();
         current = p.address;
@@ -248,24 +249,25 @@ function drawConversation(scroll) {
   }
   $('conv-head').hidden = !p;
   $('messages').hidden = !p;
-  $('composer').hidden = !p || p.blocked || Boolean(p.left) || Boolean(snap.removed);
+  $('composer').hidden = !p || p.blocked || Boolean(p.left) || p.away || Boolean(snap.removed);
   // A file waits only while it can still be sent to the one it was picked for.
   if (pending && ($('composer').hidden || pending.to !== current)) dropPending();
   $('blocked-bar').hidden = !p || !p.blocked;
-  $('left-bar').hidden = !p || !p.left;
+  $('left-bar').hidden = !p || !(p.left || p.away);
   closeMenu();
   if (!p) return;
   const first = p.name.split(/\s+/)[0];
   $('blocked-text').textContent = `You blocked ${p.name}. They are not told, and nothing they send is kept.`;
-  $('left-text').textContent = p.left ? `${p.name} left ${p.org} on ${p.leftOn}. You can still read this conversation; nothing more can be sent.` : '';
+  $('left-text').textContent = p.left ? `${p.name} left ${p.org} on ${p.leftOn}. You can still read this conversation; nothing more can be sent.`
+    : p.away ? `${p.name} is not on your list now, so nothing can be sent. You can still read this conversation, and write again once ${first} is back.` : '';
   $('menu-block-text').textContent = p.blocked ? `Unblock ${first}` : `Block ${first}`;
   $('menu-block').toggleAttribute('data-blocked', Boolean(p.blocked));
-  $('conv-chip').toggleAttribute('data-blocked', Boolean(p.blocked || p.left));
+  $('conv-chip').toggleAttribute('data-blocked', Boolean(p.blocked || p.left || p.away));
   avatar($('conv-avatar'), p);
   $('conv-name').textContent = p.name;
   $('conv-addr').textContent = `${p.address} · ${p.org}`;
-  $('conv-chip-text').textContent = p.left ? 'Left ' + p.org : p.blocked ? 'Blocked' : 'Verified by ' + p.domain;
-  $('conv-chip').querySelector('use').setAttribute('href', p.left ? '#i-left' : '#i-verified');
+  $('conv-chip-text').textContent = p.left ? 'Left ' + p.org : p.away ? 'Not listed now' : p.blocked ? 'Blocked' : 'Verified by ' + p.domain;
+  $('conv-chip').querySelector('use').setAttribute('href', p.left || p.away ? '#i-left' : '#i-verified');
   const box = $('messages');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const opened = drawnFor !== p.address;

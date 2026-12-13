@@ -126,14 +126,13 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "That invite is not for this organization.")
 		return
 	}
-	p, err := s.st.Redeem(j, func(c *proto.DeviceCert) { proto.SignDevice(c, key) })
+	p, d, err := s.st.Redeem(j, func(c *proto.DeviceCert) { proto.SignDevice(c, key) })
 	if err != nil {
 		fail(w, http.StatusForbidden, "That invite has expired or was already used. Ask your admin for a new one.")
 		return
 	}
 	s.changed()
 	s.tellPartners("")
-	d := p.Devices[0]
 	s.log.Info("device joined", "person", p.Username, "device", d.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"cert": d.Cert})
 }

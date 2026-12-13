@@ -66,9 +66,26 @@ test('an invite shows the verified organization, then joins once', async () => {
   const preview = await aylin.previewInvite(lab.invites['aylin@alpha.e2e.test']);
   assert.equal(preview.name, 'Alpha LLC');
   assert.equal(preview.domain, 'alpha.e2e.test');
+  // The server makes the device, but its answer never arrives. The same
+  // invite again gets the certificate made for this computer's keys.
+  let lost = false;
+  const request = aylin.net.request.bind(aylin.net);
+  aylin.net.request = async (method, url, opts) => {
+    const res = await request(method, url, opts);
+    if (url.endsWith('/api/v1/join') && !lost) {
+      lost = true;
+      throw new Error('The request timed out.');
+    }
+    return res;
+  };
+  await assert.rejects(aylin.join(lab.invites['aylin@alpha.e2e.test']), /timed out/);
+  assert.equal(aylin.joined, false);
   const me = await aylin.join(lab.invites['aylin@alpha.e2e.test']);
+  delete aylin.net.request;
   assert.equal(me.address, 'aylin@alpha.e2e.test');
   assert.equal(me.name, 'Aylin Məmmədova');
+  assert.equal(aylin.me.device, 1);
+  assert.equal(aylin.vault.data.pending, undefined);
   await kamran.join(lab.invites['kamran@beta.e2e.test']);
   const again = await engine('someone-else');
   await assert.rejects(again.join(lab.invites['aylin@alpha.e2e.test']), /expired or was already used/);
@@ -936,4 +953,33 @@ test('while its server cannot be reached the app sends nothing, and once it can,
     await zaur.stop();
     send.restore();
   }
+});
+
+test('a partner between devices stays readable, and can be written to again once they join on a new computer', async () => {
+  const elvin = await engine('elvin');
+  await joinAs(elvin, 'beta.e2e.test', 'elvin', 'Elvin Nəsirov', 'alpha.e2e.test');
+  await aylin.syncContacts(true);
+  await elvin.sendText('aylin@alpha.e2e.test', 'My laptop is acting up.');
+  while (await aylin.pollOnce() > 0) { /* drain */ }
+  assert.deepEqual(texts(aylin, 'elvin@beta.e2e.test'), ['My laptop is acting up.']);
+
+  // New device takes Elvin out of the directory until he joins again. The
+  // conversation stays, to be read, and says why nothing can be sent.
+  const reset = await adminCall('beta.e2e.test', 'people/reset', { username: 'elvin' });
+  await aylin.syncContacts(true);
+  const shown = () => aylin.snapshot().people.find((x) => x.address === 'elvin@beta.e2e.test');
+  assert.equal(shown() && shown().away, true, 'the conversation is still listed');
+  assert.equal(shown().left, 0);
+  assert.equal(shown().name, 'Elvin Nəsirov');
+  assert.deepEqual(texts(aylin, 'elvin@beta.e2e.test'), ['My laptop is acting up.']);
+
+  // On his new computer he is listed again, and can be written to.
+  const next = await engine('elvin-new');
+  await next.join(reset.invite);
+  await aylin.syncContacts(true);
+  assert.equal(shown().away, false);
+  await aylin.sendText('elvin@beta.e2e.test', 'Welcome back.');
+  await next.syncContacts(true);
+  while (await next.pollOnce() > 0) { /* drain */ }
+  assert.deepEqual(texts(next, 'aylin@alpha.e2e.test'), ['Welcome back.']);
 });

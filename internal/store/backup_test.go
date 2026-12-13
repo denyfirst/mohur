@@ -49,7 +49,7 @@ func joinWithPreKeys(t *testing.T, s *Store, user string, n int) Person {
 	for i := range n {
 		keys = append(keys, proto.PreKey{ID: uint32(i + 1), Pub: proto.B64([]byte{5, byte(i)})}) // #nosec G115 -- small
 	}
-	p, err := s.Redeem(Join{Code: code, Label: "laptop", PreKeys: keys}, func(*proto.DeviceCert) {})
+	p, _, err := s.Redeem(Join{Code: code, Label: "laptop", PreKeys: keys}, func(*proto.DeviceCert) {})
 	if err != nil {
 		t.Fatal(err)
 	}

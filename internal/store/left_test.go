@@ -20,7 +20,7 @@ func joinAs(t *testing.T, s *Store, user, name string) Person {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := s.Redeem(Join{Code: code, Label: "laptop", AuthKey: "auth-of-" + user}, func(*proto.DeviceCert) {})
+	p, _, err := s.Redeem(Join{Code: code, Label: "laptop", AuthKey: "auth-of-" + user}, func(*proto.DeviceCert) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestRemovingSomeoneWhoJoinedKeepsTheirDepartureForGood(t *testing.T) {
 
 	// A device reset leaves the person invited again; they are still known,
 	// and so is the device the reset took, which stays told it was removed.
-	if err := s.ResetDevice("murad"); err != nil {
+	if _, _, err := s.ResetDevice("murad"); err != nil {
 		t.Fatal(err)
 	}
 	s.SetClock(func() time.Time { return at.Add(time.Hour) })

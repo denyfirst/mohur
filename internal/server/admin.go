@@ -402,6 +402,9 @@ type personView struct {
 	Name          string `json:"name"`
 	State         string `json:"state"`
 	InviteExpires int64  `json:"inviteExpires,omitempty"`
+	// Created tells this person's record from one made later under the same
+	// user name; a renewed invite names it.
+	Created int64 `json:"created"`
 	// Device, Joined and App are the person's first device.
 	Device string `json:"device,omitempty"`
 	Joined int64  `json:"joined,omitempty"`
@@ -442,7 +445,7 @@ func (s *Server) peopleList(w http.ResponseWriter, _ *http.Request, _ string) {
 	out := make([]personView, 0, len(people))
 	for _, p := range people {
 		v := personView{Username: p.Username, Address: p.Username + "@" + o.Domain, Name: p.Name, State: p.State, InviteExpires: p.InviteExpires,
-			Known: p.NextDevice > 1, Devices: []deviceView{}, Partners: []string{}, PartnerDomains: []string{}}
+			Created: p.Created, Known: p.NextDevice > 1, Devices: []deviceView{}, Partners: []string{}, PartnerDomains: []string{}}
 		for i, d := range p.Devices {
 			if i == 0 {
 				v.Device, v.Joined, v.App = d.Label, d.Joined, d.App
@@ -477,6 +480,9 @@ func (s *Server) peopleInvite(w http.ResponseWriter, r *http.Request, admin stri
 		Username string   `json:"username"`
 		Name     string   `json:"name"`
 		Partners []string `json:"partners"`
+		// Renew is the Created of the invited person whose invite is
+		// renewed; without it, the invite is for someone new.
+		Renew int64 `json:"renew"`
 	}
 	if readJSON(r, 64<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "Refused.")
@@ -493,30 +499,47 @@ func (s *Server) peopleInvite(w http.ResponseWriter, r *http.Request, admin stri
 		fail(w, http.StatusBadRequest, "Choose partners from your Partners page.")
 		return
 	}
-	code, p, err := s.st.Invite(user, name)
-	if errors.Is(err, store.ErrLeft) {
+	// Without a partner list, a renewed invite keeps the person's partners.
+	if in.Partners == nil {
+		partners = nil
+	}
+	// The person, the code and their partners are made in one change, so an
+	// invite is either made whole, with a code to send, or not at all.
+	var code string
+	var p store.Person
+	var changed []string
+	var err error
+	if in.Renew != 0 {
+		code, p, changed, err = s.st.RenewInvite(user, name, in.Renew, partners)
+	} else {
+		code, p, changed, err = s.st.NewInvite(user, name, partners)
+	}
+	switch {
+	case errors.Is(err, store.ErrLeft):
 		d, _ := s.st.Departure(user)
 		fail(w, http.StatusConflict, "The user name "+user+" belonged to "+d.Name+", who left on "+day(d.Left)+". Choose another, so no one takes a new person for them.")
 		return
-	}
-	if errors.Is(err, store.ErrRefused) {
-		fail(w, http.StatusConflict, "This person already uses Mohur. To move them to a new computer, choose New device.")
+	case errors.Is(err, store.ErrInvited):
+		fail(w, http.StatusConflict, "The user name "+user+" is already invited, for "+p.Name+". Choose another user name, or press New invite next to "+p.Name+" on the People page.")
 		return
-	}
-	if err != nil {
+	case errors.Is(err, store.ErrRefused):
+		fail(w, http.StatusConflict, "This person already uses Mohur. They add another computer themselves, under Your devices in their app. New device is only for someone who lost every device.")
+		return
+	case errors.Is(err, store.ErrNameKept):
+		fail(w, http.StatusConflict, p.Name+" had a device, so colleagues and partners know them by that name. It stays as it is.")
+		return
+	case errors.Is(err, store.ErrNotFound):
+		fail(w, http.StatusConflict, "This invite was withdrawn or made again meanwhile. Look at the People page again.")
+		return
+	case errors.Is(err, store.ErrPartners):
+		fail(w, http.StatusBadRequest, "Choose partners from your Partners page. No invite was made.")
+		return
+	case err != nil:
 		fail(w, http.StatusInternalServerError, "The invite could not be made.")
 		return
 	}
-	// Without a partner list, a renewed invite keeps the person's partners.
-	if in.Partners != nil {
-		changed, err := s.st.SetPartners(user, partners)
-		if err != nil {
-			fail(w, http.StatusInternalServerError, "The invite was made, but its partners were not saved. Choose them on the People page.")
-			return
-		}
-		s.partnersChanged(changed)
-	}
-	s.log.Info("invite made", "admin", admin, "person", user, "partners", len(partners))
+	s.partnersChanged(changed)
+	s.log.Info("invite made", "admin", admin, "person", user, "renewed", in.Renew != 0, "partners", len(partners))
 	writeJSON(w, http.StatusOK, map[string]any{"invite": s.inviteText(code), "expires": p.InviteExpires})
 }
 
@@ -603,9 +626,28 @@ func (s *Server) partnerChoices(w http.ResponseWriter, _ *http.Request, _ string
 func (s *Server) peopleRemove(w http.ResponseWriter, r *http.Request, admin string) {
 	var in struct {
 		Username string `json:"username"`
+		// Withdraw says the admin saw an invite never used: someone who
+		// joined meanwhile is then not removed.
+		Withdraw bool `json:"withdraw"`
 	}
 	if readJSON(r, 4<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "That person could not be removed.")
+		return
+	}
+	if in.Withdraw {
+		err := s.st.WithdrawInvite(in.Username)
+		if errors.Is(err, store.ErrJoined) {
+			fail(w, http.StatusConflict, "This person joined meanwhile, so nothing was withdrawn. To take them out, press Remove.")
+			return
+		}
+		if err != nil {
+			fail(w, http.StatusBadRequest, "That invite could not be withdrawn.")
+			return
+		}
+		s.changed()
+		s.tellPartners("")
+		s.log.Info("invite withdrawn", "admin", admin, "person", in.Username)
+		writeJSON(w, http.StatusOK, map[string]any{"left": false})
 		return
 	}
 	d, left, err := s.st.Remove(in.Username, admin)
@@ -631,22 +673,19 @@ func (s *Server) peopleReset(w http.ResponseWriter, r *http.Request, admin strin
 	var in struct {
 		Username string `json:"username"`
 	}
-	if readJSON(r, 4<<10, &in) != nil || s.st.ResetDevice(in.Username) != nil {
+	if readJSON(r, 4<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "That device could not be reset.")
 		return
 	}
-	p, err := s.st.Person(in.Username)
+	// The devices go and the new invite is made in one change, so a reset
+	// always comes with a code to send.
+	code, p, err := s.st.ResetDevice(in.Username)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "The invite could not be made.")
+		fail(w, http.StatusBadRequest, "That device could not be reset.")
 		return
 	}
 	s.changed()
 	s.tellPartners("")
-	code, p, err := s.st.Invite(p.Username, p.Name)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "The invite could not be made.")
-		return
-	}
 	s.log.Info("device reset", "admin", admin, "person", in.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"invite": s.inviteText(code), "expires": p.InviteExpires})
 }

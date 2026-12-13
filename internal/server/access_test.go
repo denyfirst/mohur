@@ -204,24 +204,27 @@ func TestNewPeopleAreNotShownToPartnersUnlessChosen(t *testing.T) {
 	leyla.send(kamran, 403)
 
 	// A renewed invite without a partner list keeps the person's partners;
-	// with one, it replaces them.
+	// with one, it replaces them. Only a renewal that names the record
+	// renews it.
 	alpha.adminCall("people/invite", map[string]any{"username": "rauf", "name": "Rauf", "partners": []string{"beta.e2e.test", "gamma.e2e.test"}}, nil, 200)
-	alpha.adminCall("people/invite", map[string]any{"username": "rauf", "name": "Rauf"}, nil, 200)
-	var people []personView
-	alpha.adminCall("people", nil, &people, 200)
-	found := false
-	for _, p := range people {
-		if p.Username == "rauf" {
-			found = true
-			if !slices.Equal(p.PartnerDomains, []string{"beta.e2e.test", "gamma.e2e.test"}) {
-				t.Fatalf("renewed invite: %+v", p)
+	rauf := func() personView {
+		t.Helper()
+		var people []personView
+		alpha.adminCall("people", nil, &people, 200)
+		for _, p := range people {
+			if p.Username == "rauf" {
+				return p
 			}
 		}
-	}
-	if !found {
 		t.Fatal("rauf is not on the People page")
+		return personView{}
 	}
-	alpha.adminCall("people/invite", map[string]any{"username": "rauf", "name": "Rauf", "partners": []string{}}, nil, 200)
+	alpha.adminCall("people/invite", map[string]any{"username": "rauf", "name": "Rauf"}, nil, 409)
+	alpha.adminCall("people/invite", map[string]any{"username": "rauf", "name": "Rauf", "renew": rauf().Created}, nil, 200)
+	if p := rauf(); !slices.Equal(p.PartnerDomains, []string{"beta.e2e.test", "gamma.e2e.test"}) {
+		t.Fatalf("renewed invite: %+v", p)
+	}
+	alpha.adminCall("people/invite", map[string]any{"username": "rauf", "name": "Rauf", "partners": []string{}, "renew": rauf().Created}, nil, 200)
 	if c := mustConnection(t, alpha, "beta.e2e.test"); slices.Contains(c.People, "rauf") {
 		t.Fatalf("an invite with no partners kept rauf on beta: %v", c.People)
 	}
@@ -229,6 +232,7 @@ func TestNewPeopleAreNotShownToPartnersUnlessChosen(t *testing.T) {
 	// An unknown partner refuses the whole invite.
 	alpha.adminCall("people/invite", map[string]any{"username": "ghost", "name": "Ghost", "partners": []string{"omega.e2e.test"}}, nil, 400)
 	alpha.adminCall("people/invite", map[string]any{"username": "ghost", "name": "Ghost", "partners": []string{"not a domain"}}, nil, 400)
+	var people []personView
 	alpha.adminCall("people", nil, &people, 200)
 	for _, p := range people {
 		if p.Username == "ghost" {

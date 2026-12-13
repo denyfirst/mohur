@@ -315,6 +315,7 @@ output.codes span { white-space: nowrap; }
 .notice[data-kind="good"] { color: var(--good); background: color-mix(in srgb, var(--good) 7%, var(--card)); border-color: color-mix(in srgb, var(--good) 35%, var(--rule)); }
 .notice[data-kind]::before { background: currentColor; }
 .lone .notice, dialog .notice { margin: 20px 0 0; box-shadow: none; }
+dialog #invite-dns { margin: 12px 0 4px; }
 
 /* Pills say a state in words and a verdict colour. */
 .pill { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 10px; font-size: 12px; font-weight: 650; line-height: 1; letter-spacing: 0.01em; white-space: nowrap; border-radius: 999px; color: var(--ink-faint); background: color-mix(in srgb, currentColor 10%, transparent); border: 1px solid color-mix(in srgb, currentColor 22%, transparent); }

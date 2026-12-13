@@ -503,14 +503,26 @@ function openPerson(p) {
   d.showModal();
 }
 
+// renewFor is the invited person whose invite the dialog renews, or null
+// for someone new: a new invite never takes over anyone's record.
+let renewFor = null;
 function openInvite(person) {
   const d = $('invite-dialog');
+  renewFor = person || null;
   $('invite-form').hidden = false;
   $('invite-made').hidden = true;
   $('invite-form').reset();
   notice(d, '');
   $('invite-domain').textContent = '@' + state.org.domain;
-  $('invite-title').textContent = 'Invite someone to ' + state.org.name;
+  $('invite-title').textContent = person ? 'New invite for ' + person.name : 'Invite someone to ' + state.org.name;
+  // An invite works only once apps can check the domain record.
+  $('invite-dns').textContent = state.org.dnsChecked ? ''
+    : 'Your domain record has not checked out yet, so no one can join with an invite until it does. Check it on the Domain page.';
+  // A renewal keeps the user name; someone who had a device keeps their
+  // name too, as colleagues and partners know them by it.
+  $('invite-user').readOnly = Boolean(person);
+  $('invite-name').readOnly = Boolean(person && person.known);
+  delete $('invite-user').dataset.touched;
   if (person) {
     $('invite-name').value = person.name;
     $('invite-user').value = person.username;
@@ -535,9 +547,10 @@ async function resetDevice(p) {
   if (!await confirmAction(`New device for ${p.name}?`, `${stop} working at once, and you get a new invite for ${first}. Use this when ${first} has lost every device; a computer is added from one they still have. Everyone who writes with ${first} sees that their devices changed.`, 'Reset devices')) return;
   try {
     const res = await api('people/reset', { username: p.username });
-    await people();
+    // The code is shown first, so a list that fails to load cannot hide it.
     openInvite();
     showInvite(p.name, res);
+    await people().catch(() => {});
   } catch (e) { notice($('page-people'), e.message, 'bad'); }
 }
 
@@ -574,10 +587,15 @@ async function removePerson(p) {
     : confirmAction(`Withdraw ${p.name}'s invite?`, `The invite stops working. ${first} never joined, so nothing else changes, and the user name ${p.username} is free again.`, 'Withdraw invite');
   if (!await asked) return;
   try {
-    await api('people/remove', { username: p.username });
+    // A withdrawal says so: someone who joined meanwhile is then not
+    // removed, and the page says why.
+    const res = await api('people/remove', { username: p.username, withdraw: !p.known });
     await people();
-    notice($('page-people'), p.known ? `${p.name} was removed. Everyone who wrote with ${first} sees that ${first} left.` : `${p.name}'s invite was withdrawn.`);
-  } catch (e) { notice($('page-people'), e.message, 'bad'); }
+    notice($('page-people'), res.left ? `${p.name} was removed. Everyone who wrote with ${first} sees that ${first} left.` : `${p.name}'s invite was withdrawn.`);
+  } catch (e) {
+    notice($('page-people'), e.message, 'bad');
+    await people().catch(() => {});
+  }
 }
 
 // ── Reports ──────────────────────────────────────────────────────────────
@@ -999,7 +1017,7 @@ function wire() {
   $('invite-open').addEventListener('click', () => openInvite());
   $('invite-name').addEventListener('input', () => {
     const u = $('invite-user');
-    if (u.dataset.touched) return;
+    if (u.dataset.touched || u.readOnly) return;
     const first = $('invite-name').value.trim().split(/\s+/)[0] || '';
     u.value = first.normalize('NFKD').toLowerCase().replace(/ə/g, 'e').replace(/ı/g, 'i').replace(/[^a-z0-9]/g, '');
   });
@@ -1007,11 +1025,12 @@ function wire() {
   $('invite-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = { name: $('invite-name').value, username: $('invite-user').value, partners: picked($('invite-partners')) };
+    if (renewFor) f.renew = renewFor.created;
     try {
       const res = await api('people/invite', f);
       showInvite(f.name, res);
       delete $('invite-user').dataset.touched;
-      await people();
+      await people().catch(() => {});
     } catch (e) { notice($('invite-dialog'), e.message, 'bad'); }
   });
 
