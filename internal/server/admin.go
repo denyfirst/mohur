@@ -837,6 +837,7 @@ func (s *Server) partnersRemove(w http.ResponseWriter, r *http.Request, admin st
 		fail(w, http.StatusInternalServerError, "The connection could not be removed.")
 		return
 	}
+	s.retryDone(d)
 	s.changed()
 	s.log.Info("connection removed", "admin", admin, "partner", d)
 	writeJSON(w, http.StatusOK, map[string]any{})

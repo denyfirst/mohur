@@ -1,18 +1,25 @@
 package store
 
 import (
+	"bytes"
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/denyfirst/mohur/internal/proto"
 	bolt "go.etcd.io/bbolt"
 )
 
-// MaxQueued bounds the envelopes waiting for one person.
+// MaxQueued bounds the envelopes waiting for one device. Each device has its
+// own bound, so one that nobody opens holds up none of the person's others.
 const MaxQueued = 5000
 
 type queued struct {
@@ -20,50 +27,187 @@ type queued struct {
 	Expires int64          `json:"expires"`
 }
 
-// Enqueue stores an envelope for a local recipient until their app fetches
-// it, and at most QueueLifetime from sent, when its sender's server took it:
-// mail that first waited there for this server to be reachable waits here only
-// for what is left of its time. ErrExpired means nothing was left.
-func (s *Store) Enqueue(e proto.Envelope, sent time.Time) error {
+// A person's waiting mail is keyed by device, then by the order it came, so
+// each device's envelopes lie together and are read and counted without the
+// others'.
+const queueKeyLen = 12
+
+func devicePrefix(device uint32) []byte {
+	return binary.BigEndian.AppendUint32(make([]byte, 0, queueKeyLen), device)
+}
+
+func queueKey(device uint32, seq uint64) []byte {
+	return binary.BigEndian.AppendUint64(devicePrefix(device), seq)
+}
+
+// waitingFor counts a device's envelopes, up to MaxQueued.
+func waitingFor(b *bolt.Bucket, device uint32) int {
+	p := devicePrefix(device)
+	n := 0
+	c := b.Cursor()
+	for k, _ := c.Seek(p); k != nil && bytes.HasPrefix(k, p) && n < MaxQueued; k, _ = c.Next() {
+		n++
+	}
+	return n
+}
+
+// migrateQueue moves waiting mail kept by the order it came alone, as
+// servers up to 0.2.0 keep it, under its device.
+func migrateQueue(tx *bolt.Tx) error {
+	q := tx.Bucket(bucketQueue)
+	return q.ForEachBucket(func(user []byte) error {
+		b := q.Bucket(user)
+		type old struct{ k, v []byte }
+		var olds []old
+		_ = b.ForEach(func(k, v []byte) error {
+			if len(k) != queueKeyLen {
+				olds = append(olds, old{append([]byte(nil), k...), append([]byte(nil), v...)})
+			}
+			return nil
+		})
+		for _, o := range olds {
+			if err := b.Delete(o.k); err != nil {
+				return err
+			}
+			var x queued
+			if len(o.k) != 8 || json.Unmarshal(o.v, &x) != nil {
+				continue
+			}
+			if err := b.Put(queueKey(x.Env.ToDevice, binary.BigEndian.Uint64(o.k)), o.v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Mail is an envelope for one of this server's people, and when its sender's
+// server took it.
+type Mail struct {
+	Env  proto.Envelope
+	Sent time.Time
+}
+
+// errDeviceFull is a device that already has MaxQueued envelopes waiting.
+var errDeviceFull = errors.New("the device has too much waiting")
+
+// enqueue stores one envelope in tx until its recipient's device fetches it,
+// and at most QueueLifetime from when its sender's server took it: mail that
+// first waited there for this server to be reachable waits here only for what
+// is left of its time. counts keeps how much waits for each device in tx.
+func (s *Store) enqueue(tx *bolt.Tx, m Mail, counts map[string]int) (string, error) {
+	e := m.Env
 	user, _, err := proto.Address(e.To)
 	if err != nil {
-		return ErrRefused
+		return "", ErrRefused
 	}
 	now := s.now()
+	sent := m.Sent
 	if sent.After(now) {
 		sent = now
 	}
 	expires := sent.Add(proto.QueueLifetime)
 	if !expires.After(now) {
-		return ErrExpired
+		return user, ErrExpired
 	}
+	p, err := get[Person](tx, bucketPeople, user)
+	if err != nil || p.State != Active {
+		return user, ErrNotFound
+	}
+	if p.Device(e.ToDevice) == nil {
+		return user, ErrNoDevice
+	}
+	b, err := tx.Bucket(bucketQueue).CreateBucketIfNotExists([]byte(user))
+	if err != nil {
+		return user, err
+	}
+	at := fmt.Sprintf("%s/%d", user, e.ToDevice)
+	n, ok := counts[at]
+	if !ok {
+		n = waitingFor(b, e.ToDevice)
+	}
+	if n >= MaxQueued {
+		counts[at] = n
+		return user, errDeviceFull
+	}
+	seq, err := b.NextSequence()
+	if err != nil {
+		return user, err
+	}
+	raw, err := json.Marshal(queued{Env: e, Expires: expires.Unix()})
+	if err != nil {
+		return user, err
+	}
+	counts[at] = n + 1
+	return user, b.Put(queueKey(e.ToDevice, seq), raw)
+}
+
+// Enqueue stores one envelope for a local recipient. ErrExpired means nothing
+// was left of its time, ErrNoDevice that its device is gone and ErrFull that
+// its device already has MaxQueued envelopes waiting.
+func (s *Store) Enqueue(e proto.Envelope, sent time.Time) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
-		p, err := get[Person](tx, bucketPeople, user)
-		if err != nil || p.State != Active {
-			return ErrNotFound
+		_, err := s.enqueue(tx, Mail{Env: e, Sent: sent}, map[string]int{})
+		if errors.Is(err, errDeviceFull) {
+			return ErrFull
 		}
-		if p.Device(e.ToDevice) == nil {
-			return ErrNoDevice
-		}
-		b, err := tx.Bucket(bucketQueue).CreateBucketIfNotExists([]byte(user))
-		if err != nil {
-			return err
-		}
-		if b.Stats().KeyN >= MaxQueued {
-			return ErrRefused
-		}
-		seq, err := b.NextSequence()
-		if err != nil {
-			return err
-		}
-		var k [8]byte
-		binary.BigEndian.PutUint64(k[:], seq)
-		raw, err := json.Marshal(queued{Env: e, Expires: expires.Unix()})
-		if err != nil {
-			return err
-		}
-		return b.Put(k[:], raw)
+		return err
 	})
+}
+
+// EnqueueAll stores envelopes for this server's people in one change: all of
+// them, less those left out, or none. Left out are an envelope whose time is
+// over, one for a device its recipient no longer has, and one for a device
+// that already has MaxQueued envelopes waiting. It returns the people who got
+// mail, and the addresses that got none because every device they were sent
+// to was full.
+//
+// fromApp is for mail from this server's own people, whose app keeps what is
+// not taken and tries again: a recipient who has no device now is
+// ErrNotFound, so the app reads the directory again, and one whose devices
+// are all full is ErrFull, so the app waits; a copy for the sender's own
+// devices is only left out. For mail from a partner, a person between
+// devices has none, and their mail is left out like mail for a removed one.
+func (s *Store) EnqueueAll(mail []Mail, fromApp bool) (got, full []string, err error) {
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		got, full = nil, nil
+		counts := map[string]int{}
+		stored, refused := map[string]bool{}, map[string]bool{}
+		people := map[string]bool{}
+		for _, m := range mail {
+			user, err := s.enqueue(tx, m, counts)
+			switch {
+			case err == nil:
+				stored[m.Env.To] = true
+				if !people[user] {
+					people[user] = true
+					got = append(got, user)
+				}
+			case errors.Is(err, errDeviceFull):
+				refused[m.Env.To] = true
+			case errors.Is(err, ErrExpired), errors.Is(err, ErrNoDevice):
+			case errors.Is(err, ErrNotFound) && !fromApp:
+			default:
+				return err
+			}
+		}
+		for _, m := range mail {
+			to := m.Env.To
+			if !refused[to] || stored[to] || to == m.Env.From {
+				continue
+			}
+			if fromApp {
+				return ErrFull
+			}
+			full = append(full, to)
+			delete(refused, to)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return got, full, nil
 }
 
 // Inbox returns up to limit waiting envelopes for a person's device, oldest first.
@@ -75,8 +219,9 @@ func (s *Store) Inbox(user string, device uint32, limit int) ([]proto.Envelope, 
 		if b == nil {
 			return nil
 		}
+		p := devicePrefix(device)
 		c := b.Cursor()
-		for k, v := c.First(); k != nil && len(out) < limit; k, v = c.Next() {
+		for k, v := c.Seek(p); k != nil && bytes.HasPrefix(k, p) && len(out) < limit; k, v = c.Next() {
 			var q queued
 			if err := json.Unmarshal(v, &q); err != nil {
 				return err
@@ -103,15 +248,13 @@ func (s *Store) Ack(user string, device uint32, ids []string) error {
 			return nil
 		}
 		var drop [][]byte
-		err := b.ForEach(func(k, v []byte) error {
+		p := devicePrefix(device)
+		c := b.Cursor()
+		for k, v := c.Seek(p); k != nil && bytes.HasPrefix(k, p); k, v = c.Next() {
 			var q queued
 			if json.Unmarshal(v, &q) == nil && want[q.Env.ID] && q.Env.ToDevice == device {
 				drop = append(drop, append([]byte(nil), k...))
 			}
-			return nil
-		})
-		if err != nil {
-			return err
 		}
 		for _, k := range drop {
 			if err := b.Delete(k); err != nil {
@@ -158,44 +301,99 @@ type Blob struct {
 	// stays here after it reached its recipient, until the sweep takes it
 	// QueueLifetime after it came.
 	Own bool `json:"own,omitempty"`
+	// Held counts the envelopes waiting here for a partner that name this
+	// file. It stays until the last of them has gone or was dropped.
+	Held int `json:"held,omitempty"`
 }
 
+// ErrStorage is this server failing to store something, such as a full disk.
+// It passes, so whoever sent it may try again later.
+var ErrStorage = errors.New("this server could not store it")
+
+func storageError(err error) error { return fmt.Errorf("%w: %w", ErrStorage, err) }
+
+// errReader keeps the error of the reader it wraps, so a sender that stops or
+// sends too much is told apart from a disk that fails.
+type errReader struct {
+	r   io.Reader
+	err error
+}
+
+func (e *errReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && err != io.EOF {
+		e.err = err
+	}
+	return n, err
+}
+
+// partSuffix ends the name of a file still being received. Each upload has a
+// name of its own, so two uploads of one file, or one cut off when the server
+// stopped, never stand in each other's way.
+const partSuffix = ".part"
+
 // PutBlob stores up to proto.MaxBlob bytes from r as a blob for a recipient.
+// ErrRefused is a bad id, an empty or too large file or a sender that
+// stopped; ErrExists is a file stored meanwhile under the same id; ErrStorage
+// is this server failing to keep it.
 func (s *Store) PutBlob(id, from, to string, r io.Reader) (Blob, error) {
 	if !proto.ID(id) {
 		return Blob{}, ErrRefused
 	}
-	tmp := id + ".part"
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return Blob{}, storageError(err)
+	}
+	tmp := id + "." + hex.EncodeToString(random[:]) + partSuffix
 	f, err := s.blobs.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return Blob{}, ErrRefused
+		return Blob{}, storageError(err)
 	}
-	n, err := io.Copy(f, io.LimitReader(r, proto.MaxBlob+1))
+	src := &errReader{r: io.LimitReader(r, proto.MaxBlob+1)}
+	n, err := io.Copy(f, src)
 	if err == nil {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil || n == 0 || n > proto.MaxBlob {
+	switch {
+	case src.err != nil || n > proto.MaxBlob || (err == nil && n == 0):
 		_ = s.blobs.Remove(tmp)
 		return Blob{}, ErrRefused
-	}
-	if err := s.blobs.Rename(tmp, id); err != nil {
+	case err != nil:
 		_ = s.blobs.Remove(tmp)
-		return Blob{}, err
+		return Blob{}, storageError(err)
 	}
 	b := Blob{ID: id, To: to, From: from, Size: n, Created: s.now().Unix()}
+	// The file takes its name in the same change that records it, so no other
+	// upload can replace it or have it removed.
+	renamed := false
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		if tx.Bucket(bucketBlobs).Get([]byte(id)) != nil {
-			return ErrRefused
+			return ErrExists
 		}
+		if err := s.blobs.Rename(tmp, id); err != nil {
+			return storageError(err)
+		}
+		renamed = true
 		return put(tx, bucketBlobs, id, b)
 	})
-	if err != nil {
-		_ = s.blobs.Remove(id)
+	switch {
+	case err == nil:
+		return b, nil
+	case !renamed:
+		_ = s.blobs.Remove(tmp)
 	}
-	return b, err
+	// A file renamed in a change that did not last has no record; the sweep
+	// removes it.
+	if errors.Is(err, ErrExists) {
+		return Blob{}, ErrExists
+	}
+	if !errors.Is(err, ErrStorage) {
+		err = storageError(err)
+	}
+	return Blob{}, err
 }
 
 // Blob returns a blob's record.
@@ -232,8 +430,8 @@ func (s *Store) KeepForSender(id string) error {
 }
 
 // ReleaseBlob deletes a blob its recipient no longer needs, unless the
-// sender's other devices still may fetch it. Like DeleteBlob, it is not an
-// error when the blob is already gone.
+// sender's other devices still may fetch it or held mail still names it.
+// Like DeleteBlob, it is not an error when the blob is already gone.
 func (s *Store) ReleaseBlob(id string) error {
 	if !proto.ID(id) {
 		return ErrRefused
@@ -245,7 +443,7 @@ func (s *Store) ReleaseBlob(id string) error {
 			gone = true
 			return nil
 		}
-		if err != nil || b.Own {
+		if err != nil || b.Own || b.Held > 0 {
 			return err
 		}
 		gone = true
@@ -259,6 +457,16 @@ func (s *Store) ReleaseBlob(id string) error {
 	return err
 }
 
+// removeBlobFiles removes the files of blobs whose records are gone. A file
+// that cannot be removed now is left to the sweep.
+func (s *Store) removeBlobFiles(ids []string) {
+	for _, id := range ids {
+		if proto.ID(id) {
+			_ = s.blobs.Remove(id)
+		}
+	}
+}
+
 // DeleteBlob removes a blob.
 func (s *Store) DeleteBlob(id string) error {
 	if !proto.ID(id) {
@@ -269,6 +477,52 @@ func (s *Store) DeleteBlob(id string) error {
 		err = rerr
 	}
 	return err
+}
+
+// Files no record names are removed: one being received when the server
+// stopped, one whose record went while the file could not be removed, and
+// one renamed in a change that did not last. While the server runs, only
+// those old enough that no upload can still be writing them.
+const (
+	strayPart = 24 * time.Hour
+	strayBlob = time.Hour
+)
+
+// removeStrays removes the files in the blobs folder that no record names
+// and that are older than the given ages; names it does not know are left
+// alone. It runs inside a change, so no upload renames a file meanwhile.
+func (s *Store) removeStrays(tx *bolt.Tx, part, blob time.Duration) int {
+	entries, err := fs.ReadDir(s.blobs.FS(), ".")
+	if err != nil {
+		return 0
+	}
+	now := s.now()
+	known := tx.Bucket(bucketBlobs)
+	n := 0
+	for _, e := range entries {
+		name := e.Name()
+		if !e.Type().IsRegular() {
+			continue
+		}
+		age := part
+		switch {
+		case strings.HasSuffix(name, partSuffix):
+		case proto.ID(name) && known.Get([]byte(name)) == nil:
+			age = blob
+		default:
+			continue
+		}
+		if age > 0 {
+			info, err := e.Info()
+			if err != nil || now.Sub(info.ModTime()) < age {
+				continue
+			}
+		}
+		if s.blobs.Remove(name) == nil {
+			n++
+		}
+	}
+	return n
 }
 
 // FreshNonce records a federation request nonce and reports whether it was new.
@@ -287,11 +541,11 @@ func (s *Store) FreshNonce(nonce string) bool {
 	return fresh
 }
 
-// Sweep deletes expired envelopes, held mail, blobs and nonces, and reports
-// handled more than ReportKeep ago.
+// Sweep deletes expired envelopes, held mail, blobs and nonces, files no
+// record names, and reports handled more than ReportKeep ago.
 func (s *Store) Sweep() error {
 	now := s.now().Unix()
-	var oldBlobs []string
+	var oldBlobs, freed []string
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		n := tx.Bucket(bucketNonces)
 		var drop [][]byte
@@ -309,14 +563,15 @@ func (s *Store) Sweep() error {
 		if err := s.dropHandledReports(tx); err != nil {
 			return err
 		}
-		if err := sweepHeld(tx, now); err != nil {
+		var err error
+		if freed, err = sweepHeld(tx, now); err != nil {
 			return err
 		}
 		if err := dropLinks(tx, func(l Link) bool { return l.Expires <= now }); err != nil {
 			return err
 		}
 		q := tx.Bucket(bucketQueue)
-		err := q.ForEachBucket(func(user []byte) error {
+		err = q.ForEachBucket(func(user []byte) error {
 			b := q.Bucket(user)
 			var old [][]byte
 			_ = b.ForEach(func(k, v []byte) error {
@@ -344,8 +599,15 @@ func (s *Store) Sweep() error {
 			return nil
 		})
 	})
+	s.removeBlobFiles(freed)
 	for _, id := range oldBlobs {
 		_ = s.DeleteBlob(id)
+	}
+	if serr := s.db.Update(func(tx *bolt.Tx) error {
+		s.removeStrays(tx, strayPart, strayBlob)
+		return nil
+	}); err == nil {
+		err = serr
 	}
 	return err
 }

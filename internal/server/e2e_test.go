@@ -56,6 +56,9 @@ type org struct {
 	// counts the partners' messages and files that came to it, let in or not.
 	gate     *atomic.Int32
 	mailHits *atomic.Int64
+	// onMail, when set, is called with the path of each partner's message
+	// or file as it comes, before the gate.
+	onMail *atomic.Pointer[func(path string)]
 }
 
 const (
@@ -67,6 +70,8 @@ const (
 	// it cannot check our signatures, so every request is refused, and its
 	// answers do not say Mohur-Fed: 2. Its other pages work.
 	gateOld
+	// gateBad refuses every federation request as malformed.
+	gateBad
 )
 
 func newLab(t *testing.T) *lab {
@@ -134,10 +139,13 @@ func (l *lab) start(domain string) *org {
 	}
 	srv := New(st, disc, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	cert := l.cert(host)
-	gate, mailHits, h := new(atomic.Int32), new(atomic.Int64), srv.Handler()
+	gate, mailHits, onMail, h := new(atomic.Int32), new(atomic.Int64), new(atomic.Pointer[func(string)]), srv.Handler()
 	gated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p := r.URL.Path; p == "/fed/v1/deliver" || strings.HasPrefix(p, "/fed/v1/blobs/") {
 			mailHits.Add(1)
+			if f := onMail.Load(); f != nil {
+				(*f)(p)
+			}
 		}
 		switch gate.Load() {
 		case gateCut:
@@ -154,6 +162,12 @@ func (l *lab) start(domain string) *org {
 				fail(w, http.StatusForbidden, "Refused.")
 				return
 			}
+		case gateBad:
+			if strings.HasPrefix(r.URL.Path, "/fed/") {
+				w.Header().Set(hFed, fedVersion)
+				fail(w, http.StatusBadRequest, "Refused.")
+				return
+			}
 		}
 		h.ServeHTTP(w, r)
 	})
@@ -162,7 +176,7 @@ func (l *lab) start(domain string) *org {
 	t.Cleanup(func() { _ = hs.Close() })
 
 	jar, _ := cookiejar.New(nil)
-	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", gate: gate, mailHits: mailHits}
+	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", gate: gate, mailHits: mailHits, onMail: onMail}
 	code, err := st.NewSetupCode()
 	if err != nil {
 		t.Fatal(err)

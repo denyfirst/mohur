@@ -64,9 +64,18 @@ test('the first time stays, and no receipt moves a message back', () => {
   assert.deepEqual([conv[0].status, conv[0].deliveredAt, conv[0].readAt], ['read', now - 9 * min, now - 4 * min]);
 });
 
+test('a message shown as not sent that arrived after all takes its receipts', () => {
+  // The answer to its sending was lost, so the app showed it as not sent;
+  // the recipient's receipts show it arrived.
+  const conv = [out('lost', { status: 'failed' }), out('read', { status: 'failed' })];
+  assert.equal(applyReceipt(conv, 'delivered', ['lost'], now - 5 * min, now), true);
+  assert.deepEqual([conv[0].status, conv[0].deliveredAt], ['delivered', now - 5 * min]);
+  assert.equal(applyReceipt(conv, 'read', ['read'], now - 4 * min, now), true);
+  assert.deepEqual([conv[1].status, conv[1].deliveredAt, conv[1].readAt], ['read', now - 4 * min, now - 4 * min]);
+});
+
 test('a receipt changes only one\'s own sent messages that it names', () => {
   const conv = [
-    out('failed', { status: 'failed' }),
     out('odd', { status: 'whatever' }),
     out('none', { status: undefined }),
     { id: 'theirs', dir: 'in', kind: 'text', text: 'x', at: now - min, status: 'sent' },
@@ -75,7 +84,7 @@ test('a receipt changes only one\'s own sent messages that it names', () => {
   ];
   const before = JSON.stringify(conv);
   for (const kind of ['delivered', 'read']) {
-    assert.equal(applyReceipt(conv, kind, ['failed', 'odd', 'none', 'theirs', 'note'], now - min, now), false, kind);
+    assert.equal(applyReceipt(conv, kind, ['odd', 'none', 'theirs', 'note'], now - min, now), false, kind);
   }
   assert.equal(JSON.stringify(conv), before);
   // Malformed receipts change nothing.
