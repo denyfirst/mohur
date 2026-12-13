@@ -39,7 +39,9 @@ is the app under a second Windows user.
 Each person has one device:
 
 - The server keeps one `Device` per person. A person on a new computer needs
-  the admin's **New device**: it removes the old device and sends a new invite.
+  the admin's **New device**: it removes the old device and makes a new invite
+  in the same change. Until they join again, their conversations stay
+  readable for colleagues and partners.
 - Partners see "has a new device". Their app replaces the pin for that address
   and drops its sessions.
 

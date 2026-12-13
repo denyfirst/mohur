@@ -50,6 +50,14 @@ server.
    2, creates the person's keys on the device and redeems the code. The server
    signs a device certificate with the organization key. Partners accept a
    device only with a valid certificate from the pinned organization key.
+   A new invite never takes over someone already invited or joined: an admin
+   renews an invite with New invite next to the person, which names that
+   record, keeps the user name, and keeps the name of someone who had a
+   device. The person, their code and the partners chosen for them are made
+   in one change, or not at all. If the answer to a join is lost, the app
+   sends the same invite again with the same keys and gets the same
+   certificate; other keys are refused, and the spent invite is forgotten
+   once it would have expired.
 
 ## Who can write to whom
 
@@ -132,7 +140,9 @@ of one.
 A person removes any of their devices from any of them, that one included,
 and the admin can remove one with Remove under it on the People page
 (`POST /admin/api/people/devices/remove`). The last device stays: that takes
-New device, which removes them all and sends a new invite. A removed device is signed out
+New device, which removes them all and makes a new invite in the same change. Until the
+person joins again, colleagues and partners keep their conversations with them, to read,
+and nothing can be sent. A removed device is signed out
 at once. Its waiting mail and an unused code it showed are dropped, and its
 number is never given again. Apps here and partners are told to read the
 directory again, and stop encrypting to it.
@@ -193,7 +203,8 @@ got before.
 
 An admin removes a person from the People page in one step. Someone who only
 had an invite leaves nothing behind: the invite stops working and the user name
-is free again. For someone who joined:
+is free again. A withdrawal says it is one, so someone who joined with the
+invite meanwhile is not removed, and the admin is told. For someone who joined:
 - Their devices are signed out at once, and their place on every chosen list,
   their invites and everything waiting for them (messages and files) are
   deleted. Files they sent before stay until they expire, so the people they

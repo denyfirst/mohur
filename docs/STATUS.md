@@ -32,7 +32,15 @@
   the device that showed the code approves it with its own key. Each device gets its own mail.
   The People page lists each person's devices, which device added each and
   when, its app version and the day it last signed in, and an admin can
-  remove one; the last one stays until New device. A partner whose server
+  remove one; the last one stays until New device, which makes the new
+  invite in the same change; until the person joins again, colleagues and
+  partners can still read their conversations. A new invite never takes over
+  someone already invited: New invite renews the record the page shows and
+  keeps the name of someone who had a device, an invite and its partners are
+  made together or not at all, a withdrawal never removes someone who joined
+  meanwhile, and the invite dialog warns while the domain record has not
+  checked out. A join whose answer was lost is answered again with the same
+  certificate, for the same keys only. A partner whose server
   is older than several devices is marked Must update on the Partners page,
   as messages between the two wait until it updates.
   Removing someone who joined takes one step: their apps are signed out and
@@ -347,7 +355,9 @@
   app, 8 on the admin pages and 9 for keys that wait were switched off the
   same way, and each was caught. So were the 29 delivery checks: waiting
   mail per device, files to every device, held mail and its partners, and
-  files in transit.
+  files in transit; and the 18 invite checks: new invites and renewals,
+  partners and New device in one change, withdrawals, and joins whose answer
+  was lost.
 
 ## Tried in the lab
 
