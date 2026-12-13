@@ -239,7 +239,8 @@
   a test key: a good one reaches the install with exactly its checked files,
   also when each download drops once and is tried again, and in the same
   folder when pasted again from inside it; a changed program or install
-  script, another key, another release's list,
+  script, another key, another release's list, a list with a byte-order mark
+  in front, a list for another program with the version in its name,
   no signature or a missing file prints STOP, removes the download and
   installs nothing; and the key in them must be the one in `.allowed_signers`.
   The install lab runs on x86-64 and on arm64, and `install.sh` refuses a
@@ -248,7 +249,8 @@
   builds, even one that carries a signature already. It refuses, and leaves no
   signature from this or an earlier run, for:
   a draft built from other source; a file changed after its list was written;
-  a file too many or missing; a list line that is not a hash; a published
+  a file too many or missing; a list line that is not a hash; a list with a
+  byte-order mark in front, which a text comparison would miss; a published
   release; a checkout that is not the tag; and a signature `.allowed_signers`
   does not accept. It runs in Windows PowerShell and on Linux.
   Backups: a copy is made only after setup and then once a day, while the
@@ -311,7 +313,7 @@
   the 9 refresh-limit and read-mark checks, the 21 blocking and report checks,
   the 16 checks behind the privacy page's promises, the 27 update checks, the
   20 app-version checks, the 8 release-build and release-check checks, the
-  35 automatic-certificate checks, the 9 install-line checks and the 8
+  35 automatic-certificate checks, the 10 install-line checks and the 9
   release-signing checks were switched off the same way; each was caught.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
