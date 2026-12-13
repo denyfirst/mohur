@@ -355,7 +355,8 @@ func TestRemovingOneDevice(t *testing.T) {
 
 	// New device records each device it takes, and drops the person's codes.
 	_, _, _ = s.NewLink("aylin", first)
-	if err := s.ResetDevice("aylin"); err != nil {
+	code, _, err := s.ResetDevice("aylin")
+	if err != nil {
 		t.Fatal(err)
 	}
 	p, _ = s.Person("aylin")
@@ -368,8 +369,7 @@ func TestRemovingOneDevice(t *testing.T) {
 
 	// Joining again keeps them; leaving takes them into the departure, where
 	// each stays one removed before.
-	code, _, _ := s.Invite("aylin", "Aylin")
-	if _, err := s.Redeem(Join{Code: code, Label: "new", IdentityKey: "identity-new", AuthKey: "auth-new"}, func(*proto.DeviceCert) {}); err != nil {
+	if _, _, err := s.Redeem(Join{Code: code, Label: "new", IdentityKey: "identity-new", AuthKey: "auth-new"}, func(*proto.DeviceCert) {}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.NewLink("aylin", next.ID+1); err != nil {

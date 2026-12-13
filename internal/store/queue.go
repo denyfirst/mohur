@@ -570,6 +570,9 @@ func (s *Store) Sweep() error {
 		if err := dropLinks(tx, func(l Link) bool { return l.Expires <= now }); err != nil {
 			return err
 		}
+		if err := dropInvitesWhere(tx, func(in invite) bool { return in.Expires <= now }); err != nil {
+			return err
+		}
 		q := tx.Bucket(bucketQueue)
 		err = q.ForEachBucket(func(user []byte) error {
 			b := q.Bucket(user)

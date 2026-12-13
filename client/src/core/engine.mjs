@@ -276,12 +276,20 @@ export class Engine extends EventEmitter {
   async join(text) {
     if (this.joined) throw new Error('This app has already joined.');
     const { domain, code } = Engine.parseInvite(text);
+    const invite = `${domain}/${code}`;
     const doc = await this.verifyOrg(domain);
-    const keys = await this.#newDevice(domain, doc);
-    const res = await this.net.request('POST', `https://${doc.server}/api/v1/join`, {
-      body: { invite: `${domain}/${code}`, label: this.label, ...keys },
-      app: this.appVersion,
-    });
+    // The same invite again, after an answer that never came, goes with the
+    // same keys: the server then answers with the certificate it made for
+    // them, and a new computer is never made twice from one invite.
+    const p = this.vault.data && this.vault.data.pending;
+    let body = p && !p.link && p.invite === invite && p.server === doc.server && p.orgKey === doc.key ? p.join : null;
+    if (!body) {
+      const keys = await this.#newDevice(domain, doc);
+      body = { invite, label: this.label, ...keys };
+      Object.assign(this.vault.data.pending, { invite, join: body });
+      await this.vault.save();
+    }
+    const res = await this.net.request('POST', `https://${doc.server}/api/v1/join`, { body, app: this.appVersion });
     return this.#joined(res.cert);
   }
 
@@ -1481,17 +1489,22 @@ export class Engine extends EventEmitter {
     const d = this.vault.data;
     const orgName = (domain) => (domain === this.me.domain ? this.me.orgName : d.orgs[domain] ? d.orgs[domain].name : domain);
     // People who left stay listed while there is a conversation with them,
-    // to be read, not written to.
+    // to be read, not written to. So does someone no longer in the
+    // directory: a person between devices after New device, or one a
+    // partner no longer lets this person write to.
     const listed = new Set(d.people.map((p) => p.address));
-    const gone = Object.entries(d.left || {}).filter(([a]) => !listed.has(a) && Array.isArray(d.convs[a]) && d.convs[a].length > 0)
+    const talked = (a) => !listed.has(a) && Array.isArray(d.convs[a]) && d.convs[a].length > 0;
+    const gone = Object.entries(d.left || {}).filter(([a]) => talked(a))
       .map(([address, l]) => ({ address, name: l.name, domain: parseAddress(address).domain, left: l.at }));
-    const people = [...d.people, ...gone].map((p) => {
+    const away = Object.keys(d.convs).filter((a) => talked(a) && !this.#left(a) && a !== this.me.address && d.pins[a] && typeof d.pins[a].name === 'string')
+      .map((address) => ({ address, name: d.pins[address].name, domain: parseAddress(address).domain, away: true }));
+    const people = [...d.people, ...gone, ...away].map((p) => {
       const conv = d.convs[p.address] || [];
       const last = conv[conv.length - 1];
       return { address: p.address, name: p.name, org: orgName(p.domain), domain: p.domain, own: p.domain === this.me.domain,
         last: last ? (last.kind === 'file' ? '📎 ' + cleanFileName(last.file.name) : last.text) : '', lastOut: Boolean(last && last.dir === 'out'),
         lastAt: last ? last.at : 0, unread: this.#blocked(p.address) ? 0 : this.#unread(p.address, conv), blocked: this.#blocked(p.address),
-        left: p.left || 0, leftOn: p.left ? day(p.left) : '' };
+        left: p.left || 0, leftOn: p.left ? day(p.left) : '', away: Boolean(p.away) };
     });
     const convs = {};
     const now = Date.now();

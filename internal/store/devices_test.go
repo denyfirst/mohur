@@ -169,7 +169,7 @@ func TestAddingADevice(t *testing.T) {
 	}
 
 	// New device takes all of them; numbers are never given again.
-	if err := s.ResetDevice("aylin"); err != nil {
+	if _, _, err := s.ResetDevice("aylin"); err != nil {
 		t.Fatal(err)
 	}
 	p, _ = s.Person("aylin")
@@ -188,7 +188,7 @@ func TestEachDeviceHasItsOwnKeysAndMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := s.Redeem(Join{Code: code, Label: "laptop", IdentityKey: "identity-1", AuthKey: "auth-1", PreKeys: []proto.PreKey{{ID: 1, Pub: "a"}}}, func(*proto.DeviceCert) {})
+	p, _, err := s.Redeem(Join{Code: code, Label: "laptop", IdentityKey: "identity-1", AuthKey: "auth-1", PreKeys: []proto.PreKey{{ID: 1, Pub: "a"}}}, func(*proto.DeviceCert) {})
 	if err != nil {
 		t.Fatal(err)
 	}

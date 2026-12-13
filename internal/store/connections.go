@@ -85,50 +85,57 @@ func (s *Store) SetAccess(domain string, people []string) (Connection, error) {
 func (s *Store) SetPartners(username string, domains []string) ([]string, error) {
 	var changed []string
 	err := s.db.Update(func(tx *bolt.Tx) error {
-		if tx.Bucket(bucketPeople).Get([]byte(username)) == nil {
-			return ErrNotFound
+		var err error
+		changed, err = setPartners(tx, username, domains)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return changed, nil
+}
+
+func setPartners(tx *bolt.Tx, username string, domains []string) ([]string, error) {
+	if tx.Bucket(bucketPeople).Get([]byte(username)) == nil {
+		return nil, ErrNotFound
+	}
+	b := tx.Bucket(bucketConnections)
+	for _, d := range domains {
+		if b.Get([]byte(d)) == nil {
+			return nil, ErrRefused
 		}
-		b := tx.Bucket(bucketConnections)
-		for _, d := range domains {
-			if b.Get([]byte(d)) == nil {
-				return ErrRefused
-			}
-		}
-		var updates []Connection
-		err := b.ForEach(func(_, v []byte) error {
-			var c Connection
-			if err := json.Unmarshal(v, &c); err != nil {
-				return err
-			}
-			want, has := slices.Contains(domains, c.Domain), slices.Contains(c.People, username)
-			switch {
-			case want && !has:
-				if len(c.People) >= MaxChosen {
-					return ErrRefused
-				}
-				c.People = append(c.People, username)
-				slices.Sort(c.People)
-			case !want && has:
-				c.People = slices.DeleteFunc(c.People, func(u string) bool { return u == username })
-			default:
-				return nil
-			}
-			updates = append(updates, c)
-			return nil
-		})
-		if err != nil {
+	}
+	var updates []Connection
+	err := b.ForEach(func(_, v []byte) error {
+		var c Connection
+		if err := json.Unmarshal(v, &c); err != nil {
 			return err
 		}
-		for _, c := range updates {
-			if err := put(tx, bucketConnections, c.Domain, c); err != nil {
-				return err
+		want, has := slices.Contains(domains, c.Domain), slices.Contains(c.People, username)
+		switch {
+		case want && !has:
+			if len(c.People) >= MaxChosen {
+				return ErrRefused
 			}
-			changed = append(changed, c.Domain)
+			c.People = append(c.People, username)
+			slices.Sort(c.People)
+		case !want && has:
+			c.People = slices.DeleteFunc(c.People, func(u string) bool { return u == username })
+		default:
+			return nil
 		}
+		updates = append(updates, c)
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	var changed []string
+	for _, c := range updates {
+		if err := put(tx, bucketConnections, c.Domain, c); err != nil {
+			return nil, err
+		}
+		changed = append(changed, c.Domain)
 	}
 	return changed, nil
 }

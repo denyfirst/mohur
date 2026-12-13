@@ -80,6 +80,18 @@ func (d *Departure) GoneDevice(id uint32) *GoneDevice {
 // which it returns; someone only invited leaves no trace, and their user name
 // is free again. Files they sent before are still delivered.
 func (s *Store) Remove(username, by string) (Departure, bool, error) {
+	return s.remove(username, by, false)
+}
+
+// WithdrawInvite takes back the invite of someone who never had a device,
+// which leaves no trace and frees their user name. Someone who joined
+// meanwhile is not removed: ErrJoined.
+func (s *Store) WithdrawInvite(username string) error {
+	_, _, err := s.remove(username, "", true)
+	return err
+}
+
+func (s *Store) remove(username, by string, onlyInvite bool) (Departure, bool, error) {
 	var d Departure
 	left := false
 	var files []string
@@ -87,6 +99,9 @@ func (s *Store) Remove(username, by string) (Departure, bool, error) {
 		p, err := get[Person](tx, bucketPeople, username)
 		if err != nil {
 			return err
+		}
+		if onlyInvite && p.NextDevice > 1 {
+			return ErrJoined
 		}
 		if p.NextDevice > 1 {
 			d = Departure{Username: username, Name: p.Name, Left: s.now().Unix(), By: by, Partners: []string{}, Erase: retentionIn(tx).EraseOnRemoval}
