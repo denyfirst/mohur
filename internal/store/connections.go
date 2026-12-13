@@ -336,19 +336,17 @@ func (s *Store) change(domain string, f func(*Connection) error) (Connection, er
 // Disconnect removes a partner, its cached directory and any mail waiting
 // for it, with that mail's files.
 func (s *Store) Disconnect(domain string) error {
-	var blobs []string
+	var freed []string
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		if tx.Bucket(bucketConnections).Get([]byte(domain)) == nil {
 			return ErrNotFound
 		}
 		_ = tx.Bucket(bucketDirectory).Delete([]byte(domain))
-		blobs = dropHeld(tx, domain)
+		freed = dropHeld(tx, domain)
 		return tx.Bucket(bucketConnections).Delete([]byte(domain))
 	})
 	if err == nil {
-		for _, id := range blobs {
-			_ = s.ReleaseBlob(id)
-		}
+		s.removeBlobFiles(freed)
 	}
 	return err
 }

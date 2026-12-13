@@ -204,18 +204,31 @@ func TestALinkCannotLeadOutOfTheFilesFolder(t *testing.T) {
 		t.Fatalf("the database is gone: %v", err)
 	}
 
-	// A new file replaces a link in its place and never writes through it,
-	// and a link where the file is being written stops the upload.
+	// A new file replaces a link in its place and never writes through it.
 	replaced := blobID("replaced")
 	link(replaced, outside)
 	putBlob(t, s, replaced)
 	if got, err := readBlob(s, replaced); err != nil || got != "sealed bytes of "+replaced {
 		t.Fatalf("the new file reads %q, %v", got, err)
 	}
-	stopped := blobID("stopped")
-	link(stopped+".part", outside)
-	if _, err := s.PutBlob(stopped, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", strings.NewReader("over the link")); !errors.Is(err, ErrRefused) {
-		t.Fatalf("an upload went through a link: %v", err)
+
+	// An upload is written under a name of its own that no one can know
+	// beforehand, so a link at the name servers up to 0.2.0 wrote to is
+	// passed by, and the sweep of files no record names leaves links and
+	// what they lead to alone.
+	passed := blobID("passed")
+	link(passed+partSuffix, outside)
+	if _, err := s.PutBlob(passed, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", strings.NewReader("beside the link")); err != nil {
+		t.Fatalf("an upload stopped at a link it does not use: %v", err)
+	}
+	if got, err := readBlob(s, passed); err != nil || got != "beside the link" {
+		t.Fatalf("the uploaded file reads %q, %v", got, err)
+	}
+	if err := s.db.Update(func(tx *bolt.Tx) error { s.removeStrays(tx, 0, 0); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(filepath.Join(dir, "blobs", passed+partSuffix)); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was followed or removed: %v", err)
 	}
 	unchanged()
 }

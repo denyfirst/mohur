@@ -90,15 +90,31 @@
   person reaches another organization's app without the one-minute wait.
   Refresh reads partners afresh at most six times a minute per person, and
   never on any value but `fresh=1`.
-  Mail for a partner that is cut off, busy or refusing our signature waits
-  on the sender's server and is tried after 30 seconds, then twice as long
-  each time, at most every ten minutes; later mail goes behind it, and all
-  of it arrives in order with its file. Held mail is dropped with its files
-  when its sender is taken off the partner's list, when the partner refuses
-  it, or when the partner is removed, and then holds up nothing behind it;
-  a paused connection keeps it; at most 5,000 wait for one partner. A
-  partner keeps mail that waited on the way only for the rest of its 30
-  days, and a clock ahead gives none extra.
+  Mail for a partner that is cut off, busy, unable to store it now or
+  refusing our signature waits on the sender's server and is tried after
+  30 seconds, then twice as long each time, at most every ten minutes;
+  later mail goes behind it, and all of it arrives in order with its file,
+  on every device it is for, the file going once a try. Held mail is
+  dropped when its sender is taken off the partner's list, also while it
+  is being sent, when the partner refuses it, where only the refused
+  envelope of a batch goes, or when the partner is removed, with its wait,
+  and then holds up nothing behind it; a held file stays until the last
+  envelope that names it has gone; a paused connection keeps it; at most
+  5,000 wait for one partner. A partner that is slow holds up no other,
+  and one that runs an older Mohur is sent no file until it answers as
+  this version. A partner keeps mail that waited on the way only for the
+  rest of its 30 days, and a clock ahead gives none extra; a message waits
+  no longer than its file.
+  Each device has its own bound of 5,000 waiting envelopes: a full one
+  holds up none of the person's others, a copy for one's own full device
+  is left out, a colleague's app waits when every device of the recipient
+  is full, and a partner's mail for such a person is left out while the
+  rest of its request goes. Mail kept by earlier servers moves under its
+  device when the store opens. Two tries of one file at once keep the
+  first to finish, a file cut off when a server stopped stands in no
+  later try's way, a full disk is answered so that the sender tries again,
+  files no record names are removed, and a partner that refuses a message
+  as malformed has it shown as not sent.
   Reports reach only the reporter's own admin; the partner hears nothing.
   Malformed addresses, reports about oneself, unknown reasons, long notes,
   control characters, a sixth report in a minute and cross-site admin calls
@@ -145,7 +161,8 @@
   message that cannot go yet: tried again after 5 seconds, then twice as
   long each time, at most ten minutes apart, never while its server cannot
   be reached, at once when the server takes mail again, still readable
-  after its tries, and marked not sent if the server refuses it; further
+  after its tries, and marked not sent if the server refuses it, until a
+  receipt shows it arrived after all; further
   tests check the organization check, invite parsing and that sessions are
   post-quantum.
   Without servers: file names (control, invisible and direction characters,
@@ -328,7 +345,9 @@
   the 22 receipt checks, the 13 signed-prekey checks and the 39
   retry checks. For several devices, 135 checks on the server, 68 in the
   app, 8 on the admin pages and 9 for keys that wait were switched off the
-  same way, and each was caught.
+  same way, and each was caught. So were the 29 delivery checks: waiting
+  mail per device, files to every device, held mail and its partners, and
+  files in transit.
 
 ## Tried in the lab
 

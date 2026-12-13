@@ -465,6 +465,9 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 				fail(w, http.StatusBadRequest, "An attached file is missing. Send it again.")
 				return
 			}
+			// A file waits at most 30 days from when it came, and a message
+			// that names it waits no longer, so neither outlives the other.
+			e.Time = min(e.Time, b.Created)
 		}
 		toUser, domain, _ := proto.Address(e.To)
 		if domain == o.Domain {
@@ -525,6 +528,9 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 		err = s.forward(ctx, conn, envs)
 		cancel()
 		if err == nil {
+			for _, id := range blobsOf(envs) {
+				_ = s.st.ReleaseBlob(id)
+			}
 			continue
 		}
 		s.log.Warn("delivery to partner failed", "partner", domain, "err", err)
@@ -540,20 +546,46 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 				return
 			}
 			s.retrySoon(domain)
+		case errors.As(err, new(localError)):
+			fail(w, http.StatusInternalServerError, "Your server could not send this message.")
+			return
+		case refusedForGood(err):
+			// Trying again would only be refused again.
+			fail(w, http.StatusUnprocessableEntity, conn.Name+" refused this message.")
+			return
 		default:
 			fail(w, http.StatusBadGateway, domain+" could not be reached. Mohur will try again.")
 			return
 		}
 	}
-	for _, e := range local {
-		// A device removed since the check above simply misses this message.
-		if err := s.st.Enqueue(e, s.now()); errors.Is(err, store.ErrNoDevice) {
-			continue
-		} else if err != nil {
-			fail(w, http.StatusConflict, "That person's devices changed. Try again.")
-			return
-		}
-		user, _, _ := proto.Address(e.To)
+	// Local envelopes are stored last, all in one change. A device removed
+	// since the check above simply misses this message, and so does a device
+	// of the sender's own with too much waiting. When every device of the
+	// recipient has too much waiting, the app keeps the message and tries
+	// again.
+	mail := make([]store.Mail, len(local))
+	for i, e := range local {
+		mail[i] = store.Mail{Env: e, Sent: time.Unix(e.Time, 0)}
+	}
+	got, _, err := s.st.EnqueueAll(mail, true)
+	switch {
+	case err == nil:
+	case len(remote) > 0:
+		// The message went to its recipient; only copies for the sender's
+		// other devices are missing, and the message stays sent.
+		s.log.Warn("copies of a sent message could not be stored", "err", err)
+	case errors.Is(err, store.ErrFull):
+		fail(w, http.StatusServiceUnavailable, "Too much is waiting for that person. Mohur will try again.")
+		return
+	case errors.Is(err, store.ErrNotFound):
+		fail(w, http.StatusConflict, "That person's devices changed. Try again.")
+		return
+	default:
+		s.log.Warn("a message could not be stored", "err", err)
+		fail(w, http.StatusServiceUnavailable, "Your server could not store the message. Mohur will try again.")
+		return
+	}
+	for _, user := range got {
 		s.notify(user)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ids": ids})
@@ -637,6 +669,11 @@ func (s *Server) blobUpload(w http.ResponseWriter, r *http.Request, c clientSess
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, proto.MaxBlob)
 	b, err := s.st.PutBlob(randomID(), c.user+"@"+o.Domain, to, r.Body)
+	if errors.Is(err, store.ErrStorage) {
+		s.log.Warn("a file could not be stored", "err", err)
+		fail(w, http.StatusServiceUnavailable, "Your server cannot store files now. Try again later.")
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusBadRequest, "The file could not be stored. Files can be up to 100 MB.")
 		return

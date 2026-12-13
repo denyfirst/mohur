@@ -139,6 +139,13 @@ func waitable(err error) bool {
 	return fe.status >= 500
 }
 
+// refusedForGood reports whether a partner refused a request as malformed or
+// too large, which no later try changes.
+func refusedForGood(err error) bool {
+	var fe *fedError
+	return errors.As(err, &fe) && (fe.status == http.StatusBadRequest || fe.status == http.StatusRequestEntityTooLarge)
+}
+
 // fedCall sends a signed JSON request to a partner and decodes its answer.
 func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path string, in, out any) error {
 	var body []byte
@@ -179,25 +186,40 @@ func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path s
 	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out)
 }
 
-// forward sends envelopes and their files to a partner. Files go first; each
-// local copy is deleted once the envelopes that need it are delivered.
+// forward sends envelopes and their files to a partner, files first. Every
+// envelope of a message names the same files, and each goes once. Whoever
+// calls it frees the files once the envelopes are delivered.
 func (s *Server) forward(ctx context.Context, c store.Connection, envs []proto.Envelope) error {
-	var sent []string
-	for _, e := range envs {
-		for _, id := range e.Blobs {
-			if err := s.putBlob(ctx, c, id); err != nil {
-				return err
-			}
-			sent = append(sent, id)
+	files := blobsOf(envs)
+	if len(files) > 0 && s.mustUpdate(c.Domain) {
+		// An older Mohur takes a whole file before it refuses it, so it is
+		// asked something small first, and a file goes once it answers as
+		// this version does.
+		if err := s.fedCall(ctx, c, "GET", "/fed/v1/directory", nil, nil); err != nil {
+			return err
 		}
 	}
-	if err := s.fedCall(ctx, c, "POST", "/fed/v1/deliver", map[string]any{"envelopes": envs}, nil); err != nil {
-		return err
+	for _, id := range files {
+		if err := s.putBlob(ctx, c, id); err != nil {
+			return err
+		}
 	}
-	for _, id := range sent {
-		_ = s.st.ReleaseBlob(id)
+	return s.fedCall(ctx, c, "POST", "/fed/v1/deliver", map[string]any{"envelopes": envs}, nil)
+}
+
+// blobsOf lists the files envelopes name, each once, in order.
+func blobsOf(envs []proto.Envelope) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, e := range envs {
+		for _, id := range e.Blobs {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
 	}
-	return nil
+	return out
 }
 
 func (s *Server) putBlob(ctx context.Context, c store.Connection, id string) error {
@@ -379,6 +401,7 @@ func (s *Server) fedAccept(w http.ResponseWriter, _ *http.Request, c store.Conne
 
 func (s *Server) fedDisconnect(w http.ResponseWriter, _ *http.Request, c store.Connection, _ []byte) {
 	_ = s.st.Disconnect(c.Domain)
+	s.retryDone(c.Domain)
 	s.changed()
 	s.log.Info("connection removed by partner", "partner", c.Domain)
 	writeJSON(w, http.StatusOK, map[string]any{})
@@ -464,23 +487,34 @@ func (s *Server) fedDeliver(w http.ResponseWriter, _ *http.Request, c store.Conn
 			}
 		}
 	}
-	for _, e := range in.Envelopes {
-		// The partner says when its server took the message. Mail that waited
-		// there for us to be reachable waits here only for the rest of its
-		// 30 days, and mail whose time is over is taken and dropped. So is
-		// mail for a device that was removed: the partner cannot know yet,
-		// and its next directory read leaves the device out.
+	// The partner says when its server took the message. Mail that waited
+	// there for us to be reachable waits here only for the rest of its 30
+	// days, and mail whose time is over is taken and dropped. So is mail for
+	// a device that was removed, or for a person between devices: the
+	// partner cannot know yet, and its next directory read leaves the device
+	// out. All of it is stored or none, so a partner that tries again sends
+	// nothing twice.
+	mail := make([]store.Mail, len(in.Envelopes))
+	for i, e := range in.Envelopes {
 		sent := time.Unix(e.Time, 0)
 		e.Time = s.now().Unix()
-		err := s.st.Enqueue(e, sent)
-		if errors.Is(err, store.ErrExpired) || errors.Is(err, store.ErrNoDevice) {
-			continue
-		}
-		if err != nil {
-			fail(w, http.StatusConflict, "Refused.")
-			return
-		}
-		user, _, _ := proto.Address(e.To)
+		mail[i] = store.Mail{Env: e, Sent: sent}
+	}
+	got, full, err := s.st.EnqueueAll(mail, false)
+	if err != nil {
+		// This server failing, such as a full disk, passes: the partner keeps
+		// its mail and tries again.
+		s.log.Warn("mail from a partner could not be stored", "partner", c.Domain, "err", err)
+		fail(w, http.StatusServiceUnavailable, "Try again later.")
+		return
+	}
+	for _, to := range full {
+		// Every device of this person has as much waiting as a device keeps,
+		// so none of them is being opened.
+		user, _, _ := proto.Address(to)
+		s.log.Warn("mail from a partner left out: every device of the person has too much waiting", "partner", c.Domain, "person", user)
+	}
+	for _, user := range got {
 		s.notify(user)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
@@ -509,19 +543,26 @@ func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "Refused.")
 		return
 	}
-	if b, err := s.st.Blob(id); err == nil {
-		// A retry of a file we already have: accept it if it is the same one.
+	if _, err := s.st.Blob(id); err == nil {
+		// A retry of a file we already have.
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, proto.MaxBlob))
-		if b.From == from && b.To == to {
-			writeJSON(w, http.StatusOK, map[string]any{})
-		} else {
-			fail(w, http.StatusConflict, "Refused.")
-		}
+		s.sameBlob(w, id, from, to)
 		return
 	}
 	h := sha256.New()
 	b, err := s.st.PutBlob(id, from, to, io.TeeReader(http.MaxBytesReader(w, r.Body, proto.MaxBlob), h))
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrExists):
+		// Another try of the same file was stored while this one came.
+		s.sameBlob(w, id, from, to)
+		return
+	case errors.Is(err, store.ErrStorage):
+		// This server failing passes: the partner keeps the file and tries
+		// again.
+		s.log.Warn("a file from a partner could not be stored", "partner", c.Domain, "err", err)
+		fail(w, http.StatusServiceUnavailable, "Try again later.")
+		return
+	case err != nil:
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
@@ -531,4 +572,14 @@ func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// sameBlob answers a partner sending a file we already have: taken when it
+// is the same one, refused otherwise.
+func (s *Server) sameBlob(w http.ResponseWriter, id, from, to string) {
+	if b, err := s.st.Blob(id); err == nil && b.From == from && b.To == to {
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	fail(w, http.StatusConflict, "Refused.")
 }

@@ -7,13 +7,16 @@
 // At most this many ids per receipt, both ways.
 export const MAX_IDS = 500;
 
-const RANK = { sending: 1, waiting: 2, sent: 3, delivered: 4, read: 5 };
+// A message marked as not sent can still have arrived, as when the answer to
+// its sending was lost on the way back; its receipt then shows it.
+const RANK = { failed: 0, sending: 1, waiting: 2, sent: 3, delivered: 4, read: 5 };
 
 const within = (t, low, high) => (typeof t === 'number' && Number.isFinite(t) ? Math.min(Math.max(t, low), high) : high);
 
 // applyReceipt marks one's own messages in a conversation as delivered or
-// read, and reports whether anything changed. A message that was not sent
-// takes no receipt, and none moves a message back.
+// read, and reports whether anything changed. A message marked as not sent
+// takes a receipt too, which shows it arrived after all; none moves a message
+// back.
 export function applyReceipt(conv, kind, ids, at, now = Date.now()) {
   if ((kind !== 'delivered' && kind !== 'read') || !Array.isArray(conv) || !Array.isArray(ids)) return false;
   const named = new Set(ids.slice(0, MAX_IDS));

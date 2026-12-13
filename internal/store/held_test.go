@@ -81,20 +81,20 @@ func TestHeldMailKeepsItsOrderAndItsTime(t *testing.T) {
 
 	// Releasing one keeps the order of the rest; releasing all forgets the
 	// partner.
-	if err := s.Release(beta, held[1].Key); err != nil {
+	if err := s.Release(beta, held[1]); err != nil {
 		t.Fatal(err)
 	}
 	if got := bodies(beta); !slices.Equal(got, []string{"one", "three"}) {
 		t.Fatalf("after releasing two: %v", got)
 	}
 	rest, _ := s.HeldFor(beta, MaxHeld)
-	if err := s.Release(beta, rest[0].Key, rest[1].Key); err != nil {
+	if err := s.Release(beta, rest[0], rest[1]); err != nil {
 		t.Fatal(err)
 	}
 	if d, _ := s.HeldDomains(); s.Holds(beta) || len(d) != 0 {
 		t.Fatalf("after releasing all: %v", d)
 	}
-	if err := s.Release(beta, 1); err != nil {
+	if err := s.Release(beta, Held{Key: 1}); err != nil {
 		t.Fatalf("releasing for a partner with nothing held: %v", err)
 	}
 

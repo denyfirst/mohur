@@ -217,8 +217,8 @@ func TestHeldMailGoesOnlyWhileItMay(t *testing.T) {
 		t.Fatal("mail the partner refuses was not tried once and dropped")
 	}
 
-	// Two messages name one file. The first takes it along; the second
-	// cannot, is dropped, and does not hold up the third.
+	// Two messages name one file, as when the app sent one again. Both take
+	// it along, and the file goes once the last of them has gone.
 	beta.access("alpha.e2e.test", []string{"kamran"}, 200)
 	beta.gate.Store(gateCut)
 	blob = aylin.upload(kamran.address, []byte("sealed again"))
@@ -228,12 +228,13 @@ func TestHeldMailGoesOnlyWhileItMay(t *testing.T) {
 	aylin.say(kamran, c, 200)
 	beta.gate.Store(gateOpen)
 	due()
-	if got := inboxBodies(t, kamran); !slices.Equal(got, []string{a, c}) {
+	if got := inboxBodies(t, kamran); !slices.Equal(got, []string{a, b, c}) {
 		t.Fatalf("beta has %v", got)
 	}
 	if alpha.st.Holds(heldPartner) {
 		t.Fatal("still held")
 	}
+	gone(blob)
 
 	// Beta shows another key, so the connection is paused until our admin
 	// decides: the mail waits. Removing beta drops it and its file.
@@ -376,4 +377,10 @@ func TestKeysWaitForAPartnerThatCannotGiveThemNow(t *testing.T) {
 	if code, _ := aylin.raw("GET", keys, nil); code != http.StatusNotFound {
 		t.Fatalf("someone beta has not chosen: %d", code)
 	}
+}
+
+// deliverHeld sends the held mail that is due and waits until it is done.
+func (s *Server) deliverHeld(ctx context.Context) {
+	s.startHeld(ctx)
+	s.heldWork.Wait()
 }

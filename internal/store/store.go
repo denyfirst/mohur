@@ -34,6 +34,8 @@ var (
 	// ErrNoDevice means a message names a device its recipient does not
 	// have, or no longer has.
 	ErrNoDevice = errors.New("no such device")
+	// ErrExists means a record with that id was stored meanwhile.
+	ErrExists = errors.New("already exists")
 )
 
 var (
@@ -104,7 +106,7 @@ func Open(dir, keyFile string) (*Store, error) {
 				return err
 			}
 		}
-		return nil
+		return migrateQueue(tx)
 	})
 	if err != nil {
 		_ = db.Close()
@@ -117,6 +119,12 @@ func Open(dir, keyFile string) (*Store, error) {
 	}
 	st := &Store{db: db, aead: aead, macKey: macKey, resetKey: resetKey, dir: dir, blobs: blobs}
 	st.SetClock(time.Now)
+	// Nothing is being received before the server starts, so every file no
+	// record names goes.
+	_ = db.Update(func(tx *bolt.Tx) error {
+		st.removeStrays(tx, 0, 0)
+		return nil
+	})
 	if st.HasAdmin() {
 		// Left over if the server stopped between setup and removing it; the
 		// code in it was spent with setup.

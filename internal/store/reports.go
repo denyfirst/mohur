@@ -10,7 +10,8 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// ErrFull means there are too many open reports to take another.
+// ErrFull means there is no room for more: too many open reports, or too
+// much waiting for every device a message is for.
 var ErrFull = errors.New("full")
 
 // MaxOpenReports caps open reports, so a person cannot fill the disk.
