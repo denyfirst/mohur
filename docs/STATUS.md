@@ -17,6 +17,8 @@
   accept a changed key), per-partner choice of who may write (no one until
   chosen, per partner or per person and in the invite, enforced by the server), the app API and signed federation
   between servers. Apps hear of changes to people and partners at once.
+  A partner that is slow or cannot be reached keeps no contacts read past
+  four seconds and stops no mail.
   Mail for a partner that cannot be reached waits on the sender's server, in
   the order it was sent, and is tried again less and less often; it waits on
   servers 30 days in all.
