@@ -361,7 +361,23 @@ copied it, and a saved file stays where it was saved.
   each time, at most ten minutes apart; none is made while the server
   cannot be reached, and the outbox goes at once when it answers again. A
   message that waits keeps later ones for the same person behind it, in
-  order, but holds up no one else's.
+  order, but holds up no one else's: one for a person with no device whose
+  keys check out now waits for that person alone, and one refused for any
+  other reason (a partner no longer trusted, a refusal from the server) is
+  shown as not sent, with the reason, while the rest go on. Nothing is
+  refused while the app's own server cannot be reached or takes this app no
+  more for now (too old, not known, removed): everything waits.
+- A message, and each receipt, goes into the outbox, saved, before its first
+  try, and leaves it once sent, so a try the app quits during goes at the
+  next start; as it quits, the app waits up to three seconds for what it is
+  sending. A message from an older app that was still being sent is shown
+  as not sent. Each item leaves the outbox as it is at that moment, so
+  reading the contacts again during a pass, which may take out messages to
+  someone who left or older than the organization keeps, sends nothing twice
+  and nothing taken out. Receipts go into the outbox in the same save as the
+  messages they answer, before the batch is acknowledged, so a connection
+  lost at the acknowledgement loses none; the batch that comes again is all
+  duplicates, which get none.
 - The recipient's app decrypts, then returns an encrypted delivery receipt the
   same way. When the person sees the conversation in a window that has focus,
   their app returns a read receipt for the messages that arrived since they

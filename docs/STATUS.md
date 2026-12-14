@@ -70,7 +70,10 @@
   a session nobody answered given up by its sender after 30 days), a
   message that waits in the app while its own server cannot be reached, or
   while the recipient's organization cannot take it yet, and is tried again
-  less and less often without holding up messages to anyone else, unread counts that
+  less and less often without holding up messages to anyone else, a message
+  and its receipts saved before their first try (so quitting loses none, and
+  a lost acknowledgement loses no receipt), one that cannot go to one person
+  holding up no one else's and saying why when it is refused, unread counts that
   survive a restart, a Refresh button for the contact list, blocking a
   person on this computer and reporting someone to one's own admin, the
   privacy page and terms of use shown in the app (joining accepts them),
@@ -177,7 +180,8 @@
   long each time, at most ten minutes apart, never while its server cannot
   be reached, at once when the server takes mail again, still readable
   after its tries, and marked not sent if the server refuses it, until a
-  receipt shows it arrived after all; further
+  receipt shows it arrived after all; a lost acknowledgement that loses no
+  receipt and makes no second one; further
   tests check the organization check, invite parsing and that sessions are
   post-quantum.
   Without servers: file names (control, invisible and direction characters,
@@ -191,6 +195,14 @@
   the first time stays, nothing moves back, only one's own sent messages that
   are named change, at most 500 ids count, reading is told once and in
   batches, and never to someone blocked or gone or by a removed app.
+  The outbox without servers: a message saved there before its first try
+  goes after a restart, one cut off by an older app is shown as not sent,
+  quitting waits for a send that is ending, keys that do not check out keep
+  only that person's messages waiting, a partner no longer trusted and a
+  refusal at the first try say why, nothing is refused while the server
+  cannot be reached, is too old for this app or does not know it, and a
+  contacts read during a pass that removes someone who left and what is older
+  than the organization keeps sends nothing twice and nothing taken out.
   The store deletes collected mail at once and mail and files after 30 days.
   The policies use only what the app can show, every promise names a test
   that exists, and the app holds no address of denyfirst's.
