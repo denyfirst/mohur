@@ -23,7 +23,8 @@
   A Server page shows the running version and, on Check now or a daily
   check an admin turns on, whether a newer signed release is out;
   `sudo mohurd upgrade` installs it. The server copies its database every
-  day and keeps the newest seven, which the Server page shows;
+  day, sealed with a key from its instance key, and keeps the newest seven,
+  which the Server page shows;
   `sudo mohurd restore` puts one back. An app its server does not know after
   that, or one that was removed, offers Join again: it keeps its
   conversations for a new invite or code from the same organization. The
@@ -288,8 +289,16 @@
   never replaces a copy, never goes through a link or into a file in the
   folder's place, and is not made when the disk would be left too full; one
   that does not check out, or was cut short, is removed; the newest seven
-  stay and other files are left alone. Only a whole copy of a set-up Mohur
-  database is put back: an empty, random, cut-short or damaged file, a
+  stay and other files are left alone. A copy holds no record deleted
+  before it was made, a write never waits for one being made (on 64-bit
+  Linux), and the Server page never waits for one either. A copy changed
+  after the server made it is refused: an invite or a bucket added, a
+  person changed, removed or moved, a sequence moved, an older time, or a
+  seal made with another key; and one with no seal, a seal cut short, with
+  no time, that is not one, that is a bucket, or with more beside it or a
+  sequence, is no copy. After an upgrade, a copy with no seal is replaced at
+  once. `restore` says when the copy was made, from its seal. Only a whole
+  copy of a set-up Mohur database is put back: an empty, random, cut-short or damaged file, a
   damaged meta page, meta pages without a page size, a freelist that is
   damaged, cut short or counts past its pages, a damaged root page, a bucket
   that points past the end of the file, a database before setup, a folder

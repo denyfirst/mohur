@@ -148,10 +148,15 @@ printf 'not a database\n' > "${work}/notes.db"
 if sudo /usr/local/bin/mohurd restore "${work}/notes.db" > "${work}/restore.out" 2>&1; then fail 'restore took a file that is no copy'; fi
 grep -q 'so nothing was changed' "${work}/restore.out" || { cat "${work}/restore.out" >&2; fail 'a refused restore did not say nothing changed'; }
 test "$(sudo sha256sum /var/lib/mohur/mohur.db)" = "${db}" || fail 'a refused restore changed the database'
+# The database itself is whole, but only a copy the server made is sealed.
+sudo install -m 0600 /var/lib/mohur/mohur.db "${work}/live.db"
+if sudo /usr/local/bin/mohurd restore "${work}/live.db" > "${work}/restore.out" 2>&1; then fail 'restore took the database itself, which has no seal'; fi
+grep -q 'it has no seal, so it is not a copy a Mohur server made' "${work}/restore.out" || { cat "${work}/restore.out" >&2; fail 'restore did not say the file has no seal'; }
+test "$(sudo sha256sum /var/lib/mohur/mohur.db)" = "${db}" || fail 'a refused restore changed the database'
 
 echo '--- restore on the same server'
 sudo /usr/local/bin/mohurd restore "${copy}" | tee "${work}/restore.out"
-grep -q 'The copy of CI LLC (ci.test) is back in place' "${work}/restore.out" || fail 'restore did not say what it put back'
+grep -q 'The copy of CI LLC (ci.test), made [0-9]\{1,2\} [A-Z][a-z]* 20[0-9][0-9] at [0-9][0-9]:[0-9][0-9] UTC, is back in place' "${work}/restore.out" || fail 'restore did not say what it put back and when it was made'
 grep -q 'The database it replaced was read, so what was taken away since the copy stays away' "${work}/restore.out" || fail 'the restore on the same server did not read the database it replaced'
 if grep -q 'sudo mohurd reset-admin' "${work}/restore.out"; then fail 'an admin whose credentials did not change was asked for a reset'; fi
 check_mode /var/lib/mohur/mohur.db '600 mohur mohur'

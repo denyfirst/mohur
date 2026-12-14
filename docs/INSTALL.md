@@ -209,11 +209,12 @@ an hour.
 
 Once setup is done, the server copies its database every day into
 `/var/lib/mohur/backups`, as `mohur-YYYYMMDDTHHMMSSZ.db`, and keeps the newest
-seven. A copy is the whole database at one moment, made while the server keeps
-working, and it is checked as `mohurd restore` will check it before it gets
-its name. A copy is not made when it would leave the disk with less free room
-than the database's size and 512 MiB. The admin's **Server** page shows the
-newest copy, and why the last one failed if it did.
+seven. A copy holds every record of the database at one moment, made while
+the server keeps working, and nothing deleted before it. It is sealed with a
+key from the instance key, and checked as `mohurd restore` will check it
+before it gets its name. A copy is not made when it would leave the disk with
+less free room than the database's size and 512 MiB. The admin's **Server**
+page shows the newest copy, and why the last one failed if it did.
 
 Those copies are on the server's own disk. To survive the loss of the server:
 
@@ -222,6 +223,10 @@ Those copies are on the server's own disk. To survive the loss of the server:
 - Copy `/etc/mohur/instance.key` once, and keep it apart from the copies: on
   an offline drive, or in a password manager that keeps files. A copy can be
   put back only with this key.
+
+Whoever can change the copies on that other machine, but has not the instance
+key, cannot change what one holds without `restore` refusing it: no invite or
+device can be slipped into a copy for the server to trust once it is back.
 
 What a copy reveals to someone who has it without the instance key: the
 organization's name and domain; the names, user names, devices' public keys
@@ -247,9 +252,13 @@ sudo systemctl start mohurd
 ```
 
 `restore` first checks that the file is a whole copy of this organization's
-database and opens with the server's instance key. It refuses without sudo,
-while Mohur runs, for any other file, and when `mohur.db` or `blobs` in
-`/var/lib/mohur` is a link, and then changes nothing. It keeps the database it
+database, opens with the server's instance key, and is sealed with it, as it
+was made. It refuses without sudo, while Mohur runs, for any other file, for
+a copy changed since the server made it, and when `mohur.db` or `blobs` in
+`/var/lib/mohur` is a link, and then changes nothing. It says when the copy
+was made, from its seal, whatever the file is called. Copies made before
+copies were sealed have no seal and are refused; after an upgrade, the server
+makes a sealed copy a minute after it starts. It keeps the database it
 replaces beside it, as `mohur.db.before-restore-TIME`, and says what it did
 and what to do next.
 

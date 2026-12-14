@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/denyfirst/mohur/internal/store"
+	bolt "go.etcd.io/bbolt"
 )
 
 // restore puts a copy back and says what to do next. It refuses without
@@ -45,13 +46,29 @@ func TestRestoreSaysWhatItDidAndWhatToDoNext(t *testing.T) {
 		Username: "admin", Password: "a long enough admin password", Seed: seed, TOTP: store.TOTP(seed, time.Now().Add(-30*time.Second))}); err != nil {
 		t.Fatal(err)
 	}
-	copyPath := filepath.Join(t.TempDir(), "mohur-20261203T101500Z.db")
-	f, err := os.Create(copyPath)
+	copies := t.TempDir()
+	root, err := os.OpenRoot(copies)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = st.WriteCopy(f)
-	if cerr := f.Close(); err == nil {
+	defer root.Close()
+	copyPath := filepath.Join(copies, "mohur-20261210T101500Z.db")
+	if _, err := st.MakeCopy(root, filepath.Base(copyPath), time.Date(2026, 12, 3, 10, 15, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	// The same copy with an invite added outside the server.
+	changed := filepath.Join(t.TempDir(), "mohur-20261203T101500Z.db")
+	if b, err := os.ReadFile(copyPath); err != nil || os.WriteFile(changed, b, 0o600) != nil {
+		t.Fatal(err)
+	}
+	db, err := bolt.Open(changed, 0o600, &bolt.Options{Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("invites")).Put([]byte("a-code-they-know"), []byte(`{"username":"it-support","expires":4102444800}`))
+	})
+	if cerr := db.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
@@ -75,6 +92,9 @@ func TestRestoreSaysWhatItDidAndWhatToDoNext(t *testing.T) {
 	if err := run(notes, keyFile); err == nil || !strings.Contains(err.Error(), "so nothing was changed") {
 		t.Fatalf("not a copy: %v", err)
 	}
+	if err := run(changed, keyFile); err == nil || !strings.Contains(err.Error(), "the copy was changed after the server made it, so nothing was changed. Only this server") {
+		t.Fatalf("a changed copy: %v", err)
+	}
 	otherKey := filepath.Join(t.TempDir(), "instance.key")
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
@@ -88,7 +108,7 @@ func TestRestoreSaysWhatItDidAndWhatToDoNext(t *testing.T) {
 	if err := run(copyPath, keyFile); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"The copy of Alpha LLC (alpha.e2e.test) is back in place.", "The database it replaced is kept as " + filepath.Join(dir, "mohur.db.before-restore-"),
+	for _, want := range []string{"The copy of Alpha LLC (alpha.e2e.test), made 3 December 2026 at 10:15 UTC, is back in place.", "The database it replaced is kept as " + filepath.Join(dir, "mohur.db.before-restore-"),
 		"sudo systemctl start mohurd", "The database it replaced was read, so what was taken away since the copy stays away",
 		"Device numbers go on from where they were", "Reset codes made before now do not work."} {
 		if !strings.Contains(out.String(), want) {

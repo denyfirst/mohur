@@ -17,25 +17,68 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+// copyMade is when writeCopy says its copies were made.
+var copyMade = time.Date(2026, 12, 3, 10, 15, 0, 0, time.UTC)
+
 // writeCopy makes a copy of s's database in a new file and returns its path.
 func writeCopy(t *testing.T, s *Store) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "mohur-20261203T101500Z.db")
-	f, err := os.Create(path)
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.WriteCopy(f)
-	if cerr := f.Close(); err == nil {
+	defer root.Close()
+	path := filepath.Join(dir, "mohur-20261203T101500Z.db")
+	n, err := s.MakeCopy(root, filepath.Base(path), copyMade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != n {
+		t.Fatalf("the copy is said to have %d bytes: %v, %v", n, info, err)
+	}
+	return path
+}
+
+// changeCopy returns a new file with the copy at path changed by change,
+// through bbolt.
+func changeCopy(t *testing.T, path string, change func(tx *bolt.Tx) error) string {
+	t.Helper()
+	b, err := os.ReadFile(path) // #nosec G304 -- a test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), filepath.Base(path))
+	if err := os.WriteFile(out, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := bolt.Open(out, 0o600, &bolt.Options{Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(change)
+	if cerr := db.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != s.Size() {
-		t.Fatalf("the copy has %d bytes, the database %d", n, s.Size())
+	return out
+}
+
+// liveFile returns a new file with the bytes of s's own database: whole, but
+// no copy.
+func liveFile(t *testing.T, s *Store) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(s.dir, "mohur.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return path
+	out := filepath.Join(t.TempDir(), "mohur.db")
+	if err := os.WriteFile(out, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // joinWithPreKeys invites user and joins a device with n one-time prekeys.
@@ -67,8 +110,8 @@ func blobID(name string) string { return proto.B64([]byte(fmtID(name))) }
 
 func fmtID(name string) string { return (name + "................")[:16] }
 
-// A copy is the whole database, made while it stays open, and it checks out
-// with the instance key that made it and no other.
+// A copy holds the whole database, made while it stays open, and it checks
+// out with the instance key that made it and no other.
 func TestACopyChecksOutOnlyWithItsInstanceKey(t *testing.T) {
 	s, _, _ := setUpAdmin(t, "a long enough admin password")
 	joinWithPreKeys(t, s, "aylin", 3)
@@ -107,12 +150,12 @@ func TestOnlyAWholeCopyIsACopy(t *testing.T) {
 	_, _ = rand.Read(noise)
 	damaged := bytes.Clone(good)
 	copy(damaged[len(damaged)/2:], noise[:4096]) // pages in the middle overwritten
-	// One page overwritten, found by its number in the first meta page: the
-	// root, read only once bbolt has the file open, and the freelist, read
-	// while it opens the file.
+	// One page overwritten, found by its number in the meta page bbolt reads:
+	// the root, read only once bbolt has the file open, and the freelist,
+	// read while it opens the file.
 	page := func(at int) []byte {
 		size := int(binary.NativeEndian.Uint32(good[24:]))
-		n := int(binary.NativeEndian.Uint64(good[at:])) // #nosec G115 -- a page number in a small test file
+		n := int(binary.NativeEndian.Uint64(good[activeMeta(good)+at:])) // #nosec G115 -- a page number in a small test file
 		b := bytes.Clone(good)
 		copy(b[n*size:(n+1)*size], noise)
 		return b
@@ -129,8 +172,8 @@ func TestOnlyAWholeCopyIsACopy(t *testing.T) {
 		"random bytes":                          file("noise", noise),
 		"cut in half":                           file("half", good[:len(good)/2]),
 		"damaged pages":                         file("damaged", damaged),
-		"a damaged root page":                   file("root", page(32)),
-		"a damaged freelist page":               file("freelist", page(48)),
+		"a damaged root page":                   file("root", page(16)),
+		"a damaged freelist page":               file("freelist", page(32)),
 		"a bucket past the file's end":          file("past", bucketPast(t, good, "people")),
 		"a damaged meta page":                   file("meta", editCopy(good, func(b []byte, m [2]int, _ int) { b[m[1]+48] ^= 1 })),
 		"meta pages without a page size":        file("pagesize", editCopy(good, func(b []byte, m [2]int, _ int) { setPageSize(b, m, 0) })),
@@ -151,11 +194,17 @@ func TestOnlyAWholeCopyIsACopy(t *testing.T) {
 	// Nothing checked stays open: on Windows the folder could not be removed,
 	// and on Linux the count of open files tells.
 	open := openFiles()
+	sealedAnyway := map[string]bool{"a database before any setup": true, "damaged pages": true,
+		"a bucket past the file's end": true, "a freelist that frees a page in use": true}
 	for name, path := range cases {
 		if _, err := s.CheckCopy(path); !errors.Is(err, ErrNotACopy) {
 			t.Errorf("%s: %v", name, err)
 		} else {
 			t.Logf("%s: %v", name, err)
+		}
+		// Sealed does not check the seal, nor the pages beside it.
+		if !sealedAnyway[name] && Sealed(path) {
+			t.Errorf("%s is said to be sealed", name)
 		}
 	}
 	if _, err := s.CheckCopy(file("good-too", good)); err != nil {
@@ -206,6 +255,9 @@ func TestRestorePutsTheCopyBackAndKeepsTheDatabaseItReplaced(t *testing.T) {
 	if want := filepath.Join(dir, "mohur.db.before-restore-20261203T120000Z"); r.Before != want {
 		t.Fatalf("the replaced database is kept as %q, want %q", r.Before, want)
 	}
+	if !r.Made.Equal(copyMade) {
+		t.Fatalf("the copy says it was made %v, want %v", r.Made, copyMade)
+	}
 	if after, err := os.ReadFile(copyPath); err != nil || !bytes.Equal(after, copyBytes) {
 		t.Fatalf("the copy put back changed: %v", err)
 	}
@@ -244,10 +296,17 @@ func TestRestorePutsTheCopyBackAndKeepsTheDatabaseItReplaced(t *testing.T) {
 		t.Fatalf("a file the copy does not know is still there: %v", err)
 	}
 
-	// The replaced database is whole.
-	if o, err := back.CheckCopy(r.Before); err != nil || o.Domain != org.Domain {
+	// The replaced database is whole, and the database put back holds no
+	// seal: only a copy has one.
+	if o, _, err := checkFile(r.Before, back.aead, nil, false); err != nil || o.Domain != org.Domain {
 		t.Fatalf("the replaced database: %+v, %v", o, err)
 	}
+	_ = back.db.View(func(tx *bolt.Tx) error {
+		if tx.Bucket(bucketCopy) != nil {
+			t.Error("the database put back holds the copy's seal")
+		}
+		return nil
+	})
 	assertNoTemporaryFiles(t, dir)
 }
 
@@ -264,8 +323,14 @@ func TestRestoreRefusesAndChangesNothing(t *testing.T) {
 	if err := os.WriteFile(notACopy, []byte("not a database"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Someone with the copies but not the instance key adds an invite, whose
+	// code they know, for an account of their own.
+	changed := changeCopy(t, good, func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketInvites).Put([]byte("a-code-they-know"), []byte(`{"username":"it-support","expires":4102444800}`))
+	})
+	unsealed := liveFile(t, s)
 	copies := map[string][]byte{}
-	for _, p := range []string{good, foreign, notACopy} {
+	for _, p := range []string{good, foreign, notACopy, changed, unsealed} {
 		b, err := os.ReadFile(p)
 		if err != nil {
 			t.Fatal(err)
@@ -308,6 +373,8 @@ func TestRestoreRefusesAndChangesNothing(t *testing.T) {
 	}{
 		"another server's copy":  {foreign, keyFile, ErrOtherKey},
 		"a file that is no copy": {notACopy, keyFile, ErrNotACopy},
+		"a copy changed since":   {changed, keyFile, ErrChanged},
+		"the database, unsealed": {unsealed, keyFile, ErrNotACopy},
 		"no copy at all":         {filepath.Join(dir, "missing.db"), keyFile, os.ErrNotExist},
 		"no instance key":        {good, filepath.Join(dir, "missing.key"), os.ErrNotExist},
 	} {
@@ -379,7 +446,7 @@ func bucketPast(t *testing.T, copy []byte, name string) []byte {
 	b := bytes.Clone(copy)
 	e := binary.NativeEndian
 	size := int(e.Uint32(b[24:]))
-	root := int(e.Uint64(b[32:])) * size // #nosec G115 -- a page number in a small test file
+	root := int(e.Uint64(b[activeMeta(b)+16:])) * size // #nosec G115 -- a page number in a small test file
 	if e.Uint16(b[root+8:]) != 0x02 {
 		t.Fatal("the root page is not a leaf")
 	}
@@ -438,34 +505,33 @@ func countPast(b []byte, meta [2]int, ps int) {
 	binary.NativeEndian.PutUint64(b[at+16:], 1<<40)
 }
 
-// bigFreelist is a copy of a database with more free pages than one page
-// lists.
+// bigFreelist is a sealed copy with more free pages than one page lists. A
+// copy has no free pages, so these are made in the copy and it is sealed
+// again, as only the instance key can.
 func bigFreelist(t *testing.T) []byte {
 	t.Helper()
 	s, _, _ := setUpAdmin(t, "a long enough admin password")
 	filler := bytes.Repeat([]byte("x"), 3000)
-	err := s.db.Update(func(tx *bolt.Tx) error {
-		b, err := tx.CreateBucket([]byte("filler"))
-		if err != nil {
-			return err
-		}
-		for i := range 1500 {
-			if err := b.Put(binary.BigEndian.AppendUint32(nil, uint32(i)), filler); err != nil { // #nosec G115 -- small
+	path := writeCopy(t, s)
+	for _, change := range []func(tx *bolt.Tx) error{
+		func(tx *bolt.Tx) error {
+			b, err := tx.CreateBucket([]byte("filler"))
+			if err != nil {
 				return err
 			}
-		}
-		return nil
-	})
-	if err == nil {
-		err = s.db.Update(func(tx *bolt.Tx) error { return tx.DeleteBucket([]byte("filler")) })
+			for i := range 1500 {
+				if err := b.Put(binary.BigEndian.AppendUint32(nil, uint32(i)), filler); err != nil { // #nosec G115 -- small
+					return err
+				}
+			}
+			return nil
+		},
+		func(tx *bolt.Tx) error { return tx.DeleteBucket([]byte("filler")) },
+		func(tx *bolt.Tx) error { return sealCopy(tx, s.copyKey, copyMade.Unix()) },
+	} {
+		path = changeCopy(t, path, change)
 	}
-	if err == nil {
-		err = s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucketMeta).Put([]byte("filler-gone"), []byte{1}) })
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(writeCopy(t, s))
+	b, err := os.ReadFile(path) // #nosec G304 -- a test's own file
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,9 +543,20 @@ func bigFreelist(t *testing.T) []byte {
 
 func pageSize(b []byte) int { return int(binary.NativeEndian.Uint32(b[24:])) }
 
-// freelistAt is where the first meta page's freelist page starts.
+// activeMeta is where the meta record bbolt reads starts: of the two, the
+// one with the higher transaction id. A copy commits more than once, so its
+// two differ.
+func activeMeta(b []byte) int {
+	ps := pageSize(b)
+	if binary.NativeEndian.Uint64(b[ps+16+48:]) > binary.NativeEndian.Uint64(b[16+48:]) {
+		return ps + 16
+	}
+	return 16
+}
+
+// freelistAt is where the freelist page of the meta bbolt reads starts.
 func freelistAt(b []byte) int {
-	return int(binary.NativeEndian.Uint64(b[16+32:])) * pageSize(b) // #nosec G115 -- a page number in a small test file
+	return int(binary.NativeEndian.Uint64(b[activeMeta(b)+32:])) * pageSize(b) // #nosec G115 -- a page number in a small test file
 }
 
 // freeRoot returns copy with its first free page number replaced by the root
@@ -491,6 +568,6 @@ func freeRoot(copy []byte) []byte {
 	if e.Uint16(b[freelistAt(b)+10:]) == 0xFFFF {
 		at += 8
 	}
-	e.PutUint64(b[at:], e.Uint64(b[16+16:]))
+	e.PutUint64(b[at:], e.Uint64(b[activeMeta(b)+16:]))
 	return b
 }
