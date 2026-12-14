@@ -608,18 +608,34 @@ device ids so that more devices can come later without a new protocol.
 ## Backups
 
 Once setup is done, `mohurd` copies its database every day into `backups` in
-its data directory and keeps the newest seven. A copy is bbolt's own copy of
-the whole file in one read transaction, so the server keeps working while it
-is written. It is written under a temporary name, checked, and then given its
-name by a link, which never replaces a copy; a copy cut short by a stop is
-removed by the next one. The folder is opened as an `os.Root`, so a link in
-its place is refused. A copy is not made when it would leave less free room
-than the database's size and 512 MiB, so the database can always grow. The
-Server page shows the newest copy and why the last attempt failed.
+its data directory and keeps the newest seven. A copy is made with bbolt's
+`Compact` into a new file, in one read transaction, so the server keeps
+working while it is written. Only records are written, never the pages they
+were deleted from, so what is deleted is in no later copy. On 64-bit Linux the
+database is mapped 8 GiB ahead when it opens, which takes neither memory nor
+disk: a write that needs bbolt to map more waits for every read to end, and
+under that size no write waits for a copy. A copy is written under a
+temporary name, checked, and then given its name by a link, which never
+replaces a copy; a copy cut short by a stop is removed by the next one. The
+folder is opened as an `os.Root`, so a link in its place is refused. A copy
+is not made when it would leave less free room than the database's size and
+512 MiB, so the database can always grow. The Server page shows the newest
+copy and why the last attempt failed, and never waits for a copy being made.
 
 A copy holds the sealed secrets as sealed as the database does; it is of use
 only with the instance key, which the operator keeps apart. Files in transit
 are beside the database, not in it, and are not in a copy.
+
+A copy is sealed inside itself, since copies are meant to be kept off the
+server, where others may be able to change them. Its bucket `copy` holds one
+record: when the copy was made, and an HMAC-SHA256, with a key derived from
+the instance key (HKDF, `mohur/copy/v1`), over that time and every other
+bucket, its sequence, key and value, in bbolt's order, each part
+length-prefixed and each record tagged. Without the instance key, no one can
+add an invite or a device to a copy, or take a departure out, that the server
+would trust once the copy is put back. A copy with no seal, as one made before
+copies were sealed, is no copy; after an upgrade, a sealed copy is made a
+minute after the start.
 
 `mohurd restore FILE` puts a copy back while `mohurd` is stopped. It runs as
 root, takes the lock `mohurd` holds on its database, and holds it to the end,
@@ -637,12 +653,15 @@ operator's file itself:
 - bbolt then opens it in a goroutine that turns a fault into an error. Every
   record is read there, then bbolt checks every page.
 - The copy must hold an organization whose signing key unseals with this
-  server's instance key and matches the organization's public key.
+  server's instance key and matches the organization's public key, and its
+  seal must match what it holds. `restore` says when the copy was made, from
+  its seal, so an older copy under a newer name shows, and the seal is not
+  part of the database put back.
 
 A copy put back must not undo what was taken away after it was made, nor
 give a device number twice, since apps refuse any other device under a number
-they saw. So `restore` reads the database it replaces, checked as a copy is,
-if it is this organization's and opens with this instance key, and carries
+they saw. So `restore` reads the database it replaces, checked as a copy is
+but for the seal, if it is this organization's and opens with this instance key, and carries
 forward what only shrinks: departures, devices removed (also with New device),
 invites withdrawn, partners disconnected, the people chosen for each partner,
 spent recovery and reset codes, a partner's key changed since (paused until
