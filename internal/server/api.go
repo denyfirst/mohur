@@ -44,6 +44,9 @@ func (s *Server) client(h func(http.ResponseWriter, *http.Request, clientSession
 	}
 }
 
+// notKnown is what an app hears when its server does not know its device.
+const notKnown = "Your server does not know this computer, for example because it was put back from a copy made before this computer joined. Ask your admin for a new invite, then choose Join again."
+
 // newKeys are what a new device sends about itself, with an invite or a link
 // code.
 type newKeys struct {
@@ -193,6 +196,13 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	dev := p.Device(in.Device)
 	if err == nil && dev == nil && s.removedOwnDevice(w, p, domain, in.Address, in.Device, in.Nonce, in.Sig) {
+		return
+	}
+	// A person or a device number the server does not know at all: put back
+	// from a copy made before it joined, or never here. Its app offers to join
+	// again with a new invite; nothing is proved, so the app only asks.
+	if errors.Is(err, store.ErrNotFound) || (err == nil && dev == nil) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"code": "unknown", "error": notKnown})
 		return
 	}
 	if err != nil || p.State != store.Active || dev == nil {
