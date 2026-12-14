@@ -302,10 +302,12 @@
   hour while none is due; copies named after now do not count, are shown
   apart and go once a copy is made with the clock right, staying while
   they are the only ones; other files are left alone. The database a
-  restore replaces is kept with the copies: as a sealed copy that restore
-  takes like any other when it is this organization's, else as it was, as
-  replaced-TIME.db, gone seven days on; a link in place of the copies'
-  folder is refused. A copy holds no record deleted before it was made, a
+  restore replaces is kept with the copies, as replaced-TIME.db apart from
+  the daily copies, even in the second one is made, and restores in one
+  second each keep theirs (-2, -3 and on): as a sealed copy that
+  restore takes like any other when it is this organization's, else as it
+  was, gone seven days on; a link in place of the copies' folder is
+  refused. A copy holds no record deleted before it was made, a
   write never waits for one being made (on 64-bit Linux), and the Server
   page never waits for one either. A copy changed
   after the server made it is refused: an invite or a bucket added, a

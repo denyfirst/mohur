@@ -715,10 +715,12 @@ signed pair: the server tells each app which pair it holds, and an app whose
 current pair is newer gives it back within a minute. The database it replaces
 is kept with the copies, so the restore can be undone and what that database
 holds goes within seven days, as from any copy. One read as this
-organization's becomes a sealed copy named for the restore, made as the
-server makes copies, from a copy of the file, through the folder's `os.Root`;
-restore takes it like any other, and what was taken away since stays away.
-Any other is kept as it was, by a link, as `replaced-TIME.db`, and goes seven
-days on. Either is kept before the rename, which leaves no moment without a
+organization's becomes a sealed copy, made as the server makes copies, from
+a copy of the file, through the folder's `os.Root`; restore takes it like any
+other, and what was taken away since stays away. Any other is kept as it
+was, by a link. Either is named `replaced-TIME.db` for the restore, apart
+from the daily copies, so it never meets one made in the same second, does
+not count among the newest seven, and goes seven days on. Either is kept
+before the rename, which leaves no moment without a
 database. A link where the copies' folder should be is refused like the
 others. A refused restore changes nothing.

@@ -274,9 +274,10 @@ was made, from its seal, whatever the file is called. Copies made before
 copies were sealed have no seal and are refused; after an upgrade, the server
 makes a sealed copy a minute after it starts. It keeps the database it
 replaces with the copies, for seven days, and says what it did and what to do
-next. When that database is this organization's, it is kept as a copy made at
-the restore, which `restore` takes like any other; otherwise, as when it is
-damaged, it is kept as it was, as `replaced-TIME.db`.
+next. It is named `replaced-TIME.db`, apart from the daily copies. When that
+database is this organization's, it is kept as a copy made at the restore,
+which `restore` takes like any other; otherwise, as when it is damaged, it is
+kept as it was.
 
 On a new server, after the old one is lost:
 
