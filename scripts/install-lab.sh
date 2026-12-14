@@ -18,6 +18,13 @@ expect_refusal() {
   if sudo sh "${root}/scripts/install.sh" "$@" > "${work}/out" 2>&1; then fail "accepted: $*"; fi
   grep -q "install refused: .*${words}" "${work}/out" || { cat "${work}/out" >&2; fail "refused for another reason: $*"; }
 }
+wait_https() {
+  i=0
+  until test "$(curl_lab -o /dev/null -w '%{http_code}' "${url}/.well-known/mohur" 2>/dev/null)" = 200; do
+    i=$((i + 1)); test "${i}" -le 30 || fail 'mohurd did not serve its organization after a start'
+    sleep 1
+  done
+}
 
 cd "${root}"
 go build -trimpath -o "${work}/mohurd" ./cmd/mohurd
@@ -107,6 +114,38 @@ before_key="$(sudo sha256sum /etc/mohur/instance.key)"
 expect_refusal 'Mohur is already installed here, so nothing was changed' --binary="${work}/mohurd" --server=mohur.ci.test
 grep -q 'run sudo mohurd upgrade' "${work}/out" || { cat "${work}/out" >&2; fail 'the refusal does not say how to upgrade'; }
 if grep -q 'Encrypt' "${work}/out"; then cat "${work}/out" >&2; fail 'a server with its own certificate was told about Let'\''s Encrypt'; fi
+echo '--- never an older release'
+# Two release-named builds of this tree. The older is refused by install.sh,
+# and, put in place by hand, by the data the newer one opened.
+for v in v0.0.1 v0.0.2; do
+  go build -trimpath -ldflags "-X main.version=${v}" -o "${work}/mohurd-${v}" ./cmd/mohurd
+done
+chmod 0644 "${work}/mohurd-v0.0.1" "${work}/mohurd-v0.0.2"
+sudo touch /usr/local/bin/mohurd.previous
+sudo sh scripts/install.sh --binary="${work}/mohurd-v0.0.2" > "${work}/out" 2>&1 || { cat "${work}/out" >&2; fail 'the upgrade to a release failed'; }
+test "$(/usr/local/bin/mohurd version)" = v0.0.2 || fail 'the release is not installed'
+sudo test ! -e /usr/local/bin/mohurd.previous || fail 'the program an earlier upgrade kept is still there'
+wait_https
+installed="$(sudo sha256sum /usr/local/bin/mohurd)"
+expect_refusal "mohurd-v0.0.1 is v0.0.1, older than the installed v0.0.2, so nothing was changed. Mohur does not go back to an older release" --binary="${work}/mohurd-v0.0.1"
+test "$(sudo sha256sum /usr/local/bin/mohurd)" = "${installed}" || fail 'a refused older release replaced the program'
+sudo test ! -e /usr/local/bin/mohurd.new || fail 'the refused release was left beside the program'
+sudo systemctl is-active --quiet mohurd.service || fail 'mohurd stopped for a refused older release'
+sudo systemctl stop mohurd.service
+sudo install -m 0755 "${work}/mohurd-v0.0.1" /usr/local/bin/mohurd
+since="$(date '+%Y-%m-%d %H:%M:%S')"
+sudo systemctl start mohurd.service || true
+sleep 2
+if sudo systemctl is-active --quiet mohurd.service; then fail 'an older release started on data a newer one opened'; fi
+sudo journalctl -u mohurd.service --since "${since}" --no-pager -o cat > "${work}/older.log"
+grep -q "this server's data was last opened by Mohur v0.0.2, and this is v0.0.1, an older release, so nothing was changed" "${work}/older.log" \
+  || { cat "${work}/older.log" >&2; fail 'the older release did not say why it stopped'; }
+sudo systemctl stop mohurd.service
+sudo systemctl reset-failed mohurd.service
+sudo install -m 0755 "${work}/mohurd-v0.0.2" /usr/local/bin/mohurd
+sudo systemctl start mohurd.service
+wait_https
+
 # Copies made before now may predate the admin reset; the restores below
 # want one made after this restart.
 sudo rm -rf /var/lib/mohur/backups
@@ -130,13 +169,6 @@ sudo journalctl -u mohurd.service --no-pager -o cat | grep -q 'backup copy made'
 if sudo ls -A /var/lib/mohur/backups | grep -q '^\.mohur-partial-'; then fail 'a copy cut short is left'; fi
 
 echo '--- restore: only with sudo, only while mohurd is stopped, only a copy'
-wait_https() {
-  i=0
-  until test "$(curl_lab -o /dev/null -w '%{http_code}' "${url}/.well-known/mohur" 2>/dev/null)" = 200; do
-    i=$((i + 1)); test "${i}" -le 30 || fail 'mohurd did not serve its organization after a start'
-    sleep 1
-  done
-}
 doc="$(curl_lab "${url}/.well-known/mohur")"
 if /usr/local/bin/mohurd restore "${copy}" > "${work}/restore.out" 2>&1; then fail 'restore worked without sudo'; fi
 grep -q 'run it with sudo' "${work}/restore.out" || { cat "${work}/restore.out" >&2; fail 'restore without sudo did not say why'; }
@@ -160,7 +192,7 @@ grep -q 'The copy of CI LLC (ci.test), made [0-9]\{1,2\} [A-Z][a-z]* 20[0-9][0-9
 grep -q 'The database it replaced was read, so what was taken away since the copy stays away' "${work}/restore.out" || fail 'the restore on the same server did not read the database it replaced'
 if grep -q 'sudo mohurd reset-admin' "${work}/restore.out"; then fail 'an admin whose credentials did not change was asked for a reset'; fi
 check_mode /var/lib/mohur/mohur.db '600 mohur mohur'
-kept="$(sed -n 's/^The database it replaced is kept as a copy, \(\/var\/lib\/mohur\/backups\/mohur-[0-9]\{8\}T[0-9]\{6\}Z\.db\), which restore takes like any other\..*/\1/p' "${work}/restore.out")"
+kept="$(sed -n 's/^The database it replaced is kept as a copy, \(\/var\/lib\/mohur\/backups\/replaced-[0-9]\{8\}T[0-9]\{6\}Z\(-[0-9]\{1,2\}\)\{0,1\}\.db\), which restore takes like any other, until seven days from now\.$/\1/p' "${work}/restore.out")"
 test -n "${kept}" || fail 'the replaced database is not kept as a copy'
 check_mode "${kept}" '600 mohur mohur'
 if sudo sh -c 'ls /var/lib/mohur/mohur.db.?*' >/dev/null 2>&1; then fail 'the replaced database is kept beside the database'; fi
@@ -183,7 +215,7 @@ sudo install -m 0640 -o root -g mohur "${work}/kept.key" /etc/mohur/instance.key
 sudo /usr/local/bin/mohurd restore "${work}/kept.db" | tee "${work}/restore.out"
 grep -q 'could not be read (it holds no organization yet)' "${work}/restore.out" || fail 'the restore on a new server did not say it had nothing to compare'
 grep -q 'sudo mohurd reset-admin' "${work}/restore.out" || fail 'the restore on a new server did not ask for an admin reset'
-kept="$(sed -n 's/^The database it replaced could not be read as this organization.s, so it is kept as it was, as \(\/var\/lib\/mohur\/backups\/replaced-[0-9]\{8\}T[0-9]\{6\}Z\.db\), until seven days from now\.$/\1/p' "${work}/restore.out")"
+kept="$(sed -n 's/^The database it replaced could not be read as this organization.s, so it is kept as it was, as \(\/var\/lib\/mohur\/backups\/replaced-[0-9]\{8\}T[0-9]\{6\}Z\(-[0-9]\{1,2\}\)\{0,1\}\.db\), until seven days from now\.$/\1/p' "${work}/restore.out")"
 test -n "${kept}" || fail 'the new install'\''s database is not kept as it was'
 check_mode /var/lib/mohur/backups '700 mohur mohur'
 check_mode "${kept}" '600 mohur mohur'

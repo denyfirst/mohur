@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/denyfirst/mohur/internal/proto"
+	"github.com/denyfirst/mohur/internal/release"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -315,7 +316,16 @@ type Restored struct {
 // Every name in dir is reached through an os.Root, and a link where the
 // database, the files' folder or the copies' folder should be is refused:
 // dir belongs to the server's user, and Restore runs as root.
+//
+// Restore is RestoreRelease as a development build.
 func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
+	return RestoreRelease(copyPath, dir, keyFile, now, "")
+}
+
+// RestoreRelease is Restore as the release running. A release older than the
+// newest that opened the copy, or the database it would replace, is refused
+// with an *OlderError, and the copy put back keeps the newest of the three.
+func RestoreRelease(copyPath, dir, keyFile string, now time.Time, running string) (Restored, error) {
 	var r Restored
 	info, err := os.Stat(dir)
 	if err != nil {
@@ -387,12 +397,19 @@ func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 	if r.Org, r.Made, err = checkCopy(tmp, aead, sealing); err != nil {
 		return r, err
 	}
-	old, why, err := readReplaced(root, dir, aead, r.Org)
+	copyRelease := releaseIn(tmp)
+	if release.Newer(running, copyRelease) {
+		return r, &OlderError{What: "the copy holds data last opened by", Newest: copyRelease, Running: running}
+	}
+	old, why, replacedRelease, err := readReplaced(root, dir, aead, r.Org)
 	if err != nil {
 		return r, fmt.Errorf("the database it would replace could not be read, so nothing was changed: %w", err)
 	}
+	if release.Newer(running, replacedRelease) {
+		return r, &OlderError{What: "the database it would replace was last opened by", Newest: replacedRelease, Running: running}
+	}
 	r.Kept, r.Unread = old != nil, why
-	known, err := prepare(tmp, blobs, old, now, &r)
+	known, err := prepare(tmp, blobs, old, now, newest(copyRelease, replacedRelease, running), &r)
 	if err != nil {
 		return r, err
 	}
@@ -420,11 +437,11 @@ func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 // prepare makes the copy at path ready to put back (see Restore), with what
 // the replaced database old shows was taken away since, or with numbers moved
 // on when old is nil. It returns the files in transit the copy keeps.
-func prepare(path string, blobs *os.Root, old *replaced, now time.Time, r *Restored) (map[string]bool, error) {
+func prepare(path string, blobs *os.Root, old *replaced, now time.Time, last string, r *Restored) (map[string]bool, error) {
 	var known map[string]bool
 	err := guarded(func() error {
 		var err error
-		known, err = prepareCopy(path, blobs, old, now, r)
+		known, err = prepareCopy(path, blobs, old, now, last, r)
 		return err
 	})
 	if err != nil && !errors.Is(err, ErrNotACopy) {
@@ -433,7 +450,7 @@ func prepare(path string, blobs *os.Root, old *replaced, now time.Time, r *Resto
 	return known, err
 }
 
-func prepareCopy(path string, blobs *os.Root, old *replaced, now time.Time, r *Restored) (map[string]bool, error) {
+func prepareCopy(path string, blobs *os.Root, old *replaced, now time.Time, last string, r *Restored) (map[string]bool, error) {
 	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: time.Second})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNotACopy, err)
@@ -500,6 +517,13 @@ func prepareCopy(path string, blobs *os.Root, old *replaced, now time.Time, r *R
 		// Reset codes made before now no longer work: one spent since would.
 		if err := put(tx, bucketMeta, "restored", now.Unix()); err != nil {
 			return err
+		}
+		// The newest release that opened the copy, the database it replaces
+		// or ran this: no older one may open what is put back.
+		if last != "" {
+			if err := put(tx, bucketMeta, releaseKey, last); err != nil {
+				return err
+			}
 		}
 		all, err := allPeople(tx)
 		if err != nil {

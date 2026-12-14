@@ -32,12 +32,12 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/denyfirst/mohur/internal/discover"
+	"github.com/denyfirst/mohur/internal/release"
 	"github.com/denyfirst/mohur/internal/sshsig"
 )
 
@@ -71,9 +71,6 @@ var (
 	ErrNotVerified = errors.New("the release list GitHub served does not verify with denyfirst's release key: do not update")
 	ErrUnreadable  = errors.New("the release list could not be read")
 )
-
-// version is a release name: v, then three numbers of at most four digits.
-var version = regexp.MustCompile(`^v(\d{1,4})\.(\d{1,4})\.(\d{1,4})$`)
 
 // artifact is a release file whose name carries the version, matched whole.
 var artifact = regexp.MustCompile(`^mohurd_(v\d{1,4}\.\d{1,4}\.\d{1,4})_linux_(amd64|arm64)$`)
@@ -206,7 +203,7 @@ func ReadList(sums []byte) (Release, error) {
 		}
 		r.Version = a[1]
 	}
-	if !version.MatchString(r.Version) {
+	if !release.Is(r.Version) {
 		return Release{}, ErrUnreadable
 	}
 	return r, nil
@@ -292,40 +289,12 @@ func fetch(ctx context.Context, client *http.Client, raw string, limit int64) ([
 }
 
 // IsRelease reports whether v is a release name, not a development build.
-func IsRelease(v string) bool { return version.MatchString(v) }
+func IsRelease(v string) bool { return release.Is(v) }
 
 // Newer reports whether latest is a later release than running. A running
 // version that is not a release name is never behind: the page then shows
 // the latest and claims nothing.
-func Newer(running, latest string) bool {
-	a, okA := parse(running)
-	b, okB := parse(latest)
-	if !okA || !okB {
-		return false
-	}
-	for i := range a {
-		if b[i] != a[i] {
-			return b[i] > a[i]
-		}
-	}
-	return false
-}
-
-func parse(v string) ([3]int, bool) {
-	m := version.FindStringSubmatch(v)
-	if m == nil {
-		return [3]int{}, false
-	}
-	var out [3]int
-	for i := range out {
-		n, err := strconv.Atoi(m[i+1])
-		if err != nil {
-			return [3]int{}, false
-		}
-		out[i] = n
-	}
-	return out, true
-}
+func Newer(running, latest string) bool { return release.Newer(running, latest) }
 
 // Settings keeps whether to check daily.
 type Settings interface {

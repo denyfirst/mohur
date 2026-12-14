@@ -15,6 +15,10 @@ real change happened. Prefer removing a feature to adding a step.
   key is refused, and a partner's key never changes without an admin's accept.
 - Security changes need success, refusal, malformed-input and abuse tests.
   Break the code on purpose and show the tests catch it, then restore it.
+- Mohur never goes back to an older release, and an upgrade goes straight to
+  the latest, past any between. A change to what the server stores migrates,
+  when the database opens, from what every older release wrote, and never
+  assumes the releases between ran.
 - Everything in the repository is in English.
 
 Branches are `topic/mohur-<purpose>-<YYYY-MM-DD>` from `main`. Stage explicit

@@ -372,13 +372,19 @@ func TestUpgradeInstallsOnlyAVerifiedNewerBuild(t *testing.T) {
 	h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": []byte("new build"), "mohurd_v0.2.0_linux_arm64": []byte("arm build")})
 	c := h.checker(pub)
 
+	// Nothing older is kept, and what an earlier upgrade kept goes.
 	u := newUpgrade(t)
+	if err := os.WriteFile(u.exe+".previous", []byte("older build"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := u.run(c, "v0.1.0", "amd64"); err != nil {
 		t.Fatal(err)
 	}
-	prev, _ := os.ReadFile(u.exe + ".previous")
-	if u.binary(t) != "new build" || string(prev) != "old build" || !slices.Equal(u.restarted, u.units) {
-		t.Fatalf("binary %q, previous %q, restarted %v", u.binary(t), prev, u.restarted)
+	if u.binary(t) != "new build" || !slices.Equal(u.restarted, u.units) {
+		t.Fatalf("binary %q, restarted %v", u.binary(t), u.restarted)
+	}
+	if left, _ := filepath.Glob(u.exe + "?*"); len(left) != 0 {
+		t.Fatalf("left beside the binary: %v", left)
 	}
 	if _, err := os.Stat(u.exe + ".new"); !os.IsNotExist(err) {
 		t.Fatal("the download was left beside the binary")
@@ -450,20 +456,42 @@ func TestUpgradeRefusesAnythingItCannotVerify(t *testing.T) {
 	}
 }
 
-func TestAnUpgradeThatDoesNotStartIsRolledBack(t *testing.T) {
+// An upgrade goes straight to the latest release, past the ones between.
+func TestAnUpgradeGoesStraightToTheLatest(t *testing.T) {
 	h := newHost(t)
 	pub, priv := newKey(t)
-	h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": []byte("broken build")})
+	h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": []byte("second build")})
+	h.publish(priv, "v0.3.0", map[string][]byte{"mohurd_v0.3.0_linux_amd64": []byte("third build")})
+	u := newUpgrade(t)
+	if err := u.run(h.checker(pub), "v0.1.0", "amd64"); err != nil || u.binary(t) != "third build" {
+		t.Fatalf("from v0.1.0: %v, %q", err, u.binary(t))
+	}
+	if n := h.hit("/download/v0.2.0/mohurd_v0.2.0_linux_amd64"); n != 0 {
+		t.Fatalf("the release between was downloaded %d times", n)
+	}
+}
+
+// A release that does not start is not rolled back: Mohur never goes back to
+// an older release. The message says where to see why.
+func TestAnUpgradeThatDoesNotStartIsNotRolledBack(t *testing.T) {
+	h := newHost(t)
+	pub, priv := newKey(t)
+	h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": []byte("new build")})
 	u := newUpgrade(t)
 	u.active = false
 	err := u.run(h.checker(pub), "v0.1.0", "amd64")
-	if err == nil || !strings.Contains(err.Error(), "previous version is back") {
-		t.Fatalf("a build that did not start: %v", err)
+	if err == nil {
+		t.Fatal("a service that did not start was not reported")
 	}
-	if u.binary(t) != "old build" {
-		t.Fatalf("the old binary is not back: %q", u.binary(t))
+	for _, want := range []string{"v0.2.0 is installed, and mohurd.service did not start with it.", "Mohur does not go back to an older release", "journalctl -u mohurd.service -n 50", "systemctl start mohurd.service"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the report lacks %q: %v", want, err)
+		}
 	}
-	if len(u.restarted) != 4 {
-		t.Fatalf("restarted %v, want each unit twice (new, then old)", u.restarted)
+	if u.binary(t) != "new build" || !slices.Equal(u.restarted, u.units) {
+		t.Fatalf("binary %q, restarted %v: the old one was put back", u.binary(t), u.restarted)
+	}
+	if left, _ := filepath.Glob(u.exe + "?*"); len(left) != 0 {
+		t.Fatalf("left beside the binary: %v", left)
 	}
 }

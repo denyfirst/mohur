@@ -38,8 +38,10 @@ const (
 // CopyName is the name of a copy made at t.
 func CopyName(t time.Time) string { return "mohur-" + t.UTC().Format(nameStamp) + ".db" }
 
-// ReplacedName is the name a restore at t gives the database it replaced when
-// that could not be read as this organization's, kept as it was.
+// ReplacedName is the name a restore at t gives the database it replaced: a
+// sealed copy when it is read as this organization's, else the database as
+// it was. It is never a daily copy's name; restores in one second add -2, -3
+// and on.
 func ReplacedName(t time.Time) string { return "replaced-" + t.UTC().Format(nameStamp) + ".db" }
 
 const (

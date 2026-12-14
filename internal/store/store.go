@@ -22,6 +22,8 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/denyfirst/mohur/internal/release"
 )
 
 var (
@@ -70,9 +72,16 @@ type Store struct {
 	clock atomic.Pointer[func() time.Time]
 }
 
-// Open opens or creates the database in dir. keyFile holds the 32-byte
-// instance key; it is created with owner-only permissions if missing.
-func Open(dir, keyFile string) (*Store, error) {
+// Open opens or creates the database in dir, as a development build: it
+// neither checks nor moves on the newest release that opened it.
+func Open(dir, keyFile string) (*Store, error) { return OpenRelease(dir, keyFile, "") }
+
+// OpenRelease opens or creates the database in dir as the release running.
+// keyFile holds the 32-byte instance key; it is created with owner-only
+// permissions if missing. A release older than the newest that opened the
+// database is refused with an *OlderError, before anything is written; a
+// newer one is kept as the newest.
+func OpenRelease(dir, keyFile, running string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -112,8 +121,17 @@ func Open(dir, keyFile string) (*Store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
+		last := newestRelease(tx)
+		if release.Newer(running, last) {
+			return &OlderError{What: "this server's data was last opened by", Newest: last, Running: running}
+		}
 		for _, b := range allBuckets {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
+				return err
+			}
+		}
+		if v := newest(last, running); v != last {
+			if err := put(tx, bucketMeta, releaseKey, v); err != nil {
 				return err
 			}
 		}

@@ -108,8 +108,8 @@ func TestRestoreSaysWhatItDidAndWhatToDoNext(t *testing.T) {
 	if err := run(copyPath, keyFile); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"The copy of Alpha LLC (alpha.e2e.test), made 3 December 2026 at 10:15 UTC, is back in place.", "The database it replaced is kept as a copy, " + filepath.Join(dir, "backups", "mohur-"),
-		"which restore takes like any other. It goes with the other copies, seven days from now.",
+	for _, want := range []string{"The copy of Alpha LLC (alpha.e2e.test), made 3 December 2026 at 10:15 UTC, is back in place.", "The database it replaced is kept as a copy, " + filepath.Join(dir, "backups", "replaced-"),
+		"which restore takes like any other, until seven days from now.",
 		"sudo systemctl start mohurd", "The database it replaced was read, so what was taken away since the copy stays away",
 		"Device numbers go on from where they were", "Reset codes made before now do not work."} {
 		if !strings.Contains(out.String(), want) {

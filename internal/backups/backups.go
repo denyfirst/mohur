@@ -48,9 +48,10 @@ const (
 
 var (
 	copyName = regexp.MustCompile(`^mohur-([0-9]{8}T[0-9]{6}Z)\.db$`)
-	// replacedName is a database a restore replaced and could not read as
-	// this organization's, kept as it was (see store.Restore).
-	replacedName = regexp.MustCompile(`^replaced-([0-9]{8}T[0-9]{6}Z)\.db$`)
+	// replacedName is a database a restore replaced, kept as a sealed copy or
+	// as it was (see store.Restore). It is none of the daily copies. Restores
+	// in one second add -2 to -99.
+	replacedName = regexp.MustCompile(`^replaced-([0-9]{8}T[0-9]{6}Z)(?:-[1-9][0-9]?)?\.db$`)
 )
 
 // Copy is one copy in the folder.

@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/denyfirst/mohur/internal/proto"
@@ -101,36 +103,38 @@ var errNoOrg = fmt.Errorf("%w: it holds no organization", ErrNotACopy)
 // a whole database of the organization org opened with this instance key. It
 // reads a copy of the file, checked as a copy is. Otherwise it returns nil and
 // why the database is not read; an error means nothing could be decided, such
-// as a full disk.
-func readReplaced(root *os.Root, dir string, aead cipher.AEAD, org Org) (*replaced, string, error) {
+// as a full disk. It also returns the newest release that opened the
+// database, whoever's it is, when that can be read.
+func readReplaced(root *os.Root, dir string, aead cipher.AEAD, org Org) (*replaced, string, string, error) {
 	if _, err := root.Lstat("mohur.db"); errors.Is(err, os.ErrNotExist) {
-		return nil, "there was none", nil
+		return nil, "there was none", "", nil
 	} else if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	name := ".mohur-replaced-" + hex.EncodeToString(random)
 	defer func() { _ = root.Remove(name) }()
 	if err := copyWithin(root, "mohur.db", name); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	path := filepath.Join(dir, name)
+	last := releaseIn(path)
 	o, _, err := checkFile(path, aead, nil, false)
 	switch {
 	case errors.Is(err, ErrOtherKey):
-		return nil, "it opens only with another instance key", nil
+		return nil, "it opens only with another instance key", last, nil
 	case errors.Is(err, errNoOrg):
-		return nil, "it holds no organization yet", nil
+		return nil, "it holds no organization yet", last, nil
 	case errors.Is(err, ErrNotACopy):
-		return nil, "it is damaged", nil
+		return nil, "it is damaged", last, nil
 	case err != nil:
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if o.Domain != org.Domain || !bytes.Equal(o.Pub, org.Pub) {
-		return nil, "it is another organization's, " + o.Domain, nil
+		return nil, "it is another organization's, " + o.Domain, last, nil
 	}
 	var old *replaced
 	err = guarded(func() error {
@@ -139,9 +143,9 @@ func readReplaced(root *os.Root, dir string, aead cipher.AEAD, org Org) (*replac
 		return err
 	})
 	if err != nil {
-		return nil, "it is damaged", nil
+		return nil, "it is damaged", last, nil
 	}
-	return old, "", nil
+	return old, "", last, nil
 }
 
 func loadReplaced(path string) (*replaced, error) {
@@ -528,9 +532,11 @@ func sortedKeys[V any](m map[string]V) []string {
 // keepReplaced keeps the database a copy is about to replace in the folder of
 // copies, so the restore can be undone, and what that database holds goes
 // within seven days, as from any copy. One read as this organization's
-// becomes a sealed copy made now, which restore takes back. Any other is kept
-// as it was, as ReplacedName(now), which the backups service removes seven
-// days on. It returns where it is kept, and whether that is a copy.
+// becomes a sealed copy made now, which restore takes back; any other is kept
+// as it was. Either is named for now by linkReplaced, never a daily copy's
+// name, which a copy made in the same second holds, and the backups service
+// removes it seven days on. It returns where it is kept, and whether that is
+// a copy.
 func keepReplaced(root *os.Root, dir string, read bool, aead cipher.AEAD, sealing []byte, now time.Time) (string, bool, error) {
 	folder, err := copiesFolder(root)
 	if err != nil {
@@ -538,8 +544,8 @@ func keepReplaced(root *os.Root, dir string, read bool, aead cipher.AEAD, sealin
 	}
 	defer folder.Close()
 	if !read {
-		name := ReplacedName(now)
-		if err := root.Link("mohur.db", filepath.Join(CopiesFolder, name)); err != nil {
+		name, err := linkReplaced(func(name string) error { return root.Link("mohur.db", filepath.Join(CopiesFolder, name)) }, now)
+		if err != nil {
 			return "", false, err
 		}
 		syncDir(folder)
@@ -576,13 +582,34 @@ func keepReplaced(root *os.Root, dir string, read bool, aead cipher.AEAD, sealin
 	if err := ownLike(folder, partial); err != nil {
 		return "", false, err
 	}
-	name := CopyName(now)
-	if err := folder.Link(partial, name); err != nil {
+	name, err := linkReplaced(func(name string) error { return folder.Link(partial, name) }, now)
+	if err != nil {
 		return "", false, err
 	}
 	syncDir(folder)
 	return filepath.Join(dir, CopiesFolder, name), true, nil
 }
+
+// linkReplaced links the database a restore at now replaced to the first
+// free name for it: ReplacedName(now), then with -2, -3 and on, so restores
+// in one second each keep theirs. A link never replaces a file.
+func linkReplaced(link func(name string) error, now time.Time) (string, error) {
+	base := strings.TrimSuffix(ReplacedName(now), ".db")
+	for i := 1; i <= maxReplaced; i++ {
+		name := base + ".db"
+		if i > 1 {
+			name = fmt.Sprintf("%s-%d.db", base, i)
+		}
+		err := link(name)
+		if !errors.Is(err, fs.ErrExist) {
+			return name, err
+		}
+	}
+	return "", fmt.Errorf("%s.db and the next %d names are taken", base, maxReplaced-1)
+}
+
+// maxReplaced is how many restores in one second keep what they replaced.
+const maxReplaced = 99
 
 // makeKept makes the copy of a replaced database. Tests only change it.
 var makeKept = makeCopy
