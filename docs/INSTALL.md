@@ -235,7 +235,9 @@ Those copies are on the server's own disk. To survive the loss of the server:
   longer than seven days keeps what was deleted longer too.
 - Copy `/etc/mohur/instance.key` once, and keep it apart from the copies: on
   an offline drive, or in a password manager that keeps files. A copy can be
-  put back only with this key.
+  put back only with this key. Without it, `mohurd` does not start on this
+  data either: it makes a key only for a new database, and
+  `journalctl -u mohurd` says which key to put back.
 
 Whoever can change the copies on that other machine, but has not the instance
 key, cannot change what one holds without `restore` refusing it: no invite or
