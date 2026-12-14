@@ -249,9 +249,12 @@ type Restored struct {
 	Org Org
 	// Made is when the copy was made, as its seal says.
 	Made time.Time
-	// Before is where the database the copy replaced is kept; empty when
-	// there was none.
-	Before string
+	// Before is where the database the copy replaced is kept, in the folder
+	// of copies; empty when there was none. BeforeCopy is whether it is kept
+	// as a sealed copy, which restore takes back: it is when it was read as
+	// this organization's.
+	Before     string
+	BeforeCopy bool
 	// PreKeys is how many one-time prekeys were dropped.
 	PreKeys int
 	// Gone is how many files in transit the copy knew that are no longer
@@ -293,8 +296,10 @@ type Restored struct {
 // Restore puts a copy back as the database in dir, while mohurd is stopped.
 // keyFile is the instance key the server uses; the copy must open with it.
 //
-// The database it replaces is kept beside it, renamed, and what was taken
-// away since the copy stays away (see restore.go). In the copy put back:
+// The database it replaces is kept with the copies, as a copy when it is
+// read as this organization's, for seven days (see keepReplaced), and what
+// was taken away since the copy stays away (see restore.go). In the copy put
+// back:
 //   - One-time prekeys are dropped. Apps may have used some of them since
 //     the copy was made, and a prekey must not be handed out twice. Apps
 //     upload new ones when they next connect; until then, sessions start
@@ -308,8 +313,8 @@ type Restored struct {
 // them as duplicates.
 //
 // Every name in dir is reached through an os.Root, and a link where the
-// database or the files' folder should be is refused: dir belongs to the
-// server's user, and Restore runs as root.
+// database, the files' folder or the copies' folder should be is refused:
+// dir belongs to the server's user, and Restore runs as root.
 func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 	var r Restored
 	info, err := os.Stat(dir)
@@ -338,7 +343,7 @@ func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 	if err != nil {
 		return r, err
 	}
-	for _, name := range []string{"mohur.db", "blobs"} {
+	for _, name := range []string{"mohur.db", "blobs", CopiesFolder} {
 		info, err := root.Lstat(name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -346,7 +351,7 @@ func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 		if err != nil {
 			return r, err
 		}
-		if info.Mode()&os.ModeSymlink != 0 || (name == "mohur.db") != info.Mode().IsRegular() || (name == "blobs") != info.IsDir() {
+		if info.Mode()&os.ModeSymlink != 0 || (name == "mohur.db") != info.Mode().IsRegular() || (name != "mohur.db") != info.IsDir() {
 			return r, fmt.Errorf("%s in %s is a link or not what it should be, so nothing was changed. Find out what made it, move it away, and run this again", name, dir)
 		}
 	}
@@ -396,13 +401,11 @@ func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 	}
 
 	if _, err := root.Lstat("mohur.db"); err == nil {
-		before := "mohur.db.before-restore-" + now.UTC().Format("20060102T150405Z")
-		// A second name for the database it replaces, so there is never a
-		// moment without a mohur.db.
-		if err := root.Link("mohur.db", before); err != nil {
-			return r, err
+		// Kept before it is replaced; the rename below leaves no moment
+		// without a mohur.db.
+		if r.Before, r.BeforeCopy, err = keepReplaced(root, dir, old != nil, aead, sealing, now); err != nil {
+			return r, fmt.Errorf("the database it would replace could not be kept, so nothing was changed: %w", err)
 		}
-		r.Before = filepath.Join(dir, before)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return r, err
 	}

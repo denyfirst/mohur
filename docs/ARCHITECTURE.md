@@ -294,7 +294,7 @@ page shows them: messages and files no one collected are dropped after 30
 days, including the time a message waited for a partner that could not be
 reached, and handled reports after 90 days, both by the sweep the server runs
 every ten minutes; the newest seven daily copies of the database are kept,
-and departures are kept for good.
+for seven days at most, and departures are kept for good.
 
 Deleting is housekeeping, not a guarantee: whoever saw a message could have
 copied it, and a saved file stays where it was saved.
@@ -608,7 +608,8 @@ device ids so that more devices can come later without a new protocol.
 ## Backups
 
 Once setup is done, `mohurd` copies its database every day into `backups` in
-its data directory and keeps the newest seven. A copy is made with bbolt's
+its data directory and keeps the newest seven, for seven days at most. A copy
+is made with bbolt's
 `Compact` into a new file, in one read transaction, so the server keeps
 working while it is written. Only records are written, never the pages they
 were deleted from, so what is deleted is in no later copy. On 64-bit Linux the
@@ -621,6 +622,15 @@ folder is opened as an `os.Root`, so a link in its place is refused. A copy
 is not made when it would leave less free room than the database's size and
 512 MiB, so the database can always grow. The Server page shows the newest
 copy and why the last attempt failed, and never waits for a copy being made.
+
+What is deleted from the server stays in copies for seven days at most, so
+what goes is decided by the names' times on every attempt, one that makes no
+copy too, and every hour while no copy is due: a copy named seven days ago or
+more goes, and so do copies past the newest seven. Copies named after now,
+made while the clock ran ahead, do not count, and the Server page shows them
+apart; once a copy is named before now they go, since they would otherwise
+outlast seven days and, as the newest, have every new copy removed. Until
+then they are the only copies, and stay.
 
 A copy holds the sealed secrets as sealed as the database does; it is of use
 only with the instance key, which the operator keeps apart. Files in transit
@@ -688,6 +698,12 @@ in transit that are gone are forgotten, and files the copy does not know are
 removed after the swap. The copy may hold an older
 signed pair: the server tells each app which pair it holds, and an app whose
 current pair is newer gives it back within a minute. The database it replaces
-keeps a second name, `mohur.db.before-restore-TIME`, made by a link before the
-rename, so there is never a moment without a database. A refused restore
-changes nothing.
+is kept with the copies, so the restore can be undone and what that database
+holds goes within seven days, as from any copy. One read as this
+organization's becomes a sealed copy named for the restore, made as the
+server makes copies, from a copy of the file, through the folder's `os.Root`;
+restore takes it like any other, and what was taken away since stays away.
+Any other is kept as it was, by a link, as `replaced-TIME.db`, and goes seven
+days on. Either is kept before the rename, which leaves no moment without a
+database. A link where the copies' folder should be is refused like the
+others. A refused restore changes nothing.

@@ -24,7 +24,7 @@
   check an admin turns on, whether a newer signed release is out;
   `sudo mohurd upgrade` installs it. The server copies its database every
   day, sealed with a key from its instance key, and keeps the newest seven,
-  which the Server page shows;
+  for seven days at most, which the Server page shows;
   `sudo mohurd restore` puts one back. An app its server does not know after
   that, or one that was removed, offers Join again: it keeps its
   conversations for a new invite or code from the same organization. The
@@ -289,24 +289,31 @@
   never replaces a copy, never goes through a link or into a file in the
   folder's place, and is not made when the disk would be left too full; one
   that does not check out, or was cut short, is removed; the newest seven
-  stay and other files are left alone. A copy holds no record deleted
-  before it was made, a write never waits for one being made (on 64-bit
-  Linux), and the Server page never waits for one either. A copy changed
+  stay, for seven days at most, also while no copy can be made and every
+  hour while none is due; copies named after now do not count, are shown
+  apart and go once a copy is made with the clock right, staying while
+  they are the only ones; other files are left alone. The database a
+  restore replaces is kept with the copies: as a sealed copy that restore
+  takes like any other when it is this organization's, else as it was, as
+  replaced-TIME.db, gone seven days on; a link in place of the copies'
+  folder is refused. A copy holds no record deleted before it was made, a
+  write never waits for one being made (on 64-bit Linux), and the Server
+  page never waits for one either. A copy changed
   after the server made it is refused: an invite or a bucket added, a
   person changed, removed or moved, a sequence moved, an older time, or a
   seal made with another key; and one with no seal, a seal cut short, with
   no time, that is not one, that is a bucket, or with more beside it or a
   sequence, is no copy. After an upgrade, a copy with no seal is replaced at
   once. `restore` says when the copy was made, from its seal. Only a whole
-  copy of a set-up Mohur database is put back: an empty, random, cut-short or damaged file, a
-  damaged meta page, meta pages without a page size, a freelist that is
-  damaged, cut short or counts past its pages, a damaged root page, a bucket
-  that points past the end of the file, a database before setup, a folder
-  and a link are refused, without a crash and without a file left open.
+  copy of a set-up Mohur database is put back: an empty, random, cut-short
+  or damaged file, a damaged meta page, meta pages without a page size, a
+  freelist that is damaged, cut short or counts past its pages, a damaged
+  root page, a bucket that points past the end of the file, a database
+  before setup, a folder and a link are refused, without a crash and without a file left open.
   `mohurd restore` refuses without sudo, while `mohurd` runs, for another
   server's copy and without the instance key, and for a link where the
-  database or the files' folder should be, and then changes nothing; it
-  keeps the database it replaces, drops one-time prekeys and keeps files in
+  database, the files' folder or the copies' folder should be, and then
+  changes nothing; it keeps the database it replaces, drops one-time prekeys and keeps files in
   transit in step with the records. What was taken away since the copy stays
   away when the database it replaces can be read: people who left, devices
   removed, invites withdrawn, partners disconnected or no longer chosen,

@@ -67,7 +67,7 @@ func run() error {
 	)
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
-		fmt.Fprint(out, "Usage: mohurd [options]\n       mohurd reset-admin [-instance-key file]\n       mohurd upgrade\n       mohurd restore [-data dir] [-instance-key file] COPY\n       mohurd version\n\nreset-admin prints a one-time code that lets the admin set a new password\nand authenticator, while the server keeps running.\n\nupgrade installs the latest signed release, as root, after checking its\nsignature and hash, and restarts mohurd; the previous binary is kept.\n\nThe running server copies its database to the backups folder in -data\nevery day and keeps the newest 7. restore puts one back, as root, while\nmohurd is stopped; the database it replaces is kept beside it.\n\nOptions:\n")
+		fmt.Fprint(out, "Usage: mohurd [options]\n       mohurd reset-admin [-instance-key file]\n       mohurd upgrade\n       mohurd restore [-data dir] [-instance-key file] COPY\n       mohurd version\n\nreset-admin prints a one-time code that lets the admin set a new password\nand authenticator, while the server keeps running.\n\nupgrade installs the latest signed release, as root, after checking its\nsignature and hash, and restarts mohurd; the previous binary is kept.\n\nThe running server copies its database to the backups folder in -data\nevery day and keeps the newest 7, for 7 days at most. restore puts one\nback, as root, while mohurd is stopped; the database it replaces is kept\nwith the copies.\n\nOptions:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -242,7 +242,7 @@ func resetAdmin(args []string) error {
 
 // restore puts a copy of the database back while mohurd is stopped. The copy
 // is checked first, with the instance key the server uses, and the database
-// it replaces is kept beside it.
+// it replaces is kept with the copies.
 func restore(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	dataDir := fs.String("data", "/var/lib/mohur", "the data directory the server uses")
@@ -281,8 +281,11 @@ func restoreReport(r store.Restored) string {
 	list := func(names []string) string { return strings.Join(names, ", ") }
 	line("")
 	line("The copy of %s (%s), made %s, is back in place.", r.Org.Name, r.Org.Domain, r.Made.UTC().Format("2 January 2006 at 15:04 UTC"))
-	if r.Before != "" {
-		line("The database it replaced is kept as %s.", r.Before)
+	switch {
+	case r.BeforeCopy:
+		line("The database it replaced is kept as a copy, %s, which restore takes like any other. It goes with the other copies, seven days from now.", r.Before)
+	case r.Before != "":
+		line("The database it replaced could not be read as this organization's, so it is kept as it was, as %s, until seven days from now.", r.Before)
 	}
 	line("")
 	if r.Kept {
