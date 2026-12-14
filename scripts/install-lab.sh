@@ -192,7 +192,7 @@ grep -q 'The copy of CI LLC (ci.test), made [0-9]\{1,2\} [A-Z][a-z]* 20[0-9][0-9
 grep -q 'The database it replaced was read, so what was taken away since the copy stays away' "${work}/restore.out" || fail 'the restore on the same server did not read the database it replaced'
 if grep -q 'sudo mohurd reset-admin' "${work}/restore.out"; then fail 'an admin whose credentials did not change was asked for a reset'; fi
 check_mode /var/lib/mohur/mohur.db '600 mohur mohur'
-kept="$(sed -n 's/^The database it replaced is kept as a copy, \(\/var\/lib\/mohur\/backups\/mohur-[0-9]\{8\}T[0-9]\{6\}Z\.db\), which restore takes like any other\..*/\1/p' "${work}/restore.out")"
+kept="$(sed -n 's/^The database it replaced is kept as a copy, \(\/var\/lib\/mohur\/backups\/replaced-[0-9]\{8\}T[0-9]\{6\}Z\(-[0-9]\{1,2\}\)\{0,1\}\.db\), which restore takes like any other, until seven days from now\.$/\1/p' "${work}/restore.out")"
 test -n "${kept}" || fail 'the replaced database is not kept as a copy'
 check_mode "${kept}" '600 mohur mohur'
 if sudo sh -c 'ls /var/lib/mohur/mohur.db.?*' >/dev/null 2>&1; then fail 'the replaced database is kept beside the database'; fi
@@ -215,7 +215,7 @@ sudo install -m 0640 -o root -g mohur "${work}/kept.key" /etc/mohur/instance.key
 sudo /usr/local/bin/mohurd restore "${work}/kept.db" | tee "${work}/restore.out"
 grep -q 'could not be read (it holds no organization yet)' "${work}/restore.out" || fail 'the restore on a new server did not say it had nothing to compare'
 grep -q 'sudo mohurd reset-admin' "${work}/restore.out" || fail 'the restore on a new server did not ask for an admin reset'
-kept="$(sed -n 's/^The database it replaced could not be read as this organization.s, so it is kept as it was, as \(\/var\/lib\/mohur\/backups\/replaced-[0-9]\{8\}T[0-9]\{6\}Z\.db\), until seven days from now\.$/\1/p' "${work}/restore.out")"
+kept="$(sed -n 's/^The database it replaced could not be read as this organization.s, so it is kept as it was, as \(\/var\/lib\/mohur\/backups\/replaced-[0-9]\{8\}T[0-9]\{6\}Z\(-[0-9]\{1,2\}\)\{0,1\}\.db\), until seven days from now\.$/\1/p' "${work}/restore.out")"
 test -n "${kept}" || fail 'the new install'\''s database is not kept as it was'
 check_mode /var/lib/mohur/backups '700 mohur mohur'
 check_mode "${kept}" '600 mohur mohur'

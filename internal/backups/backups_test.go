@@ -475,8 +475,10 @@ func TestADatabaseARestoreReplacedGoesAfterSevenDays(t *testing.T) {
 	l := newLab(t, true)
 	l.mustMake(t)
 	replaced := filepath.Join(l.Dir(), store.ReplacedName(start))
+	second := strings.TrimSuffix(replaced, ".db") + "-2.db"
 	notes := filepath.Join(l.Dir(), "replaced-notes.db")
-	for _, p := range []string{replaced, notes} {
+	third := strings.TrimSuffix(replaced, ".db") + "-100.db"
+	for _, p := range []string{replaced, second, notes, third} {
 		if err := os.WriteFile(p, []byte("kept as it was"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -492,12 +494,14 @@ func TestADatabaseARestoreReplacedGoesAfterSevenDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.mustMake(t)
-	for _, p := range []string{replaced, ahead} {
+	for _, p := range []string{replaced, second, ahead} {
 		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s is kept: %v", filepath.Base(p), err)
 		}
 	}
-	if _, err := os.Stat(notes); err != nil {
-		t.Fatalf("a file that is not a replaced database went: %v", err)
+	for _, p := range []string{notes, third} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s, not a replaced database, went: %v", filepath.Base(p), err)
+		}
 	}
 }

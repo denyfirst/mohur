@@ -289,7 +289,7 @@ func restoreReport(r store.Restored) string {
 	line("The copy of %s (%s), made %s, is back in place.", r.Org.Name, r.Org.Domain, r.Made.UTC().Format("2 January 2006 at 15:04 UTC"))
 	switch {
 	case r.BeforeCopy:
-		line("The database it replaced is kept as a copy, %s, which restore takes like any other. It goes with the other copies, seven days from now.", r.Before)
+		line("The database it replaced is kept as a copy, %s, which restore takes like any other, until seven days from now.", r.Before)
 	case r.Before != "":
 		line("The database it replaced could not be read as this organization's, so it is kept as it was, as %s, until seven days from now.", r.Before)
 	}

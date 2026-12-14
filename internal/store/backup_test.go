@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"os"
 	"path/filepath"
@@ -253,7 +254,7 @@ func TestRestorePutsTheCopyBackAndKeepsTheDatabaseItReplaced(t *testing.T) {
 	if r.Org.Domain != "alpha.e2e.test" || r.PreKeys != 7 || r.Gone != 1 || r.Unknown != 1 {
 		t.Fatalf("restored %+v", r)
 	}
-	if want := filepath.Join(dir, "backups", "mohur-20261203T120000Z.db"); r.Before != want || !r.BeforeCopy {
+	if want := filepath.Join(dir, "backups", "replaced-20261203T120000Z.db"); r.Before != want || !r.BeforeCopy {
 		t.Fatalf("the replaced database is kept as %q (a copy: %v), want the copy %q", r.Before, r.BeforeCopy, want)
 	}
 	if !r.Made.Equal(copyMade) {
@@ -424,6 +425,20 @@ func TestRestoreReplacesAMissingOrDamagedDatabase(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		if info, err := os.Stat(r.Before); err != nil || info.Mode() != 0o600 {
 			t.Fatalf("the damaged database is kept as %v: %v", info.Mode(), err)
+		}
+	}
+	// Damaged again, and put back in the same second: each is kept.
+	if err := os.WriteFile(live, []byte("damaged again"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first := r.Before
+	r, err = Restore(good, dir, keyFile, now)
+	if want := filepath.Join(dir, "backups", "replaced-20261203T120000Z-2.db"); err != nil || r.Before != want || r.BeforeCopy {
+		t.Fatalf("over a database damaged again: %v, %v; want it kept as %s", r.Before, err, want)
+	}
+	for path, want := range map[string]string{first: "damaged beyond opening", r.Before: "damaged again"} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != want {
+			t.Fatalf("%s holds %q, %v", filepath.Base(path), b, err)
 		}
 	}
 	if err := os.Remove(live); err != nil {
@@ -620,8 +635,61 @@ func TestTheReplacedDatabaseIsACopyLikeAnyOther(t *testing.T) {
 	if _, err := back.Person("murad"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("murad, whom the first restore left out, came back: %v", err)
 	}
-	if copies, _ := filepath.Glob(filepath.Join(dir, "backups", "mohur-*.db")); len(copies) != 2 {
+	if copies, _ := filepath.Glob(filepath.Join(dir, "backups", "replaced-*.db")); len(copies) != 2 {
 		t.Fatalf("the copies kept: %v", copies)
+	}
+	assertNoTemporaryFiles(t, dir)
+}
+
+// A restore in the second the server made a daily copy keeps the database it
+// replaces beside that copy, and leaves the copy alone.
+func TestARestoreInTheSecondOfADailyCopyKeepsBoth(t *testing.T) {
+	s, keyFile, _ := setUpAdmin(t, "a long enough admin password")
+	dir := filepath.Dir(keyFile)
+	copyPath := writeCopy(t, s)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 14, 9, 2, 52, 0, time.UTC)
+	daily := filepath.Join(dir, "backups", CopyName(at))
+	if err := os.MkdirAll(filepath.Dir(daily), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(daily, []byte("the daily copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Restore(copyPath, dir, keyFile, at)
+	if err != nil || !r.BeforeCopy || r.Before == daily {
+		t.Fatalf("a restore in the second of a daily copy: %+v, %v", r, err)
+	}
+	if b, err := os.ReadFile(daily); err != nil || string(b) != "the daily copy" {
+		t.Fatalf("the daily copy changed: %q, %v", b, err)
+	}
+
+	// Another restore in the same second keeps its own.
+	again, err := Restore(copyPath, dir, keyFile, at)
+	if want := filepath.Join(dir, "backups", "replaced-20261214T090252Z-2.db"); err != nil || again.Before != want || !again.BeforeCopy {
+		t.Fatalf("a second restore in the second: %v, %v; want %s", again.Before, err, want)
+	}
+	if _, err := os.Stat(r.Before); err != nil {
+		t.Fatalf("the first restore's is gone: %v", err)
+	}
+
+	// With every name for the second taken, nothing changes.
+	for i := 3; i <= 99; i++ {
+		if err := os.WriteFile(filepath.Join(dir, "backups", fmt.Sprintf("replaced-20261214T090252Z-%d.db", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live, err := os.ReadFile(filepath.Join(dir, "mohur.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Restore(copyPath, dir, keyFile, at); err == nil || !strings.Contains(err.Error(), "could not be kept, so nothing was changed: replaced-20261214T090252Z.db and the next 98 names are taken") {
+		t.Fatalf("a restore with every name taken: %v", err)
+	}
+	if after, err := os.ReadFile(filepath.Join(dir, "mohur.db")); err != nil || !bytes.Equal(after, live) {
+		t.Fatalf("the database changed: %v", err)
 	}
 	assertNoTemporaryFiles(t, dir)
 }
