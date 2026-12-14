@@ -611,7 +611,13 @@ device ids so that more devices can come later without a new protocol.
 
 - `mohurd` keeps one bbolt file. The organization key, the TOTP seeds and the
   Let's Encrypt account key and certificates are sealed with an instance key
-  that lives in a separate root-only file.
+  that lives in a separate root-only file. The key is made only with a new
+  database. Before `mohurd` opens one that exists, it checks that the key
+  opens what the database holds sealed: the organization key, an admin's
+  seed or a certificate record, one being enough, so damage to another does
+  not stop the server. A key that is missing, or opens none of them, stops it
+  before anything is written, and it says which key to put back; with
+  nothing sealed yet, before setup and a certificate, any key does.
 - Files in transit wait in `blobs` beside the database, each under a name the
   server made. The folder is opened as an `os.Root`, so neither a name from a
   request nor a link in the folder reaches anything outside it.

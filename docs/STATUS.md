@@ -228,7 +228,11 @@
   at public addresses on port 443, the next one when an address does not
   answer, without redirects or a proxy. The store refuses
   odd names and sizes, and a value moved to another name, altered or opened
-  with another instance key. The server takes either a certificate of its own
+  with another instance key. The server makes its instance key only with a
+  new database, and does not start with one that is missing or opens nothing
+  its data holds sealed (the organization key, an admin's seed or a
+  certificate record), saying which key to put back; the Linux install lab
+  checks both under systemd. The server takes either a certificate of its own
   or one from Let's Encrypt, never both. The Linux install lab also installs
   with the lines in INSTALL.md and a certificate from Let's Encrypt that
   cannot be reached, and checks that the install says why and still shows the

@@ -87,7 +87,8 @@ func TestTheCertificateStateIsSealedAndBoundToItsName(t *testing.T) {
 		}
 	}
 
-	// It survives a restart with the same instance key, and opens with no other.
+	// It survives a restart with the same instance key, though two records
+	// above do not open, and opens with no other.
 	if s, err = Open(dir, keyFile); err != nil {
 		t.Fatal(err)
 	}
@@ -96,11 +97,11 @@ func TestTheCertificateStateIsSealedAndBoundToItsName(t *testing.T) {
 	}
 	_ = s.Close()
 	other := filepath.Join(t.TempDir(), "other.key")
-	if s, err = Open(dir, other); err != nil {
+	if err := os.WriteFile(other, bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = s.Close() }()
-	if _, err := s.ACMEGet("mohur.example.com"); !errors.Is(err, ErrRefused) {
+	var ke *KeyError
+	if _, err := Open(dir, other); !errors.As(err, &ke) || ke.Missing {
 		t.Fatalf("opened with another instance key: %v", err)
 	}
 }

@@ -77,10 +77,12 @@ type Store struct {
 func Open(dir, keyFile string) (*Store, error) { return OpenRelease(dir, keyFile, "") }
 
 // OpenRelease opens or creates the database in dir as the release running.
-// keyFile holds the 32-byte instance key; it is created with owner-only
-// permissions if missing. A release older than the newest that opened the
-// database is refused with an *OlderError, before anything is written; a
-// newer one is kept as the newest.
+// keyFile holds the 32-byte instance key. It is created with owner-only
+// permissions only with the database, when there is none yet; a key that is
+// missing, or that opens nothing the database holds sealed, is refused with
+// a *KeyError. A release older than the newest that opened the database is
+// refused with an *OlderError. Either is refused before anything is written;
+// a newer release is kept as the newest.
 func OpenRelease(dir, keyFile, running string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -89,7 +91,16 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 	if err := os.MkdirAll(blobDir, 0o700); err != nil {
 		return nil, err
 	}
-	key, err := instanceKey(keyFile)
+	dbPath := filepath.Join(dir, "mohur.db")
+	_, err := os.Lstat(dbPath)
+	isNew := errors.Is(err, os.ErrNotExist)
+	if err != nil && !isNew {
+		return nil, err
+	}
+	key, err := instanceKey(keyFile, isNew)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, &KeyError{Key: keyFile, Data: dir, Missing: true, err: err}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +127,7 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 	// A write that needs bbolt to map more of the file waits for every read
 	// to end, and a daily copy is one long read. Mapped ahead, no write
 	// waits for it (see mmap_linux.go).
-	db, err := bolt.Open(filepath.Join(dir, "mohur.db"), 0o600, &bolt.Options{Timeout: 2 * time.Second, InitialMmapSize: mmapAhead})
+	db, err := bolt.Open(dbPath, 0o600, &bolt.Options{Timeout: 2 * time.Second, InitialMmapSize: mmapAhead})
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +135,9 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 		last := newestRelease(tx)
 		if release.Newer(running, last) {
 			return &OlderError{What: "this server's data was last opened by", Newest: last, Running: running}
+		}
+		if !keyOpens(tx, aead) {
+			return &KeyError{Key: keyFile, Data: dir}
 		}
 		for _, b := range allBuckets {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
@@ -170,15 +184,18 @@ func (s *Store) SetClock(now func() time.Time) { s.clock.Store(&now) }
 
 func (s *Store) now() time.Time { return (*s.clock.Load())() }
 
-func instanceKey(path string) ([]byte, error) {
+// instanceKey reads the instance key at path. A missing one is made only
+// when create is set, for a new database; else the read's error is returned.
+func instanceKey(path string, create bool) ([]byte, error) {
 	b, err := os.ReadFile(path) // #nosec G304 -- the operator chooses the key path at start
 	if err == nil {
 		if len(b) != 32 {
+			clear(b)
 			return nil, fmt.Errorf("instance key %s: want 32 bytes, found %d", path, len(b))
 		}
 		return b, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if !errors.Is(err, os.ErrNotExist) || !create {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

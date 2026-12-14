@@ -340,6 +340,9 @@ func RestoreRelease(copyPath, dir, keyFile string, now time.Time, running string
 	}
 	defer root.Close()
 	key, err := readInstanceKey(keyFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return r, &KeyError{Key: keyFile, Missing: true, err: err}
+	}
 	if err != nil {
 		return r, err
 	}
