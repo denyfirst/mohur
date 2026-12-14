@@ -3,7 +3,6 @@ package backups
 import (
 	"bytes"
 	"errors"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -92,10 +91,10 @@ func TestACopyIsMadeOnceSetupIsDoneAndThenDaily(t *testing.T) {
 		t.Fatal("no copy is due after setup")
 	}
 	c := l.mustMake(t)
-	if c.Name != "mohur-20261203T040000Z.db" || !c.At.Equal(start) || c.Size != l.Store.Size() {
-		t.Fatalf("made %+v", c)
-	}
 	path := filepath.Join(l.Data, "backups", c.Name)
+	if info, err := os.Stat(path); err != nil || c.Name != "mohur-20261203T040000Z.db" || !c.At.Equal(start) || c.Size != info.Size() {
+		t.Fatalf("made %+v: %v, %v", c, info, err)
+	}
 	o, err := l.Store.CheckCopy(path)
 	if err != nil || o.Domain != "alpha.e2e.test" {
 		t.Fatalf("the copy checks out as %+v, %v", o, err)
@@ -224,12 +223,17 @@ func TestOnlyAWholeCopyIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	l.write = func(w io.Writer) (int64, error) {
-		var b bytes.Buffer
-		if _, err := l.Store.WriteCopy(&b); err != nil {
+	l.copyTo = func(dir *os.Root, name string, made time.Time) (int64, error) {
+		n, err := l.Store.MakeCopy(dir, name, made)
+		if err != nil {
 			return 0, err
 		}
-		return io.Copy(w, bytes.NewReader(b.Bytes()[:b.Len()/2]))
+		f, err := dir.OpenFile(name, os.O_WRONLY, 0)
+		if err != nil {
+			return 0, err
+		}
+		defer f.Close()
+		return n / 2, f.Truncate(n / 2)
 	}
 	if _, err := l.Make(); err == nil {
 		t.Fatal("half a copy was kept")
@@ -241,7 +245,7 @@ func TestOnlyAWholeCopyIsKept(t *testing.T) {
 		t.Fatalf("the folder holds %v", got)
 	}
 
-	l.write = nil
+	l.copyTo = nil
 	size := uint64(l.Store.Size()) // #nosec G115 -- never negative
 	l.free = func(string) (uint64, bool) { return 2*size + 512<<20 - 1, true }
 	if _, err := l.Make(); err == nil {
@@ -301,5 +305,66 @@ func TestTheFreeRoomIsKnownOnLinux(t *testing.T) {
 	}
 	if _, known := freeSpace("/no/such/folder"); known {
 		t.Fatal("the room of a folder that does not exist is known")
+	}
+}
+
+// The Server page never waits for a copy being made.
+func TestThePageNeverWaitsForACopy(t *testing.T) {
+	l := newLab(t, true)
+	making, done := make(chan struct{}), make(chan struct{})
+	l.copyTo = func(dir *os.Root, name string, made time.Time) (int64, error) {
+		close(making)
+		<-done
+		return l.Store.MakeCopy(dir, name, made)
+	}
+	made := make(chan error, 1)
+	go func() {
+		_, err := l.Make()
+		made <- err
+	}()
+	<-making
+	shown := make(chan State, 1)
+	go func() { shown <- l.State() }()
+	select {
+	case st := <-shown:
+		if st.Count != 0 || st.Failed != nil {
+			t.Errorf("while the first copy is made: %+v", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the page waited for a copy")
+	}
+	close(done)
+	if err := <-made; err != nil {
+		t.Fatal(err)
+	}
+	if st := l.State(); st.Count != 1 {
+		t.Fatalf("after the copy: %+v", st)
+	}
+}
+
+// After an upgrade, the newest copy may be one made before copies were
+// sealed, which restore refuses: a sealed copy is made at once.
+func TestACopyWithNoSealIsReplacedAtOnce(t *testing.T) {
+	l := newLab(t, true)
+	if err := os.MkdirAll(l.Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	live, err := os.ReadFile(filepath.Join(l.Data, "mohur.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(l.Dir(), "mohur-"+start.Add(-time.Hour).Format(stamp)+".db")
+	if err := os.WriteFile(old, live, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !l.Due() {
+		t.Fatal("a copy with no seal, an hour old, stops the copies")
+	}
+	l.mustMake(t)
+	if l.Due() {
+		t.Fatal("a copy is due after a sealed one")
+	}
+	if _, err := l.Store.CheckCopy(old); err == nil {
+		t.Fatal("a copy with no seal checks out")
 	}
 }

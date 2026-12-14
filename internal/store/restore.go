@@ -118,7 +118,7 @@ func readReplaced(root *os.Root, dir string, aead cipher.AEAD, org Org) (*replac
 		return nil, "", err
 	}
 	path := filepath.Join(dir, name)
-	o, err := checkCopy(path, aead)
+	o, _, err := checkFile(path, aead, nil, false)
 	switch {
 	case errors.Is(err, ErrOtherKey):
 		return nil, "it opens only with another instance key", nil

@@ -260,6 +260,8 @@ func restore(args []string, out io.Writer) error {
 	switch {
 	case errors.Is(err, store.ErrRunning):
 		return errors.New("mohurd is running, so nothing was changed. Stop it first: sudo systemctl stop mohurd")
+	case errors.Is(err, store.ErrChanged):
+		return fmt.Errorf("%s: %w, so nothing was changed. Only this server, with its instance key, makes a copy that checks out: put back another copy, and find out what changed this one", fs.Arg(0), err)
 	case errors.Is(err, store.ErrOtherKey):
 		return fmt.Errorf("the copy was made with another instance key, so nothing was changed. Put the instance key kept with the copy at %s (owner root, group mohur, mode 0640), then run this again", *keyFile)
 	case errors.Is(err, store.ErrNotACopy):
@@ -278,7 +280,7 @@ func restoreReport(r store.Restored) string {
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	list := func(names []string) string { return strings.Join(names, ", ") }
 	line("")
-	line("The copy of %s (%s) is back in place.", r.Org.Name, r.Org.Domain)
+	line("The copy of %s (%s), made %s, is back in place.", r.Org.Name, r.Org.Domain, r.Made.UTC().Format("2 January 2006 at 15:04 UTC"))
 	if r.Before != "" {
 		line("The database it replaced is kept as %s.", r.Before)
 	}

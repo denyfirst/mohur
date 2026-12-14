@@ -1,11 +1,12 @@
 // Package backups makes the running server's daily copies of its database,
 // in the backups folder of its data directory, and keeps the newest seven.
 //
-// A copy is the whole database at one moment, written in one read
-// transaction while the server keeps working. It is written under a
-// temporary name, checked as `mohurd restore` will check it, and only then
-// given its name, by a link that never replaces a copy. A copy cut short
-// leaves only a temporary file, which the next copy removes.
+// A copy holds every record of the database at one moment, read in one
+// transaction while the server keeps working, and is sealed with a key from
+// the instance key (see store.MakeCopy). It is written under a temporary
+// name, checked as `mohurd restore` will check it, and only then given its
+// name, by a link that never replaces a copy. A copy cut short leaves only a
+// temporary file, which the next copy removes.
 package backups
 
 import (
@@ -14,7 +15,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/denyfirst/mohur/internal/store"
@@ -77,12 +78,13 @@ type Service struct {
 	Log     *slog.Logger
 
 	// Tests only.
-	now   func() time.Time
-	free  func(dir string) (uint64, bool)
-	write func(w io.Writer) (int64, error)
+	now    func() time.Time
+	free   func(dir string) (uint64, bool)
+	copyTo func(dir *os.Root, name string, made time.Time) (int64, error)
 
-	mu     sync.Mutex // one copy at a time; guards failed
-	failed *Failure
+	making sync.Mutex // one copy at a time
+	// failed is apart from making, so the page never waits for a copy.
+	failed atomic.Pointer[Failure]
 }
 
 func (s *Service) clock() time.Time {
@@ -112,8 +114,10 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // Due reports whether a copy should be made now: there is an organization
-// to keep, and no copy of the last day. Copies named after now, made while
-// the clock ran ahead, do not count: they would stop the copies until then.
+// to keep, and no sealed copy of the last day. Copies named after now, made
+// while the clock ran ahead, do not count: they would stop the copies until
+// then. Nor does a copy made before copies were sealed, which restore
+// refuses: after an upgrade, a sealed copy is made at once.
 func (s *Service) Due() bool {
 	if !s.Store.HasAdmin() {
 		return false
@@ -125,7 +129,7 @@ func (s *Service) Due() bool {
 	now := s.clock()
 	for _, c := range copies {
 		if !c.At.After(now) {
-			return !now.Before(c.At.Add(Every))
+			return !now.Before(c.At.Add(Every)) || !store.Sealed(filepath.Join(s.Dir(), c.Name))
 		}
 	}
 	return true
@@ -167,9 +171,7 @@ func (s *Service) State() State {
 	if copies, err := s.List(); err == nil && len(copies) > 0 {
 		st.Count, st.Newest = len(copies), &copies[0]
 	}
-	s.mu.Lock()
-	st.Failed = s.failed
-	s.mu.Unlock()
+	st.Failed = s.failed.Load()
 	return st
 }
 
@@ -191,8 +193,8 @@ func (f *failure) Unwrap() error { return f.err }
 
 // Make makes a copy now, then removes copies past the newest Keep.
 func (s *Service) Make() (Copy, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.making.Lock()
+	defer s.making.Unlock()
 	c, removed, err := s.make()
 	if err != nil {
 		reason := err.Error()
@@ -200,11 +202,11 @@ func (s *Service) Make() (Copy, error) {
 		if errors.As(err, &f) {
 			reason = f.reason
 		}
-		s.failed = &Failure{At: s.clock().UTC(), Reason: reason}
+		s.failed.Store(&Failure{At: s.clock().UTC(), Reason: reason})
 		s.Log.Warn("no backup copy made", "reason", reason, "detail", err.Error())
 		return Copy{}, err
 	}
-	s.failed = nil
+	s.failed.Store(nil)
 	s.Log.Info("backup copy made", "copy", filepath.Join(s.Dir(), c.Name), "size", c.Size, "removed", removed)
 	return c, nil
 }
@@ -250,21 +252,12 @@ func (s *Service) make() (Copy, int, error) {
 	}
 	tmp := partial + hex.EncodeToString(random)
 	defer func() { _ = root.Remove(tmp) }() // gone once linked; removed if anything failed
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return Copy{}, 0, &failure{"The copy cannot be written", err}
+	makeCopy := s.copyTo
+	if makeCopy == nil {
+		makeCopy = s.Store.MakeCopy
 	}
-	write := s.write
-	if write == nil {
-		write = s.Store.WriteCopy
-	}
-	n, err := write(f)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
+	// bbolt syncs every transaction it commits, the seal's last.
+	n, err := makeCopy(root, tmp, now)
 	if err != nil {
 		return Copy{}, 0, &failure{"The copy cannot be written", err}
 	}

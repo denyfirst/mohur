@@ -3,13 +3,13 @@ package store
 import (
 	"crypto/cipher"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"hash/fnv"
 	"io"
 	"os"
@@ -21,31 +21,21 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// A copy of the database is the whole bbolt file as it was at one moment.
-// Secrets in it stay sealed with the instance key, as in the database, so a
-// copy is of use only together with that key. Files in transit live beside
-// the database, not in it, and are not part of a copy.
+// A copy of the database holds every record as it was at one moment, and is
+// sealed (see seal.go). Secrets in it stay sealed with the instance key, as
+// in the database, so a copy is of use only together with that key. Files in
+// transit live beside the database, not in it, and are not part of a copy.
 
 var (
 	// ErrNotACopy means the file is not a whole copy of a Mohur database.
 	ErrNotACopy = errors.New("not a whole copy of a Mohur database")
 	// ErrOtherKey means the copy was made with another instance key.
 	ErrOtherKey = errors.New("the copy was made with another instance key")
+	// ErrChanged means the copy was changed after the server made it.
+	ErrChanged = errors.New("the copy was changed after the server made it")
 	// ErrRunning means mohurd has the database open.
 	ErrRunning = errors.New("mohurd is running")
 )
-
-// WriteCopy writes the whole database, as it is at one moment, to w. It is
-// one read transaction, so the server keeps working while it runs.
-func (s *Store) WriteCopy(w io.Writer) (int64, error) {
-	var n int64
-	err := s.db.View(func(tx *bolt.Tx) error {
-		var err error
-		n, err = tx.WriteTo(w)
-		return err
-	})
-	return n, err
-}
 
 // Size is the size of the database now, which is the size of a copy.
 func (s *Store) Size() int64 {
@@ -58,20 +48,32 @@ func (s *Store) Size() int64 {
 }
 
 // CheckCopy checks a copy as Restore will: it must be whole, hold this
-// server's organization, and open with this server's instance key.
-func (s *Store) CheckCopy(path string) (Org, error) { return checkCopy(path, s.aead) }
+// server's organization, open with this server's instance key, and be
+// sealed with it.
+func (s *Store) CheckCopy(path string) (Org, error) {
+	o, _, err := checkCopy(path, s.aead, s.copyKey)
+	return o, err
+}
 
-// checkCopy opens the copy at path, which must be a file of Mohur's own (it
-// is opened for writing, as the server will open it), and reads every
-// record in it.
-func checkCopy(path string, aead cipher.AEAD) (Org, error) {
+// checkCopy checks the copy at path and returns its organization and when
+// it was made.
+func checkCopy(path string, aead cipher.AEAD, key []byte) (Org, time.Time, error) {
+	return checkFile(path, aead, key, true)
+}
+
+// checkFile opens the database at path, which must be a file of Mohur's own
+// (it is opened for writing, as the server will open it), and reads every
+// record in it. With sealed, it must be a copy sealed with key.
+func checkFile(path string, aead cipher.AEAD, key []byte, sealed bool) (Org, time.Time, error) {
 	if err := regularFile(path); err != nil {
-		return Org{}, err
+		return Org{}, time.Time{}, err
 	}
 	if err := wholeFile(path); err != nil {
-		return Org{}, err
+		return Org{}, time.Time{}, err
 	}
 	var o Org
+	var sl seal
+	match := false
 	err := guarded(func() error {
 		db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: time.Second})
 		if err != nil {
@@ -81,8 +83,9 @@ func checkCopy(path string, aead cipher.AEAD) (Org, error) {
 		return db.View(func(tx *bolt.Tx) error {
 			// Every record first, in this goroutine, where a fault is an
 			// error; then bbolt's own check of the pages.
-			var sum uint32
-			if err := tx.ForEach(func(_ []byte, b *bolt.Bucket) error { return walk(b, &sum) }); err != nil {
+			got, unsealed := readSeal(tx)
+			mac, err := copyMAC(tx, key, got.Made)
+			if err != nil {
 				return fmt.Errorf("%w: damaged: %v", ErrNotACopy, err)
 			}
 			var damage error
@@ -97,26 +100,35 @@ func checkCopy(path string, aead cipher.AEAD) (Org, error) {
 			if tx.Bucket(bucketMeta) == nil || tx.Bucket(bucketAdmins) == nil || tx.Bucket(bucketPeople) == nil {
 				return fmt.Errorf("%w: it holds no Mohur records", ErrNotACopy)
 			}
-			var err error
 			if o, err = get[Org](tx, bucketMeta, "org"); err != nil {
 				return errNoOrg
 			}
+			if !sealed {
+				return nil
+			}
+			if unsealed != nil {
+				return unsealed
+			}
+			sl, match = got, hmac.Equal(mac, got.MAC)
 			return nil
 		})
 	})
 	if err != nil {
-		return Org{}, err
+		return Org{}, time.Time{}, err
 	}
 	seed, err := unseal(aead, "org", o.Priv)
 	if err != nil || len(seed) != ed25519.SeedSize {
-		return Org{}, ErrOtherKey
+		return Org{}, time.Time{}, ErrOtherKey
 	}
 	ok := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey).Equal(ed25519.PublicKey(o.Pub))
 	clear(seed)
 	if !ok {
-		return Org{}, ErrOtherKey
+		return Org{}, time.Time{}, ErrOtherKey
 	}
-	return o, nil
+	if sealed && !match {
+		return Org{}, time.Time{}, ErrChanged
+	}
+	return o, time.Unix(sl.Made, 0).UTC(), nil
 }
 
 // bbolt's file format, as far as wholeFile reads it. bbolt writes its pages
@@ -208,22 +220,6 @@ func guarded(f func() error) (err error) {
 	return f()
 }
 
-// walk reads every key and value in b and the buckets in it.
-func walk(b *bolt.Bucket, sum *uint32) error {
-	return b.ForEach(func(k, v []byte) error {
-		*sum = crc32.Update(*sum, crc32.IEEETable, k)
-		if v != nil {
-			*sum = crc32.Update(*sum, crc32.IEEETable, v)
-			return nil
-		}
-		child := b.Bucket(k)
-		if child == nil {
-			return fmt.Errorf("the bucket %q cannot be read", k)
-		}
-		return walk(child, sum)
-	})
-}
-
 func regularFile(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -251,6 +247,8 @@ func readInstanceKey(path string) ([]byte, error) {
 // Restored is what Restore did.
 type Restored struct {
 	Org Org
+	// Made is when the copy was made, as its seal says.
+	Made time.Time
 	// Before is where the database the copy replaced is kept; empty when
 	// there was none.
 	Before string
@@ -331,6 +329,11 @@ func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 		return r, err
 	}
 	aead, err := sealer(key)
+	if err != nil {
+		clear(key)
+		return r, err
+	}
+	sealing, err := copyKey(key)
 	clear(key)
 	if err != nil {
 		return r, err
@@ -376,7 +379,7 @@ func Restore(copyPath, dir, keyFile string, now time.Time) (Restored, error) {
 	if err := copyFile(copyPath, root, tmpName); err != nil {
 		return r, err
 	}
-	if r.Org, err = checkCopy(tmp, aead); err != nil {
+	if r.Org, r.Made, err = checkCopy(tmp, aead, sealing); err != nil {
 		return r, err
 	}
 	old, why, err := readReplaced(root, dir, aead, r.Org)
@@ -467,6 +470,10 @@ func prepareCopy(path string, blobs *os.Root, old *replaced, now time.Time, r *R
 			if err := put(tx, bucketPeople, p.Username, p); err != nil {
 				return err
 			}
+		}
+		// The seal is the copy's, not the database's.
+		if err := tx.DeleteBucket(bucketCopy); err != nil {
+			return err
 		}
 		// Link codes and invites are one-time, and one may have been used
 		// since.

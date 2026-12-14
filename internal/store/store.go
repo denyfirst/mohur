@@ -61,6 +61,7 @@ type Store struct {
 	db       *bolt.DB
 	aead     cipher.AEAD
 	macKey   []byte
+	copyKey  []byte
 	resetKey []byte
 	dir      string
 	// blobs holds the files' bytes. Every name is opened inside it, so no
@@ -93,12 +94,20 @@ func Open(dir, keyFile string) (*Store, error) {
 		clear(key)
 		return nil, err
 	}
+	sealing, err := copyKey(key)
+	if err != nil {
+		clear(key)
+		return nil, err
+	}
 	resetKey, err := resetKeyFrom(key)
 	clear(key)
 	if err != nil {
 		return nil, err
 	}
-	db, err := bolt.Open(filepath.Join(dir, "mohur.db"), 0o600, &bolt.Options{Timeout: 2 * time.Second})
+	// A write that needs bbolt to map more of the file waits for every read
+	// to end, and a daily copy is one long read. Mapped ahead, no write
+	// waits for it (see mmap_linux.go).
+	db, err := bolt.Open(filepath.Join(dir, "mohur.db"), 0o600, &bolt.Options{Timeout: 2 * time.Second, InitialMmapSize: mmapAhead})
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +128,7 @@ func Open(dir, keyFile string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	st := &Store{db: db, aead: aead, macKey: macKey, resetKey: resetKey, dir: dir, blobs: blobs}
+	st := &Store{db: db, aead: aead, macKey: macKey, copyKey: sealing, resetKey: resetKey, dir: dir, blobs: blobs}
 	st.SetClock(time.Now)
 	// Nothing is being received before the server starts, so every file no
 	// record names goes.
