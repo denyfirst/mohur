@@ -1,0 +1,336 @@
+// The outbox: what goes out is saved there before its first try, so quitting
+// loses nothing; a message that cannot go to one person holds up no one
+// else's; and the outbox changing during a pass sends nothing twice and
+// nothing that was taken out. Our server's answers are chosen by the test;
+// the people written to have real libsignal keys.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { test } from 'node:test';
+import * as Signal from '@signalapp/libsignal-client';
+import { Engine } from '../src/core/engine.mjs';
+import { HttpError, Unreachable } from '../src/core/net.mjs';
+import { b64, sign, ContextDevice, ContextLeft } from '../src/core/proto.mjs';
+
+function org(domain) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  return { domain, key: b64(publicKey.export({ format: 'der', type: 'spki' }).subarray(12)), privateKey };
+}
+
+const alpha = org('alpha.example');
+const beta = org('beta.example');
+const me = 'aylin@alpha.example';
+const nigar = 'nigar@alpha.example';
+const samir = 'samir@alpha.example';
+const kamran = 'kamran@beta.example';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// never is an answer that does not come.
+const never = () => new Promise(() => {});
+
+async function until(ok, ms = 5000) {
+  for (const end = Date.now() + ms; !ok(); await sleep(10)) {
+    if (Date.now() > end) throw new Error('timed out');
+  }
+}
+
+// certify is a device certificate from an organization.
+function certify(o, address, name, identity) {
+  const c = { address, name, device: 1, identityKey: b64(identity.getPublicKey().serialize()), authKey: b64(crypto.randomBytes(32)), issued: 1001 };
+  return { ...c, sig: sign(o.privateKey, ContextDevice, c.address, c.name, String(c.device), c.identityKey, c.authKey, String(c.issued)) };
+}
+
+// person is someone with one device and real keys. Each ask for their keys
+// hands out a new signed pair, as a server would; bad ones do not check out.
+function person(o, address, name) {
+  const identity = Signal.PrivateKey.generate();
+  const cert = certify(o, address, name, identity);
+  const bundle = (bad = false) => {
+    const spk = Signal.PrivateKey.generate().getPublicKey().serialize();
+    const kem = Signal.KEMKeyPair.generate().getPublicKey().serialize();
+    const signed = bad ? { id: 1, pub: 'AA', sig: 'AA' } : { id: 1, pub: b64(spk), sig: b64(identity.sign(spk)) };
+    return { cert, registrationId: 7, signedPreKey: signed, kyberPreKey: { id: 1, pub: b64(kem), sig: b64(identity.sign(kem)) } };
+  };
+  return { address, name, cert, bundle };
+}
+
+const people = { [nigar]: person(alpha, nigar, 'Nigar Quliyeva'), [samir]: person(alpha, samir, 'Samir Əliyev'), [kamran]: person(beta, kamran, 'Kamran Məmmədov') };
+
+// vaultData is Aylin's device 1, joined, with its own signed pair.
+function vaultData() {
+  const identity = Signal.PrivateKey.generate();
+  const own = certify(alpha, me, 'Aylin', identity);
+  const auth = crypto.generateKeyPairSync('ed25519');
+  const spk = Signal.PrivateKey.generate();
+  const kem = Signal.KEMKeyPair.generate();
+  const now = Date.now();
+  return {
+    v: 1, retention: 0, orgs: {}, people: [], read: {}, notices: [], outbox: [], convs: {},
+    signal: { sessions: {}, prekeys: {}, kyberUsed: [], nextPreKey: 1,
+      signed: { 1: b64(Signal.SignedPreKeyRecord.new(1, now, spk.getPublicKey(), spk, identity.sign(spk.getPublicKey().serialize())).serialize()) },
+      kyber: { 1: b64(Signal.KyberPreKeyRecord.new(1, now, kem, identity.sign(kem.getPublicKey().serialize())).serialize()) } },
+    pins: { [me]: { name: 'Aylin', devices: { 1: { identityKey: own.identityKey, issued: own.issued } }, gone: {} } },
+    me: { address: me, name: 'Aylin', device: 1, domain: 'alpha.example', server: 'mohur.alpha.example', orgKey: alpha.key, orgName: 'Alpha LLC',
+      cert: own, auth: b64(auth.privateKey.export({ format: 'der', type: 'pkcs8' })), identity: b64(identity.serialize()), registrationId: 5 },
+  };
+}
+
+// app is an engine on that vault. Our server lists the given people, and
+// beta with betaKey; beta's DNS record holds beta's key. A send goes to
+// w.send(to, opts), keys to w.keys(address). Every save keeps a copy of
+// what was saved, and every successful send is counted by recipient.
+function app({ data = vaultData(), listed = [nigar, samir, kamran] } = {}) {
+  const w = {
+    now: Date.now(), saved: [], logged: [], tries: [], sent: {}, down: false, listed, left: [], retention: 0, betaKey: beta.key,
+    keys: (address) => ({ bundles: [people[address].bundle()] }),
+    send: () => ({ ids: [] }),
+    session: () => ({ token: 't' }),
+    inbox: (u) => (u.searchParams.get('wait') ? never() : { envelopes: [] }),
+  };
+  const contacts = () => ({
+    orgs: [{ domain: 'alpha.example', name: 'Alpha LLC', key: alpha.key }, { domain: 'beta.example', name: 'Beta LLC', key: w.betaKey }],
+    people: w.listed.map((a) => ({ address: a, name: people[a].name, devices: [people[a].cert] })),
+    left: w.left, directory: 1, retention: w.retention,
+  });
+  const net = {
+    txt: async (name) => (name === '_mohur.beta.example' ? [`v=mohur1 server=mohur.beta.example key=${beta.key}`] : never()),
+    request: async (method, url, opts = {}) => {
+      const u = new URL(url);
+      if (w.down) throw new Unreachable('connect ECONNREFUSED');
+      switch (u.pathname) {
+        case '/api/v1/session/challenge': return { nonce: 'n' };
+        case '/api/v1/session': return w.session();
+        case '/api/v1/contacts': return contacts();
+        case '/api/v1/keys': return w.keys(u.searchParams.get('address'));
+        case '/api/v1/prekeys': return method === 'GET' ? { count: 100, signed: 1, kyber: 1 } : {};
+        case '/api/v1/inbox': return w.inbox(u);
+        case '/api/v1/send': {
+          const to = opts.body.envelopes[0].to;
+          w.tries.push(to);
+          const res = await w.send(to, opts);
+          w.sent[to] = (w.sent[to] || 0) + 1;
+          return res;
+        }
+      }
+      throw new Error('not asked here: ' + u.pathname);
+    },
+  };
+  const vault = { data, save: async () => { w.saved.push(structuredClone(vault.data)); } };
+  w.e = new Engine(vault, net, { appVersion: '0.1.6', log: (s) => w.logged.push(s), clock: () => w.now });
+  w.msg = (to, id) => w.e.snapshot().convs[to].find((m) => m.id === id);
+  w.status = (to, id) => w.msg(to, id).status;
+  w.queued = () => w.e.vault.data.outbox.map((i) => i.to);
+  return w;
+}
+
+// C22, S30: a pass stopped at the first message that failed for any reason
+// but an answer from the server, so a person whose keys did not check out,
+// or someone at a partner no longer trusted, held up every message behind.
+test('a message that cannot go to one person holds up no one else\'s', { timeout: 20000 }, async () => {
+  const w = app();
+  await w.e.syncContacts();
+  w.down = true;
+  const k1 = await w.e.sendText(kamran, 'For Kamran.');
+  const n1 = await w.e.sendText(nigar, 'For Nigar.');
+  const s1 = await w.e.sendText(samir, 'For Samir.');
+  assert.deepEqual([w.status(kamran, k1), w.status(nigar, n1), w.status(samir, s1)], ['waiting', 'waiting', 'waiting']);
+  assert.deepEqual(w.queued(), [kamran, nigar, samir]);
+
+  // Beta hands out keys that do not check out: Kamran's waits, and the
+  // others go.
+  w.down = false;
+  w.keys = (address) => ({ bundles: [people[address].bundle(address === kamran)] });
+  w.now += 60 * 60000;
+  await w.e.flushOutbox();
+  assert.deepEqual([w.status(kamran, k1), w.status(nigar, n1), w.status(samir, s1)], ['waiting', 'sent', 'sent']);
+  assert.deepEqual(w.queued(), [kamran]);
+  assert.ok(w.logged.some((s) => s.startsWith(`a device of ${kamran} has keys that do not check out`)));
+
+  // Beta is no longer trusted: its key no longer matches its DNS record.
+  // Kamran's is not sent, says why, and what came after it goes.
+  w.betaKey = org('beta.example').key;
+  await w.e.syncContacts(true);
+  assert.equal(w.e.vault.data.orgs['beta.example'].blocked, true);
+  w.e.vault.data.outbox.push({ to: nigar, payload: { v: 1, kind: 'text', id: 'after', text: 'After it.', at: Date.now() } });
+  w.e.vault.data.convs[nigar].push({ id: 'after', dir: 'out', kind: 'text', text: 'After it.', at: Date.now(), status: 'waiting' });
+  w.now += 60 * 60000;
+  await w.e.flushOutbox();
+  assert.deepEqual([w.status(kamran, k1), w.status(nigar, 'after')], ['failed', 'sent']);
+  assert.equal(w.msg(kamran, k1).reason, 'Your organization is not connected with beta.example.');
+  assert.deepEqual(w.queued(), []);
+  assert.equal(w.sent[kamran], undefined);
+
+  // A refusal at the first try says why too, cut to a readable length, and
+  // leaves nothing in the outbox. A message that went says nothing.
+  w.send = () => { throw new HttpError(403, 'That person at Alpha LLC cannot receive messages from you. ' + 'x'.repeat(1000)); };
+  await assert.rejects(w.e.sendText(samir, 'Refused.'), /cannot receive messages from you/);
+  const refused = w.e.snapshot().convs[samir].at(-1);
+  assert.equal(refused.status, 'failed');
+  assert.equal(refused.reason.length, 300);
+  assert.match(refused.reason, /^That person at Alpha LLC cannot receive messages from you\. x+$/);
+  assert.deepEqual(w.queued(), []);
+  assert.equal(w.msg(samir, s1).reason, undefined);
+
+  // A message shown as not sent that a receipt shows arrived after all says
+  // no reason, and a reason that is not text is never shown.
+  const kept = w.e.vault.data.convs[kamran].find((m) => m.id === k1);
+  kept.status = 'delivered';
+  assert.equal(w.msg(kamran, k1).reason, undefined);
+  Object.assign(kept, { status: 'failed', reason: { text: 'odd' } });
+  assert.deepEqual([w.status(kamran, k1), w.msg(kamran, k1).reason], ['failed', undefined]);
+});
+
+// While the server does not take this app at all, no message is its own
+// problem: each would otherwise be marked not sent, one after another.
+test('while the server cannot be reached, or takes this app no more for now, every message waits and the pass stops', { timeout: 20000 }, async () => {
+  const cases = [
+    ['cannot be reached', (w) => { w.send = () => { throw new Unreachable('socket hang up'); }; }],
+    ['too old', (w) => {
+      w.send = () => { throw new HttpError(401, 'Sign in again.'); };
+      w.session = () => { throw new HttpError(426, 'This app is too old for your organization\'s server. Update Mohur, then open it again.'); };
+    }],
+    ['not known', (w) => {
+      w.send = () => { throw new HttpError(401, 'Sign in again.'); };
+      w.session = () => { throw new HttpError(401, 'Your organization\'s server does not know this computer.', { code: 'unknown' }); };
+    }],
+    ['removed', (w) => {
+      w.send = () => { throw new HttpError(401, 'Sign in again.'); };
+      w.session = () => { throw new HttpError(410, 'Your organization removed this computer.'); };
+    }],
+  ];
+  for (const [how, set] of cases) {
+    const w = app();
+    await w.e.syncContacts();
+    w.down = true;
+    const ids = [await w.e.sendText(nigar, 'One.'), await w.e.sendText(samir, 'Two.'), await w.e.sendText(nigar, 'Three.')];
+    w.down = false;
+    set(w);
+    w.now += 60 * 60000;
+    await w.e.flushOutbox();
+    assert.deepEqual(w.tries, [nigar], `${how}: the pass went on`);
+    assert.deepEqual(ids.map((id, i) => w.status(i === 1 ? samir : nigar, id)), ['waiting', 'waiting', 'waiting'], how);
+    assert.deepEqual(w.queued(), [nigar, samir, nigar], how);
+    // And a new message waits too, rather than being refused; a removed app
+    // takes none.
+    if (how === 'removed') await assert.rejects(w.e.sendText(samir, 'Four.'), /removed this computer/);
+    else assert.equal(w.status(samir, await w.e.sendText(samir, 'Four.')), 'waiting', how);
+  }
+});
+
+// C27: a message went into the outbox only once its first try had failed;
+// the app quitting during that try left it 'sending', and never sent.
+test('a message is saved in the outbox before its first try, so one the app was sending as it quit goes when it starts again', { timeout: 20000 }, async (t) => {
+  const was = Engine.STOP_WAIT;
+  Engine.STOP_WAIT = 300;
+  t.after(() => { Engine.STOP_WAIT = was; });
+  const w = app();
+  await w.e.syncContacts();
+  let kept;
+  const keys = w.keys;
+  w.keys = (address) => {
+    kept = w.saved.at(-1);
+    return keys(address);
+  };
+  w.send = never;
+  w.e.sendText(nigar, 'Sent as the app quit.');
+  await until(() => w.tries.length === 1);
+  assert.deepEqual(kept.outbox.map((i) => [i.to, i.payload.text]), [[nigar, 'Sent as the app quit.']], 'not saved before the first try');
+  assert.equal(kept.convs[nigar][0].status, 'sending');
+
+  // The app quits: it waits a moment for the send, then goes.
+  const start = Date.now();
+  await w.e.stop();
+  const took = Date.now() - start;
+  assert.ok(took >= 250 && took < 2000, `stop took ${took} ms`);
+
+  // It starts again from what it saved. A message from before the outbox
+  // kept those being sent was cut off, and says so.
+  const data = structuredClone(w.saved.at(-1));
+  data.convs[samir] = [{ id: 'cut', dir: 'out', kind: 'text', text: 'From an older app.', at: Date.now(), status: 'sending' }];
+  const again = app({ data });
+  let go;
+  const gate = new Promise((r) => { go = r; });
+  again.send = () => gate.then(() => ({ ids: [] }));
+  const id = data.outbox[0].payload.id;
+  await again.e.start();
+  try {
+    assert.equal(again.status(nigar, id), 'waiting');
+    assert.equal(again.status(samir, 'cut'), 'failed');
+    assert.equal(again.msg(samir, 'cut').reason, 'The app closed while this message was being sent. Send it again.');
+    go();
+    await until(() => again.status(nigar, id) === 'sent');
+    assert.deepEqual([again.sent[nigar], again.queued()], [1, []]);
+  } finally {
+    await again.e.stop();
+  }
+});
+
+test('the app, as it quits, lets what it is sending end first', { timeout: 20000 }, async () => {
+  const w = app();
+  await w.e.syncContacts();
+  w.send = () => sleep(200).then(() => ({ ids: [] }));
+  const sending = w.e.sendText(nigar, 'Almost gone.');
+  await until(() => w.tries.length === 1);
+  await w.e.stop();
+  // Sent, and saved so, by the time the app goes.
+  const last = w.saved.at(-1);
+  assert.deepEqual([last.convs[nigar].at(-1).status, last.outbox], ['sent', []]);
+  assert.equal(w.status(nigar, await sending), 'sent');
+});
+
+// C33, C74: a pass worked through the outbox array it started with, while
+// reading the contacts again on the way (devices changed) could put a new
+// one in its place. What left the new one still went, and what was sent
+// stayed in it, to be sent again.
+test('the outbox changing during a pass sends nothing twice, and nothing taken out of it', { timeout: 20000 }, async () => {
+  const w = app();
+  await w.e.syncContacts();
+  w.down = true;
+  const n1 = await w.e.sendText(nigar, 'Sent once.');
+  // A message older than a week, then one for Samir.
+  const old = Date.now() - 8 * 24 * 60 * 60000;
+  w.e.vault.data.convs[nigar].push({ id: 'old', dir: 'out', kind: 'text', text: 'Old.', at: old, status: 'waiting' });
+  w.e.vault.data.outbox.push({ to: nigar, payload: { v: 1, kind: 'text', id: 'old', text: 'Old.', at: old } });
+  const s1 = await w.e.sendText(samir, 'Samir left meanwhile.');
+  assert.deepEqual(w.queued(), [nigar, nigar, samir]);
+
+  // Nigar's devices changed: the server refuses the first try, and the
+  // contacts read again say Samir left and messages are kept a week.
+  w.down = false;
+  let first = true;
+  w.send = () => {
+    if (first) {
+      first = false;
+      w.left = [{ address: samir, name: 'Samir Əliyev', left: Math.floor(Date.now() / 1000), sig: sign(alpha.privateKey, ContextLeft, samir, 'Samir Əliyev', String(Math.floor(Date.now() / 1000))) }];
+      w.listed = [nigar, kamran];
+      w.retention = 7;
+      throw new HttpError(409, 'That person\'s devices changed. Try again.');
+    }
+    return { ids: [] };
+  };
+  w.now += 60 * 60000;
+  await w.e.flushOutbox();
+  assert.equal(w.status(nigar, n1), 'sent');
+  assert.equal(w.status(samir, s1), 'failed');
+  assert.equal(w.e.snapshot().convs[nigar].some((m) => m.id === 'old'), false);
+  assert.deepEqual(w.queued(), []);
+  w.now += 60 * 60000;
+  await w.e.flushOutbox();
+  assert.deepEqual(w.sent, { [nigar]: 1 });
+
+  // The same at a first try: Kamran leaves while his organization cannot
+  // take mail. His message no longer waits, as it is no longer in the outbox.
+  const leftAt = Math.floor(Date.now() / 1000);
+  let asked = 0;
+  w.send = (to) => {
+    if (to === kamran && asked++ === 0) {
+      w.left = [{ address: kamran, name: 'Kamran Məmmədov', left: leftAt, sig: sign(beta.privateKey, ContextLeft, kamran, 'Kamran Məmmədov', String(leftAt)) }];
+      w.listed = [nigar];
+      throw new HttpError(409, 'That person\'s devices changed. Try again.');
+    }
+    throw new HttpError(503, 'Beta LLC (beta.example) cannot be reached. Mohur will try again.');
+  };
+  const k1 = await w.e.sendText(kamran, 'Left meanwhile.');
+  assert.equal(asked, 2);
+  assert.equal(w.status(kamran, k1), 'failed');
+  assert.deepEqual(w.queued(), []);
+});

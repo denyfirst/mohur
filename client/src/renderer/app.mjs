@@ -235,9 +235,11 @@ function meta(msg) {
   const out = el('span', { class: 'meta' }, time(msg.at));
   if (msg.dir === 'out' && statusIcons[msg.status]) {
     const sent = ['sent', 'delivered', 'read'].includes(msg.status);
-    out.title = sent ? times(msg) : words;
+    // A message that was not sent says why, where the app knows.
+    const why = msg.status === 'failed' && msg.reason ? msg.reason : '';
+    out.title = sent ? times(msg) : why ? `${words}: ${why}` : words;
     out.append(icon(statusIcons[msg.status]));
-    if (msg.status === 'failed') out.append(words);
+    if (msg.status === 'failed') out.append(words, ...(why ? [el('span', { class: 'visually-hidden' }, ': ' + why)] : []));
     else out.append(el('span', { class: 'visually-hidden' }, sent ? times(msg).replaceAll('\n', ', ') : words));
   }
   return out;

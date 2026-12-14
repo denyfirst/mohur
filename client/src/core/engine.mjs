@@ -46,6 +46,9 @@ const RETRY_MOST = 10 * 60000;
 const SYNC_EVERY = 60000;
 const SYNC_AGAIN = 15000;
 const DNS_KEEP = 5 * 60000;
+// What a message the app was sending when it quit, from before the outbox
+// kept such messages, says.
+const CLOSED = 'The app closed while this message was being sent. Send it again.';
 // The app gives its version to its own server, which asks an app too old for
 // it to update. Nothing else learns it.
 const APP_VERSION = /^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/;
@@ -77,6 +80,21 @@ function unpad(buf) {
 const addrKey = (a) => `${a.name()}.${a.deviceId()}`;
 const newId = () => b64(crypto.randomBytes(16));
 const own = (o, k) => (o && Object.hasOwn(o, k) ? o[k] : null);
+
+// Unverified is a recipient with no device whose keys check out now: one
+// between devices, or one whose keys their organization hands out wrong.
+class Unverified extends Error {}
+
+// waitable is a failure for this recipient only, for now: their organization
+// cannot be reached, must update Mohur, or is busy, or they have no device
+// to send to yet.
+const waitable = (e) => e instanceof Unverified || (e instanceof HttpError && (e.status === 502 || e.status === 503));
+
+// reasonOf is what a message that was not sent says about why.
+function reasonOf(e) {
+  const text = e instanceof Error && typeof e.message === 'string' ? e.message.trim() : '';
+  return (text || 'This message could not be sent.').slice(0, 300);
+}
 
 // readCode reads an invite or a link code: the organization's domain, a
 // slash and the code, which is compared without case, spaces or dashes.
@@ -1070,7 +1088,7 @@ export class Engine extends EventEmitter {
       }
     }
     const ready = this.#devices(address).filter((id) => this.#current(address, id));
-    if (!ready.length && !self) throw new Error('That person\'s device could not be verified.');
+    if (!ready.length && !self) throw new Unverified('That person\'s device could not be verified.');
     return ready;
   }
 
@@ -1086,10 +1104,8 @@ export class Engine extends EventEmitter {
   // them in one request: each of the recipient's devices, and, for a message,
   // a copy for each of the sender's other devices, which shows it as sent
   // there. A payload for this person's own address goes to their other
-  // devices only. It keeps the payload in the outbox when the server or the
-  // partner cannot be reached, and tries again later. When the recipient's
-  // devices changed since the app last read them, it reads them again and
-  // tries once more.
+  // devices only. When the recipient's devices changed since the app last
+  // read them, it reads them again and tries once more.
   async #deliver(item, again = true) {
     const envs = [];
     for (const id of await this.#ensureSessions(item.to)) envs.push(await this.#encryptFor(item.to, id, item.payload));
@@ -1109,19 +1125,53 @@ export class Engine extends EventEmitter {
     }
   }
 
+  // #sendPayload puts a payload in the outbox, saved before its first try,
+  // so one the app was sending when it quit goes when it starts again, and
+  // tries it once now.
   async #sendPayload(to, payload, blobs) {
     const item = { to, payload, blobs };
+    this.vault.data.outbox.push(item);
+    await this.vault.save();
+    return this.#first(item);
+  }
+
+  // #first tries an item in the outbox once. Sent, it leaves the outbox and
+  // its message is marked sent in the same save. It stays, 'waiting', while
+  // the server or the recipient's organization cannot take it yet. Anything
+  // else refuses this item alone: it leaves the outbox and the reason is
+  // thrown.
+  async #first(item) {
     try {
       await this.#deliver(item);
-      // The server takes mail again: what waits in the outbox goes next.
-      this.#retryAt = 0;
-      return 'sent';
     } catch (e) {
-      if (e instanceof HttpError && e.status !== 502 && e.status !== 503) throw e;
-      this.vault.data.outbox.push(item);
+      // Taken out meanwhile, as when the person left: it waits no more.
+      if (this.#waitAll(e) || waitable(e)) return this.vault.data.outbox.includes(item) ? 'waiting' : 'failed';
+      this.#unqueue(item);
       await this.vault.save();
-      return 'waiting';
+      throw e;
     }
+    this.#unqueue(item);
+    this.#markSent(item);
+    await this.vault.save();
+    // The server takes mail again: what waits in the outbox goes next.
+    this.#retryAt = 0;
+    return 'sent';
+  }
+
+  // #waitAll says whether a failed try means nothing can go now: the server
+  // gave no answer, or does not take this app now (too old, not known, or
+  // removed). Everything then waits, and no message is refused for it.
+  #waitAll(e) {
+    const d = this.vault.data;
+    return e instanceof Unreachable || Boolean(this.outdated || d.unknown || d.removed);
+  }
+
+  // #unqueue takes an item out of the outbox as it is now. A departure or the
+  // retention may have taken it out already.
+  #unqueue(item) {
+    const box = this.vault.data.outbox;
+    const i = box.indexOf(item);
+    if (i >= 0) box.splice(i, 1);
   }
 
   // #settle records how a send ended. A refusal (such as an admin's choice
@@ -1132,6 +1182,7 @@ export class Engine extends EventEmitter {
       msg.status = await sending;
     } catch (e) {
       msg.status = 'failed';
+      msg.reason = reasonOf(e);
       throw e;
     } finally {
       await this.vault.save();
@@ -1215,38 +1266,44 @@ export class Engine extends EventEmitter {
   #retryWait = 0;
 
   // flushOutbox sends what waits in the outbox, oldest first, once the wait
-  // after the last failed try is over. A message the server refuses is marked
-  // not sent, and the rest go on. One the server cannot take yet, because the
-  // person's organization cannot be reached or must update Mohur, keeps the
-  // rest for that person waiting behind it, in order, but not those for
-  // anyone else. While the server itself cannot be reached, everything waits.
+  // after the last failed try is over. A message refused, by the server or
+  // here, is marked not sent with the reason, and the rest go on. One that
+  // cannot go to its person yet, because their organization cannot be reached
+  // or must update Mohur, or no device of theirs has keys that check out,
+  // keeps the rest for that person waiting behind it, in order, but not those
+  // for anyone else. While the server cannot be reached, or takes this app no
+  // more for now, everything waits.
   async flushOutbox() {
     return this.serial(async () => {
-      const box = this.vault.data.outbox;
-      if (!box.length || this.clock() < this.#retryAt) return;
+      // The outbox as it is now: reading the contacts again on the way may
+      // take items out of it, or put a new one in its place.
+      const box = () => this.vault.data.outbox;
+      if (!box().length || this.clock() < this.#retryAt) return;
       const later = () => {
         this.#retryWait = Math.min(Math.max(RETRY_FIRST, 2 * this.#retryWait), RETRY_MOST);
         this.#retryAt = this.clock() + this.#retryWait;
       };
       const waits = new Set();
-      for (let i = 0; i < box.length;) {
-        const item = box[i];
-        if (waits.has(item.to)) { i++; continue; }
-        let sent = true;
+      for (const item of [...box()]) {
+        if (waits.has(item.to) || !box().includes(item)) continue;
         try {
           await this.#deliver(item);
         } catch (e) {
-          if (!(e instanceof HttpError)) return later();
-          if (e.status === 502 || e.status === 503) {
+          if (this.#waitAll(e)) return later();
+          if (waitable(e)) {
             waits.add(item.to);
-            i++;
             continue;
           }
-          sent = false;
+          // Refused: this item alone, and the rest go on.
+          this.#unqueue(item);
+          this.#markFailed(item, reasonOf(e));
+          this.log('not sent: ' + e.message);
+          await this.vault.save();
+          this.changed();
+          continue;
         }
-        box.splice(i, 1);
-        if (sent) this.#markSent(item);
-        else this.#markFailed(item);
+        this.#unqueue(item);
+        this.#markSent(item);
         await this.vault.save();
         this.changed();
       }
@@ -1259,9 +1316,11 @@ export class Engine extends EventEmitter {
     const m = (this.vault.data.convs[item.to] || []).find((x) => x.id === item.payload.id);
     if (m && m.status !== 'delivered' && m.status !== 'read') m.status = 'sent';
   }
-  #markFailed(item) {
+  #markFailed(item, reason) {
     const m = (this.vault.data.convs[item.to] || []).find((x) => x.id === item.payload.id);
-    if (m) m.status = 'failed';
+    if (!m) return;
+    m.status = 'failed';
+    if (reason) m.reason = reason;
   }
 
   #store(address, msg) {
@@ -1360,18 +1419,24 @@ export class Engine extends EventEmitter {
         if (env.from !== this.me.address && /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(env.from || '')) this.#system(env.from, 'A message could not be opened and was dropped.');
       }
     }
+    // The receipts wait in the outbox from the same save as the messages, so
+    // a lost acknowledgement loses none: the batch that comes again is
+    // all duplicates, which get none.
+    const queued = [];
+    for (const [to, ids] of Object.entries(receipts)) {
+      if (this.#left(to)) continue;
+      for (const batch of batches(ids)) {
+        const item = { to, payload: { v: 1, kind: 'receipt', id: newId(), ids: batch, at: arrived } };
+        this.vault.data.outbox.push(item);
+        queued.push(item);
+      }
+    }
     // State first, then acknowledge: a crash in between means the server sends
     // the message again and libsignal reports it as a duplicate.
     await this.vault.save();
     await this.api('POST', '/api/v1/inbox/ack', { body: { ids: envs.map((e) => e.id) } });
     this.changed();
-    for (const [to, ids] of Object.entries(receipts)) {
-      if (this.#left(to)) continue;
-      for (const batch of batches(ids)) {
-        await this.#sendPayload(to, { v: 1, kind: 'receipt', id: newId(), ids: batch, at: arrived }).catch((e) => this.log('receipt not sent: ' + e.message));
-      }
-    }
-    await this.vault.save();
+    for (const item of queued) await this.#first(item).catch((e) => this.log('receipt not sent: ' + e.message));
   }
 
   // pollOnce fetches and opens waiting messages; wait makes it a long poll.
@@ -1463,6 +1528,7 @@ export class Engine extends EventEmitter {
     // A removed app asks its server nothing more, and one joining again has
     // nothing to ask yet.
     if (!this.joined || this.vault.data.removed) return;
+    await this.serial(() => this.#unsent()).catch((e) => this.log('messages being sent stay as they are: ' + e.message));
     this.running = true;
     this.online = false;
     // A loop stopped while it waits ends then, even if a newer one runs.
@@ -1512,10 +1578,41 @@ export class Engine extends EventEmitter {
 
   #round = 0;
 
+  // #unsent settles messages still 'sending' as the app starts: one whose
+  // payload is in the outbox waits there, and one from before the outbox
+  // kept them was cut off and is shown as not sent.
+  async #unsent() {
+    const d = this.vault.data;
+    const waiting = new Set(d.outbox.map((item) => item.payload && item.payload.id));
+    let changed = false;
+    for (const conv of Object.values(d.convs)) {
+      for (const m of conv) {
+        if (m.dir !== 'out' || m.status !== 'sending') continue;
+        if (waiting.has(m.id)) {
+          m.status = 'waiting';
+        } else {
+          m.status = 'failed';
+          m.reason = CLOSED;
+        }
+        changed = true;
+      }
+    }
+    if (changed) { await this.vault.save(); this.changed(); }
+  }
+
+  // Engine.STOP_WAIT is how long the app, as it quits, waits for what it is
+  // sending now. Tests shorten it.
+  static STOP_WAIT = 3000;
+
+  // stop ends the loop. What is being sent now may end first, for at most
+  // STOP_WAIT; what it cuts off stays in the outbox.
   async stop() {
     this.running = false;
     clearInterval(this.pruner);
     this.pruner = null;
+    let timer;
+    await Promise.race([this.queue, new Promise((r) => { timer = setTimeout(r, Engine.STOP_WAIT); timer.unref?.(); })]);
+    clearTimeout(timer);
   }
 
   // ── Adding and removing devices ──
@@ -1724,6 +1821,7 @@ export class Engine extends EventEmitter {
     const now = Date.now();
     for (const [a, list] of Object.entries(d.convs)) {
       convs[a] = list.map((m) => ({ id: m.id, dir: m.dir, kind: m.kind, text: m.text, at: m.at, status: m.status, deliveredAt: m.deliveredAt, readAt: m.readAt,
+        reason: m.status === 'failed' && typeof m.reason === 'string' ? m.reason : undefined,
         file: m.file ? { name: cleanFileName(m.file.name), size: m.file.size, type: m.file.type, saveable: this.#saveable(m, now) } : undefined }));
     }
     return {

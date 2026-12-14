@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as Signal from '@signalapp/libsignal-client';
 import { Engine } from '../src/core/engine.mjs';
-import { HttpError, Net } from '../src/core/net.mjs';
+import { HttpError, Net, Unreachable } from '../src/core/net.mjs';
 import { b64, unb64 } from '../src/core/proto.mjs';
 import { Vault } from '../src/core/vault.mjs';
 
@@ -779,7 +779,8 @@ test('a pair the server did not take is offered again, and a server that lost th
 });
 
 // A wrapped api whose sends get the answers in `answers`, one each, then
-// `rest`; 0 means the server cannot be reached and 200 lets the send through.
+// `rest`; 0 means the server cannot be reached, as Net says it
+// (Unreachable), and 200 lets the send through.
 function sendAnswers(app) {
   const api = app.api;
   const s = { answers: [], rest: 200, tries: 0, restore: () => { app.api = api; } };
@@ -787,7 +788,7 @@ function sendAnswers(app) {
     if (method === 'POST' && apiPath === '/api/v1/send') {
       s.tries++;
       const how = s.answers.length ? s.answers.shift() : s.rest;
-      if (how === 0) throw new Error('connect ECONNREFUSED');
+      if (how === 0) throw new Unreachable('connect ECONNREFUSED');
       if (how !== 200) throw new HttpError(how, how === 403 ? 'Refused.' : 'beta.e2e.test could not be reached. Mohur will try again.');
     }
     return api.call(this, method, apiPath, opts);
@@ -863,7 +864,7 @@ test('a message for an organization that cannot take it yet holds up no one else
     if (method === 'POST' && apiPath === '/api/v1/send') {
       const to = opts.body.envelopes[0].to;
       tries.push(to);
-      if (serverDown) throw new Error('connect ECONNREFUSED');
+      if (serverDown) throw new Unreachable('connect ECONNREFUSED');
       if (betaWaits && to === toNigar) throw new HttpError(503, 'Beta LLC (beta.e2e.test) runs an older version of Mohur. Your message waits until its admin updates Mohur.');
     }
     return api.call(this, method, apiPath, opts);
@@ -921,7 +922,7 @@ test('while its server cannot be reached the app sends nothing, and once it can,
   zaur.api = async function (method, apiPath, opts) {
     if (apiPath.startsWith('/api/v1/inbox')) {
       inboxTries++;
-      if (down) throw new Error('connect ECONNREFUSED');
+      if (down) throw new Unreachable('connect ECONNREFUSED');
     }
     return api.call(this, method, apiPath, opts);
   };
@@ -952,6 +953,42 @@ test('while its server cannot be reached the app sends nothing, and once it can,
   } finally {
     await zaur.stop();
     send.restore();
+  }
+});
+
+// C32: receipts were sent from memory after the acknowledgement, so a
+// connection lost at the acknowledgement lost them, and the batch that came
+// again was all duplicates, which get none.
+test('a lost acknowledgement loses no receipt, and the batch that comes again makes no second one', async () => {
+  while (await samir.pollOnce() > 0) { /* drain */ }
+  while (await nigar.pollOnce() > 0) { /* drain */ }
+  const id = await nigar.sendText('samir@alpha.e2e.test', 'Did this arrive?');
+  const mine = () => nigar.snapshot().convs['samir@alpha.e2e.test'].find((m) => m.id === id);
+  const api = samir.api;
+  let acks = 0;
+  let sends = 0;
+  samir.api = async function (method, apiPath, opts) {
+    if (apiPath === '/api/v1/inbox/ack' && acks++ === 0) throw new Unreachable('socket hang up');
+    if (apiPath === '/api/v1/send') sends++;
+    return api.call(this, method, apiPath, opts);
+  };
+  try {
+    await assert.rejects(samir.pollOnce(), Unreachable);
+    assert.equal(sends, 0, 'a receipt went before the acknowledgement');
+    const queued = () => samir.vault.data.outbox.map((i) => [i.to, i.payload.kind, i.payload.ids]);
+    assert.deepEqual(queued(), [['nigar@beta.e2e.test', 'receipt', [id]]]);
+    // The server sends the batch again: it is acknowledged now, and the
+    // receipt waiting already is the only one.
+    assert.equal(await samir.pollOnce(), 1);
+    assert.equal(acks, 2);
+    assert.deepEqual(queued(), [['nigar@beta.e2e.test', 'receipt', [id]]]);
+    await samir.flushOutbox();
+    assert.deepEqual([queued(), sends], [[], 1]);
+    assert.equal(await nigar.pollOnce(), 1);
+    assert.equal(mine().status, 'delivered');
+    assert.equal(await samir.pollOnce(), 0, 'the batch came a third time');
+  } finally {
+    samir.api = api;
   }
 });
 
