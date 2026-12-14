@@ -197,10 +197,19 @@
   signed by another key or for another namespace, or malformed); checks
   reach only GitHub on public addresses and port 443, are spaced a minute
   apart, and run daily only once an admin turns that on; `mohurd upgrade`
-  installs only a newer release whose hash is on the list, restarts only
-  mohurd units, keeps the previous binary and puts it back when a service
-  does not come up; the admin calls refuse other sites, signed-out browsers
+  installs the latest release straight from any older one, only when it is
+  newer and its hash is on the list, restarts only mohurd units, and keeps
+  nothing older: a service that does not come up is named with the line
+  that shows why; the admin calls refuse other sites, signed-out browsers
   and malformed choices.
+  Never an older release: the database keeps the newest release that
+  opened it, by number (v0.10.0 after v0.9.9), and an older release refuses
+  it before writing anything; restore refuses a copy of data a newer
+  release opened and a database a newer release opened, even one with no
+  organization yet, and what it puts back keeps the newest; install.sh
+  refuses an older release and leaves the program in place; a development
+  build neither checks nor moves it, and a value that is no release name
+  holds nothing back. Tested in Go, and in the install lab on systemd.
   Certificates: a test ACME server issues the certificate end to end, checking
   the name over TLS-ALPN-01 against the running server; one order with one
   check is made for the server's name, and none for other names or for any

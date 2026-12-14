@@ -180,15 +180,24 @@ sudo mohurd upgrade
 ```
 
 It fetches the latest release list, checks denyfirst's signature and the
-file's hash, keeps the current program as `/usr/local/bin/mohurd.previous`,
-replaces it and restarts every running `mohurd` service. If a service does
-not come back, the previous program is put back and restarted. Data, keys
-and settings stay as they are.
+file's hash, replaces the program and restarts every running `mohurd`
+service. It goes straight to the latest release: from 1 to 3, not through
+2. Data, keys and settings stay as they are.
+
+Mohur never goes back to an older release. The data keeps the newest release
+that opened it, and an older one refuses to start on it, saying which release
+to install instead. So nothing older is kept or put back: if a service does
+not come back after an upgrade, the command says so, with the `journalctl`
+line that shows why; put that right and start it with
+`sudo systemctl start mohurd`. Releases up to v0.2.0 do not check this yet,
+and their `mohurd upgrade` still puts the program it replaced back when a
+service does not come back.
 
 Without internet access on the server, run the install lines on another
 machine without the last one, copy the `~/mohur-V` folder to the server, and
 there run `sudo sh install.sh --binary=mohurd_V_linux_amd64` (or `_arm64`)
-in it.
+in it, with `V` the latest release. It refuses a release older than the one
+installed, and then changes nothing.
 
 ## If the admin cannot sign in
 
@@ -258,8 +267,9 @@ sudo systemctl start mohurd
 `restore` first checks that the file is a whole copy of this organization's
 database, opens with the server's instance key, and is sealed with it, as it
 was made. It refuses without sudo, while Mohur runs, for any other file, for
-a copy changed since the server made it, and when `mohur.db` or `blobs` in
-`/var/lib/mohur` is a link, and then changes nothing. It says when the copy
+a copy changed since the server made it, when `mohur.db`, `blobs` or
+`backups` in `/var/lib/mohur` is a link, and for a copy, or a database to
+replace, that a newer release than itself opened, and then changes nothing. It says when the copy
 was made, from its seal, whatever the file is called. Copies made before
 copies were sealed have no seal and are refused; after an upgrade, the server
 makes a sealed copy a minute after it starts. It keeps the database it

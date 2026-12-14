@@ -33,7 +33,10 @@ denyfirst's release key, which it carries compiled in. The same key is in
 GitHub: whoever takes the GitHub account cannot sign a release.
 
 `sudo mohurd upgrade` installs a file only if its hash is on a verified list,
-and only a version newer than the one running.
+and only a version newer than the one running: the latest, straight from any
+older one. Nothing goes back: a server's data refuses a release older than
+the newest that opened it. So a broken release is mended by the next number,
+never by going back, and every release must open what any older one wrote.
 
 ## Before the first time
 
@@ -168,7 +171,8 @@ git checkout main
 1. On test servers: the install lines in [INSTALL.md](INSTALL.md), with `V`
    set, install it on a new server. On one that runs the release before, the
    Server page's **Check now** shows it, and `sudo mohurd upgrade` installs it
-   and restarts the service.
+   and restarts the service. On one that runs the oldest release still in
+   use, it does the same straight from there.
 2. Build the Store package from the same tag with
    [packaging/windows](../packaging/windows/README.md) and submit it in
    Partner Center. Its version is the app's, with a fourth `.0`: `0.1.0.0`

@@ -519,11 +519,26 @@ check reaches only public addresses on port 443 and follows redirects only
 within GitHub, carries nothing about the organization, and believes a list
 only when the signature verifies. A newer version is shown on every admin
 page and installed by nothing but the operator's `sudo mohurd upgrade`. That
-command installs only a newer release whose hash is on the verified list,
-keeps the running binary as `mohurd.previous`, renames the new one into
-place, restarts every running `mohurd` unit, and puts the previous binary
-back if one does not come up. The desktop app is updated by the Microsoft
-Store and has no update code.
+command installs the latest release, straight from any older one, and only
+when it is newer and its hash is on the verified list; it renames it into
+place and restarts every running `mohurd` unit. Nothing older is kept or put
+back: when a unit does not come up, it says so, with the `journalctl` line
+that shows why. The desktop app is updated by the Microsoft Store and has no
+update code.
+
+Mohur never goes back to an older release, which lacks the newer one's fixes
+and may misread what it wrote. The database keeps the newest release that
+opened it, under `release` in `meta`, and an older release refuses it when it
+opens, before anything is written (`store.OpenRelease`). `restore` refuses a
+copy of data a newer release opened, and refuses to replace a database a
+newer release opened; what it puts back keeps the newest of the three.
+`install.sh` refuses a release older than the one installed before it
+changes anything. Releases are compared by number; a development build is
+no release, so it neither checks nor moves the newest on. Since an upgrade
+goes straight to the latest release, every release opens what any older one
+wrote: a change to what is stored migrates at open from every older shape.
+Releases up to v0.2.0 do not check, and their `mohurd upgrade` still puts
+the program it replaced back when a unit does not come up.
 
 The app gives its version, such as `0.1.0`, in a `Mohur-App` header when it
 joins and each time it signs in, and only to its own server. The server
