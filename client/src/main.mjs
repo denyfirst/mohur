@@ -170,7 +170,7 @@ function wire() {
     shell.showItemInFolder(target.filePath);
     return true;
   });
-  handle('refresh', () => engine.serial(() => engine.syncContacts(true)));
+  handle('refresh', () => engine.syncContacts(true));
   handle('read', (address) => engine.markRead(str(address, 300)));
   handle('block', (address) => engine.block(str(address, 300)));
   handle('unblock', (address) => engine.unblock(str(address, 300)));

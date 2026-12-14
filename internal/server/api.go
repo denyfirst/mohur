@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/denyfirst/mohur/internal/proto"
@@ -267,23 +269,123 @@ func notAllowed(c store.Connection) string {
 	return "You cannot write to " + c.Name + ". Your admin chooses who can, on the Partners page."
 }
 
-// partnerPeople returns a partner's directory, fetched again when older than
-// a minute (or at once when fresh is set) and taken from cache when the
-// partner cannot be reached.
+// A partner's people are read from the partner and kept here. A list younger
+// than dirFresh answers at once. Otherwise one read of that partner runs at
+// a time, shared by everyone asking, for at most dirTry on its own clock, so
+// a slow partner still fills the cache for the next ask. An ask waits for it
+// only as long as its caller allows, and then has the cached list. A read
+// that fails is not tried again for dirRetryFirst, then twice as long each
+// time, at most dirRetryMost; a fresh ask does not wait for that.
+const (
+	dirFresh      = time.Minute
+	dirRetryFirst = time.Minute
+	dirRetryMost  = 10 * time.Minute
+)
+
+// dirTry is the longest one read of a partner takes, and dirWait how long
+// contacts waits for all partners together, well inside the 30 seconds an
+// app waits for its answer. Tests shorten both with setDirTimes.
+const (
+	dirTry  = 10 * time.Second
+	dirWait = 4 * time.Second
+)
+
+// setDirTimes replaces dirWait and dirTry; tests only.
+func (s *Server) setDirTimes(wait, try time.Duration) {
+	s.dirWait.Store(int64(wait))
+	s.dirTry.Store(int64(try))
+}
+
+// dirRead is a partner whose people are being read, or whose last read
+// failed.
+type dirRead struct {
+	done chan struct{} // closed when the read that runs ends; nil when none runs
+	next time.Time     // no read before this, after a failed one
+	wait time.Duration // the wait before next
+}
+
+// partnerPeople returns a partner's people: the cached list while it is
+// fresh, else what a read gives within ctx, else the cached list.
 func (s *Server) partnerPeople(ctx context.Context, c store.Connection, fresh bool) []proto.Person {
 	cached, fetched, err := s.st.Directory(c.Domain)
-	if err == nil && !fresh && s.now().Sub(fetched) < time.Minute {
+	if err == nil && !fresh && s.now().Sub(fetched) < dirFresh {
 		return cached
 	}
-	var got []proto.Person
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	done := s.readPartner(c, fresh)
+	if done == nil {
+		return cached
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return cached
+	}
+	people, _, err := s.st.Directory(c.Domain)
+	if err != nil {
+		return cached
+	}
+	return people
+}
+
+// readPartner starts a read of a partner's people, or joins the one that
+// runs, and returns what closes when it ends. It returns nil while a failed
+// read is waited out, unless fresh is set.
+func (s *Server) readPartner(c store.Connection, fresh bool) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.dirs[c.Domain]
+	if r == nil {
+		r = &dirRead{}
+		s.dirs[c.Domain] = r
+	}
+	if r.done != nil {
+		return r.done
+	}
+	if !fresh && s.now().Before(r.next) {
+		return nil
+	}
+	done := make(chan struct{})
+	r.done = done
+	s.dirWork.Add(1)
+	go func() {
+		defer s.dirWork.Done()
+		ok := s.fetchPartner(c)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		r.done = nil
+		if ok {
+			delete(s.dirs, c.Domain)
+		} else {
+			r.wait = min(max(dirRetryFirst, 2*r.wait), dirRetryMost)
+			r.next = s.now().Add(r.wait)
+		}
+		close(done)
+	}()
+	return done
+}
+
+// readAgain forgets a failed read of a partner, whose connection changed or
+// who just told us its people changed, so the next ask reads it at once.
+func (s *Server) readAgain(domain string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.dirs[domain]; r != nil {
+		r.next, r.wait = time.Time{}, 0
+	}
+}
+
+// fetchPartner reads a partner's people and keeps those its key vouches for.
+// It reports whether the partner answered.
+func (s *Server) fetchPartner(c store.Connection) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(s.dirTry.Load()))
 	defer cancel()
-	if s.fedCall(ctx, c, "GET", "/fed/v1/directory", nil, &got) != nil {
-		return cached
+	var got []proto.Person
+	if err := s.fedCall(ctx, c, "GET", "/fed/v1/directory", nil, &got); err != nil {
+		s.log.Info("a partner's people could not be read", "partner", c.Domain, "err", err)
+		return false
 	}
-	valid := checkDirectory(c, got)
-	_ = s.st.SetDirectory(c.Domain, valid)
-	return valid
+	_ = s.st.SetDirectory(c.Domain, c.Key, checkDirectory(c, got))
+	return true
 }
 
 // checkDirectory keeps the entries of a partner's directory that its own key
@@ -348,12 +450,20 @@ func (s *Server) contacts(w http.ResponseWriter, r *http.Request, c clientSessio
 	left := s.departuresFor("")
 	orgs := []orgView{{Domain: o.Domain, Name: o.Name, Key: proto.B64(o.Pub)}}
 	conns, _ := s.st.Connections()
-	for _, conn := range conns {
-		if conn.State != store.Connected || !conn.Allows(c.user) {
-			continue
-		}
+	conns = slices.DeleteFunc(conns, func(conn store.Connection) bool { return conn.State != store.Connected || !conn.Allows(c.user) })
+	// Every partner is read at once, and none is waited for longer than
+	// dirWait: one that cannot be reached answers with its cached list.
+	lists := make([][]proto.Person, len(conns))
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(s.dirWait.Load()))
+	defer cancel()
+	var wg sync.WaitGroup
+	for i, conn := range conns {
+		wg.Go(func() { lists[i] = s.partnerPeople(ctx, conn, fresh) })
+	}
+	wg.Wait()
+	for i, conn := range conns {
 		orgs = append(orgs, orgView{Domain: conn.Domain, Name: conn.Name, Key: conn.Key})
-		for _, p := range s.partnerPeople(r.Context(), conn, fresh) {
+		for _, p := range lists[i] {
 			if p.Left != nil {
 				left = append(left, *p.Left)
 			} else {

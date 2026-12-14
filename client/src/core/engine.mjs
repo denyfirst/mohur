@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import * as Signal from '@signalapp/libsignal-client';
 import { b64, unb64, sign, ContextSession, ContextLink, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber } from './proto.mjs';
-import { HttpError } from './net.mjs';
+import { HttpError, Unreachable } from './net.mjs';
 import { cleanFileName } from './files.mjs';
 import { applyReceipt, batches, MAX_IDS } from './receipts.mjs';
 
@@ -40,6 +40,12 @@ const KEEP_REPLACED = 63 * DAY;
 // None is made while the server cannot be reached at all.
 const RETRY_FIRST = 5000;
 const RETRY_MOST = 10 * 60000;
+// The contacts are read every minute, and 15 seconds after a read that got
+// no answer; mail goes on meanwhile. A partner's DNS key is kept 5 minutes
+// when it agrees with what our server says, or when the lookup failed.
+const SYNC_EVERY = 60000;
+const SYNC_AGAIN = 15000;
+const DNS_KEEP = 5 * 60000;
 // The app gives its version to its own server, which asks an app too old for
 // it to update. Nothing else learns it.
 const APP_VERSION = /^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/;
@@ -797,9 +803,81 @@ export class Engine extends EventEmitter {
 
   // syncContacts reads the directory from our server. Partner keys it reports
   // are checked against each partner's own DNS record, so our own server
-  // cannot quietly swap a partner's key.
+  // cannot quietly swap a partner's key. The list is read and checked outside
+  // the serial queue, so a slow server or DNS holds up no message, and
+  // applied inside it. It must not be called from inside the queue, which
+  // uses #syncNow.
   async syncContacts(fresh = false) {
+    const read = await this.#readContacts(fresh);
+    await this.serial(() => this.#applyContacts(read));
+  }
+
+  // #syncNow reads and applies the list from inside the serial queue.
+  async #syncNow(fresh) {
+    await this.#applyContacts(await this.#readContacts(fresh));
+  }
+
+  // Each read is numbered as it starts; one that started before the read
+  // applied last is not applied, so an older list never undoes a newer one.
+  #contactsAsked = 0;
+  #contactsApplied = 0;
+
+  async #readContacts(fresh) {
+    const n = ++this.#contactsAsked;
     const res = await this.api('GET', '/api/v1/contacts' + (fresh ? '?fresh=1' : ''));
+    const orgs = Array.isArray(res && res.orgs) ? res.orgs.filter((o) => o && typeof o.domain === 'string' && o.domain !== this.me.domain) : [];
+    return { n, res, dns: await this.#partnerKeys(orgs) };
+  }
+
+  // Engine.DNS_WAIT is how long a read waits for partners' DNS records, all
+  // looked up at once. Tests shorten it.
+  static DNS_WAIT = 5000;
+
+  // #dns is each partner's key as its DNS record last gave it (null when the
+  // lookup failed), until when it is kept, and the lookup that runs, if any.
+  #dns = new Map();
+
+  // #partnerKeys returns the DNS key of each of orgs that answered within
+  // Engine.DNS_WAIT: kept from before while it agrees with the key our server
+  // gives, or after a failed lookup; looked up again otherwise. A lookup
+  // still running is not started again, and an answer that comes late is
+  // kept for the next read.
+  async #partnerKeys(orgs) {
+    const now = Date.now();
+    const keys = new Map();
+    const waits = [];
+    for (const o of orgs) {
+      let e = this.#dns.get(o.domain);
+      if (e && !e.running && e.until > now && (e.key === null || e.key === o.key)) {
+        keys.set(o.domain, e.key);
+        continue;
+      }
+      if (!e || !e.running) {
+        // A lookup that fails, or a record that does not read as one, is
+        // a DNS that does not answer.
+        const running = this.net.txt('_mohur.' + o.domain)
+          .then((records) => parseTXT(records, o.domain).key)
+          .catch(() => null)
+          .then((key) => {
+            this.#dns.set(o.domain, { key, until: Date.now() + DNS_KEEP, running: null });
+            return key;
+          });
+        e = { key: null, until: 0, running };
+        this.#dns.set(o.domain, e);
+      }
+      waits.push(e.running.then((key) => keys.set(o.domain, key)));
+    }
+    if (waits.length) {
+      let timer;
+      await Promise.race([Promise.all(waits), new Promise((r) => { timer = setTimeout(r, Engine.DNS_WAIT); timer.unref?.(); })]);
+      clearTimeout(timer);
+    }
+    return new Map(keys);
+  }
+
+  async #applyContacts({ n, res, dns }) {
+    if (n < this.#contactsApplied) return;
+    this.#contactsApplied = n;
     const d = this.vault.data;
     for (const o of res.orgs) {
       if (o.domain === this.me.domain) {
@@ -807,8 +885,9 @@ export class Engine extends EventEmitter {
         continue;
       }
       const known = d.orgs[o.domain];
-      let dnsKey = null;
-      try { dnsKey = parseTXT(await this.net.txt('_mohur.' + o.domain), o.domain).key; } catch { /* DNS unreachable from here */ }
+      // A partner whose DNS did not answer in time is checked as one whose
+      // DNS cannot be reached from here.
+      const dnsKey = dns.get(o.domain) || null;
       const blocked = dnsKey ? dnsKey !== o.key : Boolean(known && known.key !== o.key);
       d.orgs[o.domain] = { name: o.name, key: blocked && known ? known.key : o.key, blocked };
       if (blocked) this.log(`partner ${o.domain} blocked: its key does not match its DNS record`);
@@ -847,7 +926,7 @@ export class Engine extends EventEmitter {
   // somehow missed shows up without anyone asking.
   refreshIfStale(maxAge = 15000) {
     if (!this.joined || Date.now() - (this.syncedAt || 0) < maxAge) return Promise.resolve(false);
-    return this.serial(() => this.syncContacts()).then(() => true);
+    return this.syncContacts().then(() => true);
   }
 
   // ── Blocking and reporting ──
@@ -1025,7 +1104,7 @@ export class Engine extends EventEmitter {
       await this.api('POST', '/api/v1/send', { body: { envelopes: envs } });
     } catch (e) {
       if (!again || !(e instanceof HttpError) || e.status !== 409) throw e;
-      await this.syncContacts(true);
+      await this.#syncNow(true);
       await this.#deliver(item, false);
     }
   }
@@ -1233,7 +1312,7 @@ export class Engine extends EventEmitter {
     // A device not known yet is looked up in the directory first, which also
     // drops any the person no longer has.
     const pin = own(this.vault.data.pins, env.from);
-    if (!this.orgKey(domain) || !(own(pin && pin.devices, env.fromDevice) || own(pin && pin.gone, env.fromDevice))) await this.syncContacts(true).catch(() => {});
+    if (!this.orgKey(domain) || !(own(pin && pin.devices, env.fromDevice) || own(pin && pin.gone, env.fromDevice))) await this.#syncNow(true).catch(() => {});
     if (!env.fromCert || env.fromCert.address !== env.from || env.fromCert.device !== env.fromDevice || !this.#accept(env.fromCert)) {
       throw new Error('sender not verified');
     }
@@ -1389,13 +1468,25 @@ export class Engine extends EventEmitter {
     // A loop stopped while it waits ends then, even if a newer one runs.
     const round = ++this.#round;
     const loop = async () => {
-      let lastSync = 0;
+      // When the contacts are read next, and none before syncAfter, after a
+      // read that got no answer from the server.
+      let syncAt = 0;
+      let syncAfter = 0;
       while (this.running && round === this.#round) {
         try {
-          if (this.directoryChanged || Date.now() - lastSync > 60000) {
-            await this.serial(() => this.syncContacts());
+          if (Date.now() >= syncAfter && (this.directoryChanged || Date.now() >= syncAt)) {
+            try {
+              await this.syncContacts();
+              syncAt = Date.now() + SYNC_EVERY;
+            } catch (e) {
+              // Mail still goes and comes while the contacts cannot be read:
+              // a partner, or the server, too slow to list them holds up no
+              // message. What the app refuses to take stops the round.
+              if (!(e instanceof HttpError) && !(e instanceof Unreachable)) throw e;
+              syncAt = syncAfter = Date.now() + SYNC_AGAIN;
+              this.log('contacts not read: ' + e.message);
+            }
             await this.refreshKeys();
-            lastSync = Date.now();
           }
           // Nothing is sent while the server cannot be reached, so no
           // message is encrypted again for nothing. Once it answers, what
@@ -1544,7 +1635,9 @@ export class Engine extends EventEmitter {
     const res = await this.api('POST', '/api/v1/devices/link/approve', { body: { link: l.id, sig } });
     this.#link = null;
     if (Number.isInteger(res && res.device)) this.#approved.add(res.device);
-    await this.serial(() => this.syncContacts(true));
+    // The computer is added once the server said so; the list read after
+    // that shows it, or the next one does.
+    await this.syncContacts(true).catch((e) => this.log('contacts not read after adding a computer: ' + e.message));
     return { device: res.device };
   }
 
@@ -1579,7 +1672,7 @@ export class Engine extends EventEmitter {
       await this.serial(() => this.signIn().catch(() => {}));
       return;
     }
-    await this.serial(() => this.syncContacts(true));
+    await this.syncContacts(true).catch((e) => this.log('contacts not read after removing a device: ' + e.message));
   }
 
   // dismissNotice takes away a notice about an added device.

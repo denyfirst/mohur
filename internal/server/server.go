@@ -52,6 +52,12 @@ type Server struct {
 	directory int64
 	// heldWork is the held mail being sent, one worker per partner.
 	heldWork sync.WaitGroup
+	// dirs are the partners whose people are being read, or whose last read
+	// failed; dirWork is those reads.
+	dirs    map[string]*dirRead
+	dirWork sync.WaitGroup
+	dirWait atomic.Int64
+	dirTry  atomic.Int64
 }
 
 type adminSession struct {
@@ -81,8 +87,9 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]string{}, waiters: map[string][]chan struct{}{},
-		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, older: map[string]bool{}, directory: time.Now().Unix()}
+		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, older: map[string]bool{}, dirs: map[string]*dirRead{}, directory: time.Now().Unix()}
 	s.SetClock(time.Now)
+	s.setDirTimes(dirWait, dirTry)
 	s.setOldestApp(OldestApp)
 	return s
 }

@@ -892,6 +892,7 @@ func (s *Server) partnersRemove(w http.ResponseWriter, r *http.Request, admin st
 		return
 	}
 	s.retryDone(d)
+	s.readAgain(d)
 	s.changed()
 	s.log.Info("connection removed", "admin", admin, "partner", d)
 	writeJSON(w, http.StatusOK, map[string]any{})
@@ -920,6 +921,7 @@ func (s *Server) partnersTrust(w http.ResponseWriter, r *http.Request, admin str
 		fail(w, http.StatusConflict, "There is no key change to accept.")
 		return
 	}
+	s.readAgain(in.Domain)
 	s.changed()
 	s.log.Info("partner key accepted", "admin", admin, "partner", in.Domain)
 	writeJSON(w, http.StatusOK, map[string]any{})
