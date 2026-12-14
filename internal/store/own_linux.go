@@ -7,10 +7,11 @@ import (
 	"syscall"
 )
 
-// ownLike gives path the owner and group of dir: a database root puts back
-// belongs to the account the server runs as, which owns its data directory.
-func ownLike(path, dir string) error {
-	info, err := os.Stat(dir)
+// ownLike gives the file name in root the owner and group of root itself: a
+// database root puts back belongs to the account the server runs as, which
+// owns its data directory. A link in name's place is changed, not followed.
+func ownLike(root *os.Root, name string) error {
+	info, err := root.Stat(".")
 	if err != nil {
 		return err
 	}
@@ -18,5 +19,5 @@ func ownLike(path, dir string) error {
 	if !ok {
 		return nil
 	}
-	return os.Chown(path, int(st.Uid), int(st.Gid))
+	return root.Lchown(name, int(st.Uid), int(st.Gid))
 }

@@ -147,6 +147,11 @@ at once. Its waiting mail and an unused code it showed are dropped, and its
 number is never given again. Apps here and partners are told to read the
 directory again, and stop encrypting to it.
 
+Numbers run from 1 to 127, the range the Signal library in the apps takes,
+and are never given twice, a restore included (see Backups). Someone who used
+all 127 adds no device: no invite, New device or link code is made for them,
+and the admin removes them and invites them under a new user name.
+
 The server keeps each removed device's number and sign-in key, the most
 recent 100 per person, and keeps them in the departure if the person leaves.
 When a removed device next signs in with its key, the server answers 410 with
@@ -602,8 +607,11 @@ are beside the database, not in it, and are not in a copy.
 
 `mohurd restore FILE` puts a copy back while `mohurd` is stopped. It runs as
 root, takes the lock `mohurd` holds on its database, and holds it to the end,
-so the server cannot run meanwhile. It checks only a copy of the file in the
-data directory, never the operator's file itself:
+so the server cannot run meanwhile. The data directory belongs to the
+server's account, so every name in it is reached through an `os.Root`, and a
+link where `mohur.db` or `blobs` should be is refused before anything
+changes. It checks only a copy of the file in the data directory, never the
+operator's file itself:
 
 - Before bbolt opens the file, plain reads check what it reads while opening:
   both meta pages are valid, and the freelist they name lies wholly in the file
@@ -615,7 +623,31 @@ data directory, never the operator's file itself:
 - The copy must hold an organization whose signing key unseals with this
   server's instance key and matches the organization's public key.
 
-In the copy, one-time prekeys are dropped, since apps may have handed them out
+A copy put back must not undo what was taken away after it was made, nor
+give a device number twice, since apps refuse any other device under a number
+they saw. So `restore` reads the database it replaces, checked as a copy is,
+if it is this organization's and opens with this instance key, and carries
+forward what only shrinks: departures, devices removed (also with New device),
+invites withdrawn, partners disconnected, the people chosen for each partner,
+spent recovery and reset codes, a partner's key changed since (paused until
+the admin accepts the newer one), and each person's next device number, which
+only grows. People who joined since are not in the copy, and the numbers they
+had stay taken for them. What was added since is not carried: people, devices,
+partners and admin credentials come again by invite, code, connection or
+reset. An admin whose credentials in the copy differ from those it replaces,
+other than recovery codes spent since, signs in only after a reset; until
+then sign-in answers so for every name.
+
+When there is no such database, as on a new server, or it is damaged, nothing
+tells what happened since. Then every person's next device number, and the
+first one for anyone new, moves on by 32, never past 127, and the first never
+past 96, so a new person always has 32 numbers. The admin signs in only after
+a reset. `restore` says what may be back: the people, devices and partners in
+the copy.
+
+Either way, every invite in the copy stops, as one used since would work
+again, and reset codes made in an earlier minute than the restore no longer
+work. In the copy, one-time prekeys are dropped, since apps may have handed them out
 since, and so are link codes, which may have been used since. Records of files
 in transit that are gone are forgotten, and files the copy does not know are
 removed after the swap. The copy may hold an older

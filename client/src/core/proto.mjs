@@ -99,7 +99,8 @@ export function checkOrgDoc(d) {
 export function checkCert(c, orgKey, domain) {
   try {
     const { domain: d } = parseAddress(c.address);
-    if (d !== domain || !Number.isInteger(c.device) || c.device < 1) return false;
+    // The Signal library takes device numbers from 1 to 127.
+    if (d !== domain || !Number.isInteger(c.device) || c.device < 1 || c.device > 127) return false;
     const ik = unb64(c.identityKey);
     if (ik.length !== 33 || ik[0] !== 5 || unb64(c.authKey).length !== 32) return false;
     return verify(orgKey, c.sig, ContextDevice, c.address, c.name, String(c.device), c.identityKey, c.authKey, String(c.issued));

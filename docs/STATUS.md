@@ -26,7 +26,8 @@
   day and keeps the newest seven, which the Server page shows;
   `sudo mohurd restore` puts one back. The People page shows which app version
   each person runs, and an app too old for the server is asked to update.
-  A person has up to five devices. The first joins with an invite; the person
+  A person has up to five devices, numbered from 1 to 127, a number never
+  given twice. The first joins with an invite; the person
   adds each further one from a device they already have, with a one-time code
   that works for ten minutes, and the server signs the new device only once
   the device that showed the code approves it with its own key. Each device gets its own mail.
@@ -291,12 +292,17 @@
   that points past the end of the file, a database before setup, a folder
   and a link are refused, without a crash and without a file left open.
   `mohurd restore` refuses without sudo, while `mohurd` runs, for another
-  server's copy and without the instance key, and then changes nothing; it
+  server's copy and without the instance key, and for a link where the
+  database or the files' folder should be, and then changes nothing; it
   keeps the database it replaces, drops one-time prekeys and keeps files in
-  transit in step with the records. The install lab checks the first copy
-  after a start and its modes, those refusals, a restore on the same server,
-  and one on a new server where the admin signs in with the password and
-  authenticator from before.
+  transit in step with the records. What was taken away since the copy stays
+  away when the database it replaces can be read: people who left, devices
+  removed, invites withdrawn, partners disconnected or no longer chosen,
+  spent codes, and device numbers. Without it, numbers move on by 32 and
+  the admin resets. Every invite in the copy stops. The install lab checks
+  the first copy after a start and its modes, those refusals, a restore on
+  the same server, which reads the database it replaces, and one on a new
+  server, where the admin is asked for a reset and signs in after it.
   Leaving: the departure is kept only for someone who joined, keeps their user
   name from any new invite, and lists only partners that were connected and
   allowed them; files waiting for them go, and files they sent stay. Only the
@@ -357,7 +363,10 @@
   mail per device, files to every device, held mail and its partners, and
   files in transit; and the 18 invite checks: new invites and renewals,
   partners and New device in one change, withdrawals, and joins whose answer
-  was lost.
+  was lost; and the 54 restore checks, one of them on Linux: what a restore
+  keeps from the database it replaces, what it does without one, invites
+  and reset codes from before it, links in the data directory, and device
+  numbers past 127.
 
 ## Tried in the lab
 

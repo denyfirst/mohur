@@ -267,16 +267,69 @@ func restore(args []string, out io.Writer) error {
 	case err != nil:
 		return err
 	}
-	fmt.Fprintf(out, "\nThe copy of %s (%s) is back in place.\n", r.Org.Name, r.Org.Domain)
-	if r.Before != "" {
-		fmt.Fprintf(out, "The database it replaced is kept as %s.\n", r.Before)
-	}
-	fmt.Fprintf(out, "\nStart Mohur again:\n\n    sudo systemctl start mohurd\n\n")
-	fmt.Fprint(out, "What changed after the copy was made is not in it: admins sign in as they did then, people who joined since need a new invite, and partners connected since connect again. Apps upload new one-time keys by themselves.\n")
-	if r.PreKeys+r.Gone+r.Unknown > 0 {
-		fmt.Fprintf(out, "(%d one-time keys dropped, %d files in transit forgotten, %d unknown files removed.)\n", r.PreKeys, r.Gone, r.Unknown)
-	}
+	fmt.Fprint(out, restoreReport(r))
 	return nil
+}
+
+// restoreReport says what a restore did and what the operator and the admin
+// do next.
+func restoreReport(r store.Restored) string {
+	var b strings.Builder
+	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
+	list := func(names []string) string { return strings.Join(names, ", ") }
+	line("")
+	line("The copy of %s (%s) is back in place.", r.Org.Name, r.Org.Domain)
+	if r.Before != "" {
+		line("The database it replaced is kept as %s.", r.Before)
+	}
+	line("")
+	if r.Kept {
+		line("The database it replaced was read, so what was taken away since the copy stays away:")
+		if len(r.LeftSince) > 0 {
+			line("  - People who left since stay gone: %s.", list(r.LeftSince))
+		}
+		if len(r.Withdrawn) > 0 {
+			line("  - Invites withdrawn since stay withdrawn: %s.", list(r.Withdrawn))
+		}
+		if r.DevicesRemoved > 0 {
+			line("  - %d devices removed since stay removed.", r.DevicesRemoved)
+		}
+		if len(r.Disconnected) > 0 {
+			line("  - Partners disconnected since stay disconnected: %s.", list(r.Disconnected))
+		}
+		if len(r.Paused) > 0 {
+			line("  - Partners whose new key was accepted since wait until the admin accepts it again, on the Partners page: %s.", list(r.Paused))
+		}
+		line("  - Device numbers go on from where they were, and spent codes stay spent.")
+		line("What was added since is not in the copy: people who joined since and computers added since join again with a new invite or code, and partners connected since connect again, once their admin has removed the connection.")
+	} else {
+		line("The database it replaced could not be read (%s), so nothing tells what changed since the copy. Whatever was taken away since is back:", r.Unread)
+		line("  - The copy has %d people with %d devices. Anyone removed since, and any device removed since, is back: remove them again on the People page.", r.People, r.Devices)
+		if len(r.Partners) > 0 {
+			line("  - Partners in the copy: %s. Disconnect again any that was disconnected since.", list(r.Partners))
+		}
+		line("Device numbers move on by %d, so a device added since is never taken for a new one.", store.RestoreGap)
+	}
+	if len(r.Invited) > 0 {
+		line("")
+		line("Every invite in the copy is stopped, since one used since would work again. These people get a new invite, with New invite on the People page: %s.", list(r.Invited))
+	}
+	if r.AdminReset {
+		line("")
+		line("The admin's password and authenticator in the copy may be ones replaced or spent since, so they do not work now. Once Mohur runs, make a reset code and give it to the admin, who chooses Forgot your password? on the sign-in page:")
+		line("")
+		line("    sudo mohurd reset-admin")
+	}
+	line("")
+	line("Start Mohur again:")
+	line("")
+	line("    sudo systemctl start mohurd")
+	line("")
+	line("Apps upload new one-time keys by themselves. Reset codes made before now do not work.")
+	if r.PreKeys+r.Gone+r.Unknown > 0 {
+		line("(%d one-time keys dropped, %d files in transit forgotten, %d unknown files removed.)", r.PreKeys, r.Gone, r.Unknown)
+	}
+	return b.String()
 }
 
 // upgrade installs the latest signed release over this binary and restarts

@@ -248,9 +248,10 @@ sudo systemctl start mohurd
 
 `restore` first checks that the file is a whole copy of this organization's
 database and opens with the server's instance key. It refuses without sudo,
-while Mohur runs, and for any other file, and then changes nothing. It keeps
-the database it replaces beside it, as `mohur.db.before-restore-TIME`, and
-says what it did.
+while Mohur runs, for any other file, and when `mohur.db` or `blobs` in
+`/var/lib/mohur` is a link, and then changes nothing. It keeps the database it
+replaces beside it, as `mohur.db.before-restore-TIME`, and says what it did
+and what to do next.
 
 On a new server, after the old one is lost:
 
@@ -265,20 +266,45 @@ On a new server, after the old one is lost:
    sudo systemctl start mohurd
    ```
 
-The organization, its key and its admins come back with the copy, and so does
+The organization, its key and its admin come back with the copy, and so does
 the Let's Encrypt certificate if Mohur got one. The `_mohur` TXT record stays
 as it is, and partners keep trusting the server. Without the kept instance
 key, `restore` refuses: the copy was made with another key.
 
-What changed after the copy was made is not in it. Admins sign in with the
-password and authenticator they had then. People who joined since need a new
-invite, and partners who connected since connect again. People and devices
-removed since are back: remove them again. Codes for adding a device are
-dropped. Messages that waited in the copy and were fetched since come again,
-and the apps drop them as duplicates. One-time keys in the copy are dropped,
-as apps may have used them since; apps upload new ones when they next
-connect. Files in transit that the copy does not know are removed, and files
-it knows that are gone are forgotten.
+What was taken away after the copy was made must not come back with it. On
+the same server, `restore` reads the database it replaces, and keeps from it:
+
+- people who left since, who stay gone, and invites withdrawn since;
+- devices removed since, also with New device, which stay removed;
+- partners disconnected since, which stay disconnected; a partner whose key
+  changed since waits until the admin accepts the newer key again; people no
+  longer chosen for a partner stay unchosen;
+- recovery and reset codes spent since, which stay spent;
+- device numbers: they go on from where they were, so a device added since is
+  never taken for a new one.
+
+What was added since is not in the copy. People who joined since, and
+computers added since, join again with a new invite or code. Partners who
+connected since connect again, once their admin has removed the connection.
+If the admin's password or authenticator changed since, neither the old nor
+the new ones work: make a reset code with `sudo mohurd reset-admin` once Mohur
+runs, and the admin chooses **Forgot your password?**.
+
+On a new server, or when the database it replaces is damaged, nothing tells
+what changed since the copy, and `restore` says so. People, devices and
+partners removed since are back: remove them again on the People and Partners
+pages. The admin signs in only after a reset, as above, since the password and
+authenticator in the copy may be ones replaced since. Device numbers move on
+by 32, so a device added since is never taken for a new one.
+
+Either way, every invite in the copy stops, since one used since would work
+again: the people still to join get a new invite. Reset codes made before the
+restore stop working. Codes for adding a device are dropped. Messages that
+waited in the copy and were fetched since come again, and the apps drop them
+as duplicates. One-time keys in the copy are dropped, as apps may have used
+them since; apps upload new ones when they next connect. Files in transit
+that the copy does not know are removed, and files it knows that are gone are
+forgotten.
 
 ## Remove Mohur
 

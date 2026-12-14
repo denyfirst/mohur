@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
 import { Engine } from '../src/core/engine.mjs';
-import { b64, checkDeparture, sign, ContextDevice, ContextLeft, ContextOrg } from '../src/core/proto.mjs';
+import { b64, checkCert, checkDeparture, sign, ContextDevice, ContextLeft, ContextOrg } from '../src/core/proto.mjs';
 
 function org(domain, server, name = 'Example LLC') {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -43,6 +43,20 @@ test('invites are read strictly', () => {
   for (const bad of ['', 'example.com', 'ABCD-EFGH', 'https://example.com/ABCD-EFGH-IJKL-MNOP', 'example.com/ABCD-1890-IJKL-MNOP', 'localhost/ABCDEFGHIJKLMNOPQRST']) {
     assert.throws(() => Engine.parseInvite(bad), Error, bad);
   }
+});
+
+test('a device certificate counts only for numbers the Signal library takes, 1 to 127', () => {
+  const alpha = org('alpha.example', 'mohur.alpha.example');
+  const ik = b64(Buffer.concat([Buffer.from([5]), crypto.randomBytes(32)]));
+  const auth = b64(crypto.randomBytes(32));
+  const cert = (device) => {
+    const c = { address: 'aylin@alpha.example', name: 'Aylin', device, identityKey: ik, authKey: auth, issued: 1764720000 };
+    c.sig = sign(alpha.privateKey, ContextDevice, c.address, c.name, String(device), ik, auth, String(c.issued));
+    return c;
+  };
+  assert.equal(checkCert(cert(1), alpha.doc.key, 'alpha.example'), true);
+  assert.equal(checkCert(cert(127), alpha.doc.key, 'alpha.example'), true);
+  for (const device of [0, 128, 1 << 20, 1.5]) assert.equal(checkCert(cert(device), alpha.doc.key, 'alpha.example'), false, `device ${device}`);
 });
 
 test('a departure counts only as its own organization signed it', () => {

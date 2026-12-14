@@ -15,6 +15,7 @@ import (
 	"net/http/cookiejar"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,7 +181,24 @@ func TestRestoredServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := labClient(t)
-	call("POST", "/admin/api/signin", map[string]any{"username": admin, "password": labNewPassword, "code": store.TOTP(seed, time.Now())}, 200, nil)
+	// Nothing told the restore what changed since the copy, so the admin's
+	// credentials in it work only after a reset, with a code made since.
+	var refused Problem
+	call("POST", "/admin/api/signin", map[string]any{"username": admin, "password": labNewPassword, "code": store.TOTP(seed, time.Now())}, 401, &refused)
+	if !strings.Contains(refused.Error, "put back from a copy") || !strings.Contains(refused.Error, "sudo mohurd reset-admin") {
+		t.Fatalf("the sign-in after the restore says %q", refused.Error)
+	}
+	resetCode := os.Getenv("MOHUR_LAB_RESET")
+	var reset struct {
+		Admin string `json:"admin"`
+		Seed  string `json:"seed"`
+	}
+	call("POST", "/admin/api/reset/start", map[string]any{"code": resetCode}, 200, &reset)
+	call("POST", "/admin/api/reset/finish", map[string]any{"code": resetCode, "username": reset.Admin, "password": labNewPassword,
+		"totp": store.TOTP(reset.Seed, time.Now())}, 200, nil)
+	if reset.Admin != admin {
+		t.Fatalf("the reset was for %q, want %q", reset.Admin, admin)
+	}
 	var people []struct {
 		Username string `json:"username"`
 	}

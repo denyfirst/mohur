@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -32,7 +33,15 @@ type Admin struct {
 	// Look is the colour scheme the admin picked: "light", "dark", or ""
 	// to follow the system.
 	Look string `json:"look,omitempty"`
+	// MustReset means a copy of the database was put back, and the admin's
+	// credentials in it may be ones replaced or spent since: the admin signs
+	// in again only after a reset.
+	MustReset bool `json:"mustReset,omitempty"`
 }
+
+// ErrMustReset means the database was restored from a copy, and the admin
+// signs in again only with a reset code from whoever runs the server.
+var ErrMustReset = errors.New("the admin signs in again after a reset")
 
 // LookOK reports whether look is a colour scheme an admin can pick.
 func LookOK(look string) bool { return look == "" || look == "light" || look == "dark" }
@@ -248,6 +257,18 @@ func (s *Store) SignIn(username, password, code string) error {
 	now := s.now()
 	accepted := false
 	err := s.db.Update(func(tx *bolt.Tx) error {
+		// After a restore, no credential is checked until a reset, whatever
+		// the name: the copy's may be ones replaced or spent since.
+		admins, err := allAdmins(tx)
+		if err != nil {
+			return err
+		}
+		for _, a := range admins {
+			if a.MustReset {
+				_ = passwordKey(password, make([]byte, 16))
+				return ErrMustReset
+			}
+		}
 		a, err := get[Admin](tx, bucketAdmins, username)
 		if err != nil {
 			// Spend the same work as a real check so timing does not reveal names.

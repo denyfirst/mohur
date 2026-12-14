@@ -138,6 +138,10 @@ func (s *Server) linkApprove(w http.ResponseWriter, r *http.Request, c clientSes
 		return
 	}
 	d, err := s.st.ApproveLink(c.user, c.device, l.ID, func(cert *proto.DeviceCert) { proto.SignDevice(cert, key) })
+	if errors.Is(err, store.ErrNoNumbers) {
+		fail(w, http.StatusConflict, "Every device number for you is used, so no more computers can be added. Your admin can remove you and invite you under a new user name.")
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusConflict, "That computer could not be added. Show a new code and try again.")
 		return

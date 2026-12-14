@@ -13,8 +13,8 @@ import (
 // runs, on the same byte range, and returns ErrRunning while mohurd has it.
 // It cannot hold the lock, as it does elsewhere: Windows does not replace a
 // file that is open. Mohur runs as a server only on Linux.
-func lockDatabase(path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- the database in the data directory
+func lockDatabase(root *os.Root, name string) (func(), error) {
+	f, err := root.OpenFile(name, os.O_RDWR, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return func() {}, nil
 	}

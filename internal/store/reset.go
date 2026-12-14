@@ -65,26 +65,33 @@ func ResetCode(keyFile string, now time.Time) (string, error) {
 }
 
 // resetRandomPart returns the random part of a code that is genuine and still
-// within its hour, or false.
-func (s *Store) resetRandomPart(code string, now time.Time) ([]byte, bool) {
+// within its hour, and the minute it was made, or false.
+func (s *Store) resetRandomPart(code string, now time.Time) ([]byte, int64, bool) {
 	enc := base32.StdEncoding.WithPadding(base32.NoPadding)
 	code = NormalizeCode(code)
 	if len(code) != enc.EncodedLen(resetRandom+resetMAC) {
-		return nil, false
+		return nil, 0, false
 	}
 	raw, err := enc.DecodeString(code)
 	if err != nil || len(raw) != resetRandom+resetMAC {
-		return nil, false
+		return nil, 0, false
 	}
 	random, tag := raw[:resetRandom], raw[resetRandom:]
 	cur := now.Unix() / 60
 	window := int64(ResetLifetime / time.Minute)
 	for m := cur - window + 1; m <= cur; m++ {
 		if hmac.Equal(resetTag(s.resetKey, m, random), tag) {
-			return random, true
+			return random, m, true
 		}
 	}
-	return nil, false
+	return nil, 0, false
+}
+
+// madeBeforeRestore reports whether a code made in minute m was made before
+// a copy of the database was put back, in an earlier minute. The copy cannot
+// know whether it was spent since, so it is refused.
+func madeBeforeRestore(tx *bolt.Tx, m int64) bool {
+	return m < restoredAt(tx)/60
 }
 
 // resetSpent holds the random parts of used codes until they would have
@@ -102,7 +109,7 @@ func spentCodes(tx *bolt.Tx) (resetSpent, error) {
 // CheckResetCode reports whether code is a genuine, unexpired, unused reset
 // code and an admin exists to reset.
 func (s *Store) CheckResetCode(code string) bool {
-	random, ok := s.resetRandomPart(code, s.now())
+	random, minute, ok := s.resetRandomPart(code, s.now())
 	if !ok {
 		return false
 	}
@@ -114,7 +121,7 @@ func (s *Store) CheckResetCode(code string) bool {
 		}
 		k, _ := tx.Bucket(bucketAdmins).Cursor().First()
 		_, used := sp[hex.EncodeToString(random)]
-		usable = k != nil && !used
+		usable = k != nil && !used && !madeBeforeRestore(tx, minute)
 		return nil
 	})
 	return usable
@@ -145,7 +152,7 @@ type Reset struct {
 // works.
 func (s *Store) ResetAdmin(in Reset) ([]string, error) {
 	now := s.now()
-	random, ok := s.resetRandomPart(in.Code, now)
+	random, minute, ok := s.resetRandomPart(in.Code, now)
 	if !ok {
 		return nil, ErrNotFound
 	}
@@ -168,7 +175,7 @@ func (s *Store) ResetAdmin(in Reset) ([]string, error) {
 			return err
 		}
 		id := hex.EncodeToString(random)
-		if _, used := sp[id]; used {
+		if _, used := sp[id]; used || madeBeforeRestore(tx, minute) {
 			return ErrNotFound
 		}
 		a, err := get[Admin](tx, bucketAdmins, in.Username)
@@ -179,6 +186,7 @@ func (s *Store) ResetAdmin(in Reset) ([]string, error) {
 		a.Seed = s.seal("admin/"+a.Username, []byte(in.Seed))
 		a.LastCounter, a.Recovery = counter, hashes
 		a.FactorWindow, a.FactorCount = 0, 0
+		a.MustReset = false
 		for k, until := range sp {
 			if until <= now.Unix() {
 				delete(sp, k)
