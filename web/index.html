@@ -280,6 +280,7 @@
     <section class="card backup-card" id="bak">
       <div class="card-head"><h2>Backups</h2><span class="pill" id="bak-pill"></span></div>
       <p class="notice" id="bak-failed" data-kind="bad"></p>
+      <p class="notice" id="bak-ahead" data-kind="warn"></p>
       <div id="bak-on">
         <dl class="stats">
           <div><dt>Newest copy</dt><dd id="bak-newest"></dd></div>
@@ -297,7 +298,7 @@
             <p>A copy can be put back only with that key. Without it, the organization's signing key and the admins' sign-in codes in a copy stay sealed, but the names of your people and partners in it can be read.</p>
           </div>
         </div>
-        <p class="fine-print">Every day this server copies its database while it keeps working, checks the copy, and keeps the newest seven. To put one back, stop Mohur and run <code id="bak-command"></code> with the copy's file. What changed after a copy is not in it.</p>
+        <p class="fine-print">Every day this server copies its database while it keeps working, checks the copy, and keeps the newest seven, for seven days at most. To put one back, stop Mohur and run <code id="bak-command"></code> with the copy's file. What changed after a copy is not in it.</p>
       </div>
       <p class="hint" id="bak-off" hidden>This server does not make copies of its database.</p>
     </section>

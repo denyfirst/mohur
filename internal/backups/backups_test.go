@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -366,5 +367,137 @@ func TestACopyWithNoSealIsReplacedAtOnce(t *testing.T) {
 	}
 	if _, err := l.Store.CheckCopy(old); err == nil {
 		t.Fatal("a copy with no seal checks out")
+	}
+}
+
+func (l *lab) copies(t *testing.T) []string {
+	t.Helper()
+	copies, err := l.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, c := range copies {
+		out = append(out, c.Name)
+	}
+	return out
+}
+
+func at(t time.Time) string { return store.CopyName(t) }
+
+// What is deleted from the server stays in copies for seven days at most: a
+// copy goes once it is seven days old, on every attempt, one that makes no
+// copy too, and every hour while no copy is due.
+func TestCopiesGoOnceSevenDaysOldEvenWhenNoneCanBeMade(t *testing.T) {
+	l := newLab(t, true)
+	for i := range 3 {
+		l.at = start.Add(time.Duration(i) * Every)
+		l.mustMake(t)
+	}
+	l.free = func(string) (uint64, bool) { return 1 << 20, true }
+	l.at = start.Add(Keep * Every)
+	if _, err := l.Make(); err == nil {
+		t.Fatal("a copy was made on a full disk")
+	}
+	if got, want := l.copies(t), []string{at(start.Add(2 * Every)), at(start.Add(Every))}; !slices.Equal(got, want) {
+		t.Fatalf("after an attempt that failed: %v, want %v", got, want)
+	}
+	if !strings.Contains(l.log.String(), "removed=1") {
+		t.Fatalf("the log: %s", l.log.String())
+	}
+	l.at = start.Add(Every + Keep*Every - time.Second)
+	l.Prune()
+	if got := l.copies(t); len(got) != 2 {
+		t.Fatalf("a copy went before it was seven days old: %v", got)
+	}
+	l.at = start.Add(Every + Keep*Every)
+	l.Prune()
+	if got, want := l.copies(t), []string{at(start.Add(2 * Every))}; !slices.Equal(got, want) {
+		t.Fatalf("a copy seven days old is kept: %v", got)
+	}
+	if !strings.Contains(l.log.String(), "old backup copies removed") {
+		t.Fatalf("the log: %s", l.log.String())
+	}
+
+	// Run removes them when it looks, while a copy is not due.
+	l.free = func(string) (uint64, bool) { return 1 << 40, true }
+	l.at = start.Add(Every + Keep*Every + 12*time.Hour)
+	l.mustMake(t)
+	l.at = start.Add(2*Every + Keep*Every)
+	if l.Due() {
+		t.Fatal("a copy is due within a day of the last")
+	}
+	l.tick()
+	if got, want := l.copies(t), []string{at(start.Add(Every + Keep*Every + 12*time.Hour))}; !slices.Equal(got, want) {
+		t.Fatalf("after Run looked: %v, want %v", got, want)
+	}
+}
+
+// Copies made while the clock ran ahead do not count for the seven and are
+// shown apart. Once a copy is made with the clock right they go, as they
+// would otherwise outlast seven days and, as the newest, have every new copy
+// removed. Until then they are the only copies, and stay.
+func TestCopiesNamedAfterNowGoOnceACopyIsMadeWithTheClockRight(t *testing.T) {
+	l := newLab(t, true)
+	ahead := start.Add(30 * Every)
+	for i := range Keep + 1 {
+		l.at = ahead.Add(time.Duration(i) * time.Hour)
+		l.mustMake(t)
+	}
+	if got := l.copies(t); len(got) != Keep {
+		t.Fatalf("%d copies made within a day are kept, want %d", len(got), Keep)
+	}
+	l.at = start
+	if st := l.State(); st.Count != 0 || st.Ahead != Keep || st.Newest != nil {
+		t.Fatalf("with the clock right again: %+v", st)
+	}
+	l.free = func(string) (uint64, bool) { return 1 << 20, true }
+	if _, err := l.Make(); err == nil {
+		t.Fatal("a copy was made on a full disk")
+	}
+	if got := l.copies(t); len(got) != Keep {
+		t.Fatalf("with no copy named before now, the copies named after it went: %v", got)
+	}
+	l.free = func(string) (uint64, bool) { return 1 << 40, true }
+	c := l.mustMake(t)
+	if got := l.copies(t); !slices.Equal(got, []string{c.Name}) {
+		t.Fatalf("after a copy with the clock right: %v", got)
+	}
+	if st := l.State(); st.Count != 1 || st.Ahead != 0 || st.Newest == nil || st.Newest.Name != c.Name {
+		t.Fatalf("the page then: %+v", st)
+	}
+}
+
+// The database a restore replaced and could not read as this organization's
+// is kept as it was for seven days, and goes after, as copies do. Files the
+// copies' names do not match stay.
+func TestADatabaseARestoreReplacedGoesAfterSevenDays(t *testing.T) {
+	l := newLab(t, true)
+	l.mustMake(t)
+	replaced := filepath.Join(l.Dir(), store.ReplacedName(start))
+	notes := filepath.Join(l.Dir(), "replaced-notes.db")
+	for _, p := range []string{replaced, notes} {
+		if err := os.WriteFile(p, []byte("kept as it was"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.at = start.Add(Keep*Every - time.Second)
+	l.Prune()
+	if _, err := os.Stat(replaced); err != nil {
+		t.Fatalf("the replaced database went before seven days: %v", err)
+	}
+	l.at = start.Add(Keep * Every)
+	ahead := filepath.Join(l.Dir(), store.ReplacedName(l.at.Add(Every)))
+	if err := os.WriteFile(ahead, []byte("kept while the clock ran ahead"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.mustMake(t)
+	for _, p := range []string{replaced, ahead} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s is kept: %v", filepath.Base(p), err)
+		}
+	}
+	if _, err := os.Stat(notes); err != nil {
+		t.Fatalf("a file that is not a replaced database went: %v", err)
 	}
 }

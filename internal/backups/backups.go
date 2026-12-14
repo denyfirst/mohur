@@ -1,5 +1,6 @@
 // Package backups makes the running server's daily copies of its database,
-// in the backups folder of its data directory, and keeps the newest seven.
+// in the backups folder of its data directory, and keeps the newest seven,
+// for seven days at most.
 //
 // A copy holds every record of the database at one moment, read in one
 // transaction while the server keeps working, and is sealed with a key from
@@ -29,23 +30,28 @@ import (
 )
 
 const (
-	// Keep is how many copies are kept.
+	// Keep is how many copies are kept, and for how many days at most.
 	Keep = 7
 	// Every is how often a copy is made.
 	Every = 24 * time.Hour
 	// Folder is the folder in the data directory that holds the copies.
-	Folder = "backups"
+	Folder = store.CopiesFolder
 	// minFree is the room a copy must leave on the disk, besides as much
 	// again as the database, so the database itself can always grow.
 	minFree = 512 << 20
 
 	firstLook = time.Minute // after a start
 	look      = time.Hour   // after that, and after a failure
-	partial   = ".mohur-partial-"
+	partial   = store.PartialPrefix
 	stamp     = "20060102T150405Z"
 )
 
-var copyName = regexp.MustCompile(`^mohur-([0-9]{8}T[0-9]{6}Z)\.db$`)
+var (
+	copyName = regexp.MustCompile(`^mohur-([0-9]{8}T[0-9]{6}Z)\.db$`)
+	// replacedName is a database a restore replaced and could not read as
+	// this organization's, kept as it was (see store.Restore).
+	replacedName = regexp.MustCompile(`^replaced-([0-9]{8}T[0-9]{6}Z)\.db$`)
+)
 
 // Copy is one copy in the folder.
 type Copy struct {
@@ -60,12 +66,15 @@ type Failure struct {
 	Reason string    `json:"reason"`
 }
 
-// State is what the Server page shows.
+// State is what the Server page shows. Count and Newest are of the copies
+// named before now; Ahead counts those named after now, made while the
+// clock ran ahead, which go once a copy is made with the clock right.
 type State struct {
 	Folder  string   `json:"folder"`
 	KeyFile string   `json:"keyFile"`
 	Keep    int      `json:"keep"`
 	Count   int      `json:"count"`
+	Ahead   int      `json:"ahead"`
 	Newest  *Copy    `json:"newest,omitempty"`
 	Failed  *Failure `json:"failed,omitempty"`
 }
@@ -97,7 +106,8 @@ func (s *Service) clock() time.Time {
 // Dir is the folder that holds the copies.
 func (s *Service) Dir() string { return filepath.Join(s.Data, Folder) }
 
-// Run makes a copy whenever one is due, until ctx ends.
+// Run makes a copy whenever one is due, and removes what is past keeping
+// every time it looks, until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	wait := firstLook
 	for {
@@ -106,10 +116,17 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case <-time.After(wait):
 		}
-		if s.Due() {
-			_, _ = s.Make()
-		}
+		s.tick()
 		wait = look
+	}
+}
+
+// tick is what Run does each time it looks.
+func (s *Service) tick() {
+	if s.Due() {
+		_, _ = s.Make()
+	} else {
+		s.Prune()
 	}
 }
 
@@ -137,7 +154,11 @@ func (s *Service) Due() bool {
 
 // List returns the copies in the folder, newest first. Other files are left
 // out.
-func (s *Service) List() ([]Copy, error) {
+func (s *Service) List() ([]Copy, error) { return s.scan(copyName) }
+
+// scan returns the files in the folder whose names name matches, newest
+// first by name.
+func (s *Service) scan(name *regexp.Regexp) ([]Copy, error) {
 	entries, err := os.ReadDir(s.Dir())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -147,7 +168,7 @@ func (s *Service) List() ([]Copy, error) {
 	}
 	var out []Copy
 	for _, e := range entries {
-		m := copyName.FindStringSubmatch(e.Name())
+		m := name.FindStringSubmatch(e.Name())
 		if m == nil || !e.Type().IsRegular() {
 			continue
 		}
@@ -168,8 +189,19 @@ func (s *Service) List() ([]Copy, error) {
 // State is what the Server page shows.
 func (s *Service) State() State {
 	st := State{Folder: s.Dir(), KeyFile: s.KeyFile, Keep: Keep}
-	if copies, err := s.List(); err == nil && len(copies) > 0 {
-		st.Count, st.Newest = len(copies), &copies[0]
+	if copies, err := s.List(); err == nil {
+		now := s.clock()
+		for i, c := range copies {
+			switch {
+			case c.At.After(now):
+				st.Ahead++
+			case st.Newest == nil:
+				st.Newest = &copies[i]
+				fallthrough
+			default:
+				st.Count++
+			}
+		}
 	}
 	st.Failed = s.failed.Load()
 	return st
@@ -191,11 +223,13 @@ func (f *failure) Error() string {
 
 func (f *failure) Unwrap() error { return f.err }
 
-// Make makes a copy now, then removes copies past the newest Keep.
+// Make makes a copy now, then removes what is past keeping, whether the copy
+// was made or not.
 func (s *Service) Make() (Copy, error) {
 	s.making.Lock()
 	defer s.making.Unlock()
-	c, removed, err := s.make()
+	c, err := s.make()
+	removed := s.prune()
 	if err != nil {
 		reason := err.Error()
 		var f *failure
@@ -203,7 +237,7 @@ func (s *Service) Make() (Copy, error) {
 			reason = f.reason
 		}
 		s.failed.Store(&Failure{At: s.clock().UTC(), Reason: reason})
-		s.Log.Warn("no backup copy made", "reason", reason, "detail", err.Error())
+		s.Log.Warn("no backup copy made", "reason", reason, "detail", err.Error(), "removed", removed)
 		return Copy{}, err
 	}
 	s.failed.Store(nil)
@@ -211,26 +245,89 @@ func (s *Service) Make() (Copy, error) {
 	return c, nil
 }
 
-func (s *Service) make() (Copy, int, error) {
+// Prune removes what is past keeping, as Make does after each copy.
+func (s *Service) Prune() {
+	s.making.Lock()
+	defer s.making.Unlock()
+	if removed := s.prune(); removed > 0 {
+		s.Log.Info("old backup copies removed", "removed", removed)
+	}
+}
+
+// prune removes what the folder must no longer hold, by the names' times,
+// and returns how many files went. What is deleted from the server stays in
+// copies for Keep days at most, whether new copies can be made or not:
+//   - a copy, or a database a restore replaced, named Keep days ago or more;
+//   - copies past the newest Keep;
+//   - once a copy is named before now, every copy or replaced database named
+//     after now: made while the clock ran ahead, it would outlast Keep days
+//     and, as the newest, have every new copy removed.
+func (s *Service) prune() int {
+	root, err := s.folder(false)
+	if err != nil {
+		return 0
+	}
+	defer root.Close()
+	copies, err := s.List()
+	if err != nil {
+		return 0
+	}
+	replaced, err := s.scan(replacedName)
+	if err != nil {
+		return 0
+	}
+	now := s.clock()
+	right := slices.ContainsFunc(copies, func(c Copy) bool { return !c.At.After(now) })
+	gone := func(c Copy) bool { return !now.Before(c.At.Add(Keep*Every)) || (right && c.At.After(now)) }
+	removed, kept := 0, 0
+	for _, c := range copies {
+		if gone(c) || kept == Keep {
+			if root.Remove(c.Name) == nil {
+				removed++
+			}
+			continue
+		}
+		kept++
+	}
+	for _, c := range replaced {
+		if gone(c) && root.Remove(c.Name) == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+// folder opens the folder of copies, made first if create says so. A link in
+// its place is refused.
+func (s *Service) folder(create bool) (*os.Root, error) {
 	dir := s.Dir()
 	data, err := os.OpenRoot(s.Data)
 	if err != nil {
-		return Copy{}, 0, &failure{"The data directory cannot be opened", err}
+		return nil, &failure{"The data directory cannot be opened", err}
 	}
 	defer data.Close()
 	switch info, err := data.Lstat(Folder); {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) && create:
 		if err := data.Mkdir(Folder, 0o700); err != nil {
-			return Copy{}, 0, &failure{"The folder " + dir + " cannot be made", err}
+			return nil, &failure{"The folder " + dir + " cannot be made", err}
 		}
 	case err != nil:
-		return Copy{}, 0, &failure{"The folder " + dir + " cannot be read", err}
+		return nil, &failure{"The folder " + dir + " cannot be read", err}
 	case !info.IsDir():
-		return Copy{}, 0, &failure{dir + " is not a folder", nil}
+		return nil, &failure{dir + " is not a folder", nil}
 	}
 	root, err := data.OpenRoot(Folder)
 	if err != nil {
-		return Copy{}, 0, &failure{"The folder " + dir + " cannot be opened", err}
+		return nil, &failure{"The folder " + dir + " cannot be opened", err}
+	}
+	return root, nil
+}
+
+func (s *Service) make() (Copy, error) {
+	dir := s.Dir()
+	root, err := s.folder(true)
+	if err != nil {
+		return Copy{}, err
 	}
 	defer root.Close()
 	sweep(root)
@@ -241,14 +338,14 @@ func (s *Service) make() (Copy, int, error) {
 		free = freeSpace
 	}
 	if room, known := free(dir); known && room < uint64(2*size)+minFree { // #nosec G115 -- a database's size is never negative
-		return Copy{}, 0, &failure{fmt.Sprintf("There is not enough room on the disk: %s is free, a copy needs %s, and %s must stay free after it", mib(room), mib(uint64(size)), mib(uint64(size)+minFree)), nil} // #nosec G115 -- as above
+		return Copy{}, &failure{fmt.Sprintf("There is not enough room on the disk: %s is free, a copy needs %s, and %s must stay free after it", mib(room), mib(uint64(size)), mib(uint64(size)+minFree)), nil} // #nosec G115 -- as above
 	}
 
 	now := s.clock().UTC()
-	name := "mohur-" + now.Format(stamp) + ".db"
+	name := store.CopyName(now)
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
-		return Copy{}, 0, &failure{"No random name could be made", err}
+		return Copy{}, &failure{"No random name could be made", err}
 	}
 	tmp := partial + hex.EncodeToString(random)
 	defer func() { _ = root.Remove(tmp) }() // gone once linked; removed if anything failed
@@ -259,28 +356,18 @@ func (s *Service) make() (Copy, int, error) {
 	// bbolt syncs every transaction it commits, the seal's last.
 	n, err := makeCopy(root, tmp, now)
 	if err != nil {
-		return Copy{}, 0, &failure{"The copy cannot be written", err}
+		return Copy{}, &failure{"The copy cannot be written", err}
 	}
 	// Read back after the sync, this most likely comes from memory: it
 	// proves what the file holds, not the disk under it.
 	if _, err := s.Store.CheckCopy(filepath.Join(dir, tmp)); err != nil {
-		return Copy{}, 0, &failure{"The copy did not check out and was removed", err}
+		return Copy{}, &failure{"The copy did not check out and was removed", err}
 	}
 	if err := root.Link(tmp, name); err != nil {
-		return Copy{}, 0, &failure{"The copy cannot take its name " + name, err}
+		return Copy{}, &failure{"The copy cannot take its name " + name, err}
 	}
 	syncDir(root)
-
-	removed := 0
-	copies, err := s.List()
-	if err == nil && len(copies) > Keep {
-		for _, c := range copies[Keep:] {
-			if root.Remove(c.Name) == nil {
-				removed++
-			}
-		}
-	}
-	return Copy{Name: name, At: now.Truncate(time.Second), Size: n}, removed, nil
+	return Copy{Name: name, At: now.Truncate(time.Second), Size: n}, nil
 }
 
 // sweep removes copies cut short.

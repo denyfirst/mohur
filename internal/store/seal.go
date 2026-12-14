@@ -25,6 +25,23 @@ import (
 
 var bucketCopy = []byte("copy")
 
+// The folder of copies, as the backups service and restore name it.
+const (
+	// CopiesFolder is the folder in the data directory that holds the copies.
+	CopiesFolder = "backups"
+	// PartialPrefix begins the name of a copy being written. The backups
+	// service removes one a stop left.
+	PartialPrefix = ".mohur-partial-"
+	nameStamp     = "20060102T150405Z"
+)
+
+// CopyName is the name of a copy made at t.
+func CopyName(t time.Time) string { return "mohur-" + t.UTC().Format(nameStamp) + ".db" }
+
+// ReplacedName is the name a restore at t gives the database it replaced when
+// that could not be read as this organization's, kept as it was.
+func ReplacedName(t time.Time) string { return "replaced-" + t.UTC().Format(nameStamp) + ".db" }
+
 const (
 	sealLabel = "mohur/copy/v1"
 	sealName  = "seal"
@@ -54,6 +71,11 @@ func copyKey(instanceKey []byte) ([]byte, error) {
 // deleted is in no later copy. It reads in one transaction, so the server
 // keeps working meanwhile. It returns the copy's size.
 func (s *Store) MakeCopy(dir *os.Root, name string, made time.Time) (int64, error) {
+	return makeCopy(s.db, s.copyKey, dir, name, made)
+}
+
+// makeCopy writes src as MakeCopy does, sealed with key.
+func makeCopy(src *bolt.DB, key []byte, dir *os.Root, name string, made time.Time) (int64, error) {
 	f, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return 0, err
@@ -66,9 +88,9 @@ func (s *Store) MakeCopy(dir *os.Root, name string, made time.Time) (int64, erro
 	if err != nil {
 		return 0, err
 	}
-	err = bolt.Compact(dst, s.db, compactTx)
+	err = bolt.Compact(dst, src, compactTx)
 	if err == nil {
-		err = dst.Update(func(tx *bolt.Tx) error { return sealCopy(tx, s.copyKey, made.Unix()) })
+		err = dst.Update(func(tx *bolt.Tx) error { return sealCopy(tx, key, made.Unix()) })
 	}
 	if cerr := dst.Close(); err == nil {
 		err = cerr

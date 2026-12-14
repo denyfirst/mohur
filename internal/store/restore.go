@@ -524,3 +524,84 @@ func sortedKeys[V any](m map[string]V) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// keepReplaced keeps the database a copy is about to replace in the folder of
+// copies, so the restore can be undone, and what that database holds goes
+// within seven days, as from any copy. One read as this organization's
+// becomes a sealed copy made now, which restore takes back. Any other is kept
+// as it was, as ReplacedName(now), which the backups service removes seven
+// days on. It returns where it is kept, and whether that is a copy.
+func keepReplaced(root *os.Root, dir string, read bool, aead cipher.AEAD, sealing []byte, now time.Time) (string, bool, error) {
+	folder, err := copiesFolder(root)
+	if err != nil {
+		return "", false, err
+	}
+	defer folder.Close()
+	if !read {
+		name := ReplacedName(now)
+		if err := root.Link("mohur.db", filepath.Join(CopiesFolder, name)); err != nil {
+			return "", false, err
+		}
+		syncDir(folder)
+		return filepath.Join(dir, CopiesFolder, name), false, nil
+	}
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		return "", false, err
+	}
+	// The database is read from a copy of the file, as readReplaced reads
+	// it, and written as a copy is, through the folder.
+	src := ".mohur-replaced-" + hex.EncodeToString(random[:16])
+	defer func() { _ = root.Remove(src) }()
+	if err := copyWithin(root, "mohur.db", src); err != nil {
+		return "", false, err
+	}
+	partial := PartialPrefix + hex.EncodeToString(random[16:])
+	defer func() { _ = folder.Remove(partial) }() // gone once linked; removed if anything failed
+	err = guarded(func() error {
+		db, err := bolt.Open(filepath.Join(dir, src), 0o600, &bolt.Options{Timeout: time.Second, ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		_, err = makeKept(db, sealing, folder, partial, now)
+		return err
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if _, _, err := checkCopy(filepath.Join(dir, CopiesFolder, partial), aead, sealing); err != nil {
+		return "", false, err
+	}
+	if err := ownLike(folder, partial); err != nil {
+		return "", false, err
+	}
+	name := CopyName(now)
+	if err := folder.Link(partial, name); err != nil {
+		return "", false, err
+	}
+	syncDir(folder)
+	return filepath.Join(dir, CopiesFolder, name), true, nil
+}
+
+// makeKept makes the copy of a replaced database. Tests only change it.
+var makeKept = makeCopy
+
+// copiesFolder opens the folder of copies in root, made as the backups
+// service makes it when there is none: for the server's account only.
+func copiesFolder(root *os.Root) (*os.Root, error) {
+	switch info, err := root.Lstat(CopiesFolder); {
+	case errors.Is(err, os.ErrNotExist):
+		if err := root.Mkdir(CopiesFolder, 0o700); err != nil {
+			return nil, err
+		}
+		if err := ownLike(root, CopiesFolder); err != nil {
+			return nil, err
+		}
+	case err != nil:
+		return nil, err
+	case !info.IsDir():
+		return nil, fmt.Errorf("%s is not a folder", CopiesFolder)
+	}
+	return root.OpenRoot(CopiesFolder)
+}

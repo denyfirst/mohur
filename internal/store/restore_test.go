@@ -524,10 +524,11 @@ func mustPerson(t *testing.T, s *Store, username string) Person {
 }
 
 // The data directory belongs to the server's account and restore runs as
-// root: a link where the database or the files' folder should be is refused,
-// even one that stays in the folder, and nothing it points to is touched.
+// root: a link where the database, the files' folder or the copies' folder
+// should be is refused, even one that stays in the folder, and nothing it
+// points to is touched.
 func TestRestoreRefusesALinkInTheDataDirectory(t *testing.T) {
-	for _, c := range []struct{ name, link string }{{"blobs", "blobs"}, {"blobs within", "blobs"}, {"database", "mohur.db"}} {
+	for _, c := range []struct{ name, link string }{{"blobs", "blobs"}, {"blobs within", "blobs"}, {"database", "mohur.db"}, {"copies", "backups"}} {
 		t.Run(c.name, func(t *testing.T) {
 			s, keyFile, _ := setUpAdmin(t, "a long enough admin password")
 			dir := filepath.Dir(keyFile)

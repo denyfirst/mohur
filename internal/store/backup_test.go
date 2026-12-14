@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -252,8 +253,8 @@ func TestRestorePutsTheCopyBackAndKeepsTheDatabaseItReplaced(t *testing.T) {
 	if r.Org.Domain != "alpha.e2e.test" || r.PreKeys != 7 || r.Gone != 1 || r.Unknown != 1 {
 		t.Fatalf("restored %+v", r)
 	}
-	if want := filepath.Join(dir, "mohur.db.before-restore-20261203T120000Z"); r.Before != want {
-		t.Fatalf("the replaced database is kept as %q, want %q", r.Before, want)
+	if want := filepath.Join(dir, "backups", "mohur-20261203T120000Z.db"); r.Before != want || !r.BeforeCopy {
+		t.Fatalf("the replaced database is kept as %q (a copy: %v), want the copy %q", r.Before, r.BeforeCopy, want)
 	}
 	if !r.Made.Equal(copyMade) {
 		t.Fatalf("the copy says it was made %v, want %v", r.Made, copyMade)
@@ -296,10 +297,21 @@ func TestRestorePutsTheCopyBackAndKeepsTheDatabaseItReplaced(t *testing.T) {
 		t.Fatalf("a file the copy does not know is still there: %v", err)
 	}
 
-	// The replaced database is whole, and the database put back holds no
-	// seal: only a copy has one.
-	if o, _, err := checkFile(r.Before, back.aead, nil, false); err != nil || o.Domain != org.Domain {
+	// The replaced database is a sealed copy made at the restore, for the
+	// server's account only, and nothing else of it is left in the data
+	// directory. The database put back holds no seal: only a copy has one.
+	if o, err := back.CheckCopy(r.Before); err != nil || o.Domain != org.Domain || !Sealed(r.Before) {
 		t.Fatalf("the replaced database: %+v, %v", o, err)
+	}
+	if runtime.GOOS != "windows" {
+		for p, want := range map[string]os.FileMode{filepath.Dir(r.Before): 0o700 | os.ModeDir, r.Before: 0o600} {
+			if info, err := os.Stat(p); err != nil || info.Mode() != want {
+				t.Fatalf("%s: %v, %v; want %v", p, info.Mode(), err, want)
+			}
+		}
+	}
+	if names, _ := filepath.Glob(filepath.Join(dir, "mohur.db?*")); len(names) != 0 {
+		t.Fatalf("the data directory keeps %v", names)
 	}
 	_ = back.db.View(func(tx *bolt.Tx) error {
 		if tx.Bucket(bucketCopy) != nil {
@@ -349,9 +361,8 @@ func TestRestoreRefusesAndChangesNothing(t *testing.T) {
 		if err != nil || !bytes.Equal(after, before) {
 			t.Fatalf("the database changed: %v", err)
 		}
-		matches, _ := filepath.Glob(live + ".before-restore-*")
-		if len(matches) != 0 {
-			t.Fatalf("a refused restore kept %v", matches)
+		if _, err := os.Lstat(filepath.Join(dir, "backups")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("a refused restore kept something: %v", err)
 		}
 		assertNoTemporaryFiles(t, dir)
 	}
@@ -402,17 +413,23 @@ func TestRestoreReplacesAMissingOrDamagedDatabase(t *testing.T) {
 	if err := os.WriteFile(live, []byte("damaged beyond opening"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r, err := Restore(good, dir, keyFile, time.Now())
-	if err != nil || r.Before == "" {
-		t.Fatalf("over a damaged database: %+v, %v", r, err)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	r, err := Restore(good, dir, keyFile, now)
+	if want := filepath.Join(dir, "backups", "replaced-20261203T120000Z.db"); err != nil || r.Before != want || r.BeforeCopy {
+		t.Fatalf("over a damaged database: %+v, %v; want it kept as %s", r, err, want)
 	}
 	if b, err := os.ReadFile(r.Before); err != nil || string(b) != "damaged beyond opening" {
-		t.Fatalf("the damaged database is not kept: %q, %v", b, err)
+		t.Fatalf("the damaged database is not kept as it was: %q, %v", b, err)
+	}
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(r.Before); err != nil || info.Mode() != 0o600 {
+			t.Fatalf("the damaged database is kept as %v: %v", info.Mode(), err)
+		}
 	}
 	if err := os.Remove(live); err != nil {
 		t.Fatal(err)
 	}
-	r, err = Restore(good, dir, keyFile, time.Now().Add(time.Second))
+	r, err = Restore(good, dir, keyFile, now.Add(time.Second))
 	if err != nil || r.Before != "" {
 		t.Fatalf("with no database: %+v, %v", r, err)
 	}
@@ -432,8 +449,9 @@ func assertNoTemporaryFiles(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".mohur-restore-") {
+	more, _ := os.ReadDir(filepath.Join(dir, "backups"))
+	for _, e := range append(entries, more...) {
+		if strings.HasPrefix(e.Name(), ".mohur-") {
 			t.Fatalf("a temporary file is left: %s", e.Name())
 		}
 	}
@@ -570,4 +588,79 @@ func freeRoot(copy []byte) []byte {
 	}
 	e.PutUint64(b[at:], e.Uint64(b[activeMeta(b)+16:]))
 	return b
+}
+
+// The database a restore replaced is a copy restore takes like any other,
+// made at the restore. As with any copy, what was taken away since it stays
+// away: someone the first restore left out does not come back, and the
+// restore says so.
+func TestTheReplacedDatabaseIsACopyLikeAnyOther(t *testing.T) {
+	s, keyFile, _ := setUpAdmin(t, "a long enough admin password")
+	dir := filepath.Dir(keyFile)
+	copyPath := writeCopy(t, s)
+	joinWithPreKeys(t, s, "murad", 1)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	r, err := Restore(copyPath, dir, keyFile, at)
+	if err != nil || !r.BeforeCopy {
+		t.Fatalf("the restore: %+v, %v", r, err)
+	}
+	again, err := Restore(r.Before, dir, keyFile, at.Add(time.Minute))
+	if err != nil || !again.Kept || !again.BeforeCopy || !again.Made.Equal(at) || again.Before == r.Before ||
+		!slices.Equal(again.LeftSince, []string{"murad"}) {
+		t.Fatalf("putting back the replaced database: %+v, %v", again, err)
+	}
+	back, err := Open(dir, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer back.Close()
+	if _, err := back.Person("murad"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("murad, whom the first restore left out, came back: %v", err)
+	}
+	if copies, _ := filepath.Glob(filepath.Join(dir, "backups", "mohur-*.db")); len(copies) != 2 {
+		t.Fatalf("the copies kept: %v", copies)
+	}
+	assertNoTemporaryFiles(t, dir)
+}
+
+// A copy of the replaced database that does not check out stops the restore,
+// and nothing is changed.
+func TestARestoreStopsWhenTheReplacedDatabaseCannotBeKept(t *testing.T) {
+	s, keyFile, _ := setUpAdmin(t, "a long enough admin password")
+	dir := filepath.Dir(keyFile)
+	copyPath := writeCopy(t, s)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(dir, "mohur.db")
+	before, err := os.ReadFile(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeKept = func(src *bolt.DB, key []byte, dir *os.Root, name string, made time.Time) (int64, error) {
+		n, err := makeCopy(src, key, dir, name, made)
+		if err != nil {
+			return 0, err
+		}
+		f, err := dir.OpenFile(name, os.O_WRONLY, 0)
+		if err != nil {
+			return 0, err
+		}
+		defer f.Close()
+		return n / 2, f.Truncate(n / 2)
+	}
+	t.Cleanup(func() { makeKept = makeCopy })
+	if _, err := Restore(copyPath, dir, keyFile, time.Now()); err == nil || !strings.Contains(err.Error(), "could not be kept, so nothing was changed") {
+		t.Fatalf("a restore whose replaced database was not kept: %v", err)
+	}
+	if after, err := os.ReadFile(live); err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("the database changed: %v", err)
+	}
+	if kept, _ := os.ReadDir(filepath.Join(dir, "backups")); len(kept) != 0 {
+		t.Fatalf("the copies' folder holds %v", kept)
+	}
+	assertNoTemporaryFiles(t, dir)
 }
