@@ -146,6 +146,40 @@ sudo install -m 0755 "${work}/mohurd-v0.0.2" /usr/local/bin/mohurd
 sudo systemctl start mohurd.service
 wait_https
 
+echo '--- an instance key that does not fit'
+# mohurd makes a key only with a new database. With the key gone, or another
+# in its place, it does not start, changes nothing, and says which to put back.
+sudo systemctl stop mohurd.service
+db_before="$(sudo sha256sum /var/lib/mohur/mohur.db)"
+sudo cp -p /etc/mohur/instance.key "${work}/instance.key.kept"
+sudo rm /etc/mohur/instance.key
+for case in missing other; do
+  if test "${case}" = other; then
+    sudo sh -c 'head -c 32 /dev/urandom > /etc/mohur/instance.key'
+    sudo chown root:mohur /etc/mohur/instance.key
+    sudo chmod 0640 /etc/mohur/instance.key
+    want="the instance key /etc/mohur/instance.key does not open this server's data in /var/lib/mohur, so nothing was changed. Put back the key the data was made with"
+  else
+    want="the instance key /etc/mohur/instance.key is missing, and /var/lib/mohur holds this server's data, so nothing was changed. Only the key the data was made with opens it: put that key back at /etc/mohur/instance.key"
+  fi
+  since="$(date '+%Y-%m-%d %H:%M:%S')"
+  sudo systemctl start mohurd.service || true
+  sleep 2
+  if sudo systemctl is-active --quiet mohurd.service; then fail "mohurd started with the instance key ${case}"; fi
+  sudo journalctl -u mohurd.service --since "${since}" --no-pager -o cat > "${work}/key.log"
+  grep -qF "${want}" "${work}/key.log" || { cat "${work}/key.log" >&2; fail "mohurd did not say why the instance key ${case} does not fit"; }
+  sudo systemctl stop mohurd.service
+  sudo systemctl reset-failed mohurd.service
+  if test "${case}" = missing; then
+    sudo test ! -e /etc/mohur/instance.key || fail 'mohurd made an instance key for data made with another'
+  fi
+done
+test "$(sudo sha256sum /var/lib/mohur/mohur.db)" = "${db_before}" || fail 'a refused instance key changed the database'
+sudo install -m 0640 -o root -g mohur "${work}/instance.key.kept" /etc/mohur/instance.key
+sudo rm -f "${work}/instance.key.kept"
+sudo systemctl start mohurd.service
+wait_https
+
 # Copies made before now may predate the admin reset; the restores below
 # want one made after this restart.
 sudo rm -rf /var/lib/mohur/backups

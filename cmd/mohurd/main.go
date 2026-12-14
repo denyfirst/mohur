@@ -263,7 +263,10 @@ func restore(args []string, out io.Writer) error {
 		return errors.New("restore replaces the server's database: run it with sudo")
 	}
 	r, err := store.RestoreRelease(fs.Arg(0), *dataDir, *keyFile, time.Now(), version)
+	var ke *store.KeyError
 	switch {
+	case errors.As(err, &ke) && ke.Missing:
+		return fmt.Errorf("the instance key %s is missing, so nothing was changed. Put the instance key kept with the copy there (owner root, group mohur, mode 0640), then run this again", *keyFile)
 	case errors.Is(err, store.ErrRunning):
 		return errors.New("mohurd is running, so nothing was changed. Stop it first: sudo systemctl stop mohurd")
 	case errors.Is(err, store.ErrChanged):
