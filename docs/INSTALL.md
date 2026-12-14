@@ -284,8 +284,10 @@ the same server, `restore` reads the database it replaces, and keeps from it:
   never taken for a new one.
 
 What was added since is not in the copy. People who joined since, and
-computers added since, join again with a new invite or code. Partners who
-connected since connect again, once their admin has removed the connection.
+computers added since, join again with a new invite or code: their app says
+the server does not know it and offers **Join again**, which keeps their
+conversations on that computer. Partners who connected since connect again,
+once their admin has removed the connection.
 If the admin's password or authenticator changed since, neither the old nor
 the new ones work: make a reset code with `sudo mohurd reset-admin` once Mohur
 runs, and the admin chooses **Forgot your password?**.
@@ -295,7 +297,9 @@ what changed since the copy, and `restore` says so. People, devices and
 partners removed since are back: remove them again on the People and Partners
 pages. The admin signs in only after a reset, as above, since the password and
 authenticator in the copy may be ones replaced since. Device numbers move on
-by 32, so a device added since is never taken for a new one.
+by 32, so a device added since is never taken for a new one. People who
+joined since, and computers added since, join again with a new invite or
+code, as above.
 
 Either way, every invite in the copy stops, since one used since would work
 again: the people still to join get a new invite. Reset codes made before the
