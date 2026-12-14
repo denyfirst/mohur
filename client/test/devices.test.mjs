@@ -354,3 +354,41 @@ test('a new computer takes only a certificate for its own keys, from its own org
   await assert.rejects(e.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOP'), /already joined/);
   await assert.rejects(e.forgetLink(), /already joined/);
 });
+
+test('a computer joining again with a code says what that does to what it set aside, while it waits too, and takes it back', async () => {
+  const doc = { v: 1, domain: 'alpha.example', name: 'Alpha LLC', server: 'mohur.alpha.example', key: alpha.key };
+  doc.sig = sign(alpha.privateKey, ContextOrg, doc.domain, doc.name, doc.server, doc.key);
+  let result = () => ({ state: 'waiting' });
+  const net = {
+    txt: async () => [`v=mohur1 server=${doc.server} key=${doc.key}`],
+    request: async (method, url) => {
+      const path = new URL(url).pathname;
+      if (path === '/.well-known/mohur') return doc;
+      if (path === '/api/v1/devices/link/ask') return { expires: 9 };
+      if (path === '/api/v1/devices/link/result') return result();
+      throw new Error('not asked here: ' + path);
+    },
+  };
+  const kept = { v: 1, me: { address: me, name: 'Aylin', device: 1, domain: 'alpha.example', orgKey: alpha.key, orgName: 'Alpha LLC' },
+    convs: { [nigar]: [{ id: 'm1', dir: 'in', kind: 'text', text: 'Hello, Aylin.', at: 1 }] }, read: { [nigar]: 1 }, pins: {}, orgs: {} };
+  const e = new Engine({ data: { v: 1, me: null, kept }, save: async () => {} }, net, { label: 'DESKTOP', appVersion: '0.1.6' });
+  const asked = await e.askToAdd('alpha.example/abcd-efgh-ijkl-mnop');
+  const set = { org: 'Alpha LLC', domain: 'alpha.example' };
+  assert.deepEqual([asked.kept, asked.keptFate], [set, 'same']);
+  assert.deepEqual(e.snapshot(), { joined: false, kept: set, linking: { org: 'Alpha LLC', domain: 'alpha.example', number: asked.number, keptFate: 'same' } });
+  kept.me.orgKey = other.key;
+  assert.equal(e.snapshot().linking.keptFate, 'new-key');
+  kept.me.domain = 'beta.example';
+  assert.equal(e.snapshot().linking.keptFate, 'other');
+  Object.assign(kept.me, { domain: 'alpha.example', orgKey: alpha.key });
+  await e.forgetLink();
+  assert.deepEqual(e.snapshot(), { joined: false, kept: set });
+  const again = await e.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOP');
+  const p = e.vault.data.pending;
+  result = () => ({ state: 'added', cert: signed(alpha, { address: me, name: 'Aylin', device: 2, identityKey: p.identityKey, authKey: p.authKey, issued: 7 }) });
+  assert.equal(again.keptFate, 'same');
+  await e.addedYet();
+  assert.equal(e.vault.data.kept, undefined);
+  assert.deepEqual(e.vault.data.convs[nigar].map((m) => m.text), ['Hello, Aylin.']);
+  assert.deepEqual(e.vault.data.read, { [nigar]: 1 });
+});

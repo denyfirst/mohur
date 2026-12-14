@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('mohur', {
   askToAdd: (text) => call('ask-to-add', String(text)),
   addedYet: () => call('added-yet'),
   forgetLink: () => call('forget-link'),
+  joinAgain: () => call('join-again'),
+  backToKept: () => call('back-to-kept'),
   devices: () => call('devices'),
   showCode: () => call('show-code'),
   codeAnswered: () => call('code-answered'),

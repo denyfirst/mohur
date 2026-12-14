@@ -270,7 +270,19 @@ export class Engine extends EventEmitter {
   async previewInvite(text) {
     const { domain } = Engine.parseInvite(text);
     const doc = await this.verifyOrg(domain);
-    return { domain: doc.domain, name: doc.name, server: doc.server };
+    return { domain: doc.domain, name: doc.name, server: doc.server, ...this.#againstKept(doc) };
+  }
+
+  // #againstKept says what joining this organization does to conversations
+  // set aside to join again: 'other' deletes them, 'new-key' brings them back
+  // but trusts its people afresh, as the organization's key is not the one
+  // this app knew.
+  #againstKept(doc) {
+    const k = this.vault.data && this.vault.data.kept;
+    if (!k || !k.me) return {};
+    const kept = { org: k.me.orgName, domain: k.me.domain };
+    if (doc.domain !== k.me.domain) return { kept, keptFate: 'other' };
+    return { kept, keptFate: doc.key === k.me.orgKey ? 'same' : 'new-key' };
   }
 
   async join(text) {
@@ -301,8 +313,11 @@ export class Engine extends EventEmitter {
     const auth = crypto.generateKeyPairSync('ed25519');
     const identityKey = b64(identity.getPublicKey().serialize());
     const authKey = b64(auth.publicKey.export({ format: 'der', type: 'spki' }).subarray(12));
+    // What this app set aside to join again waits until it has joined.
+    const kept = this.vault.data && this.vault.data.kept;
     this.vault.data = {
       v: 1,
+      ...(kept ? { kept } : {}),
       me: null,
       pending: { domain, server: doc.server, orgKey: doc.key, orgName: doc.name, identityKey, authKey },
       signal: { sessions: {}, prekeys: {}, signed: {}, kyber: {}, kyberUsed: [], nextPreKey: 1 },
@@ -335,9 +350,77 @@ export class Engine extends EventEmitter {
       identity: d.identityPriv, registrationId: d.registrationId, auth: d.authPriv, joined: Date.now() };
     delete d.pending; delete d.identityPriv; delete d.authPriv;
     d.pins[cert.address] = { name: cert.name, devices: { [cert.device]: { identityKey: cert.identityKey, issued: cert.issued } }, gone: {} };
+    this.#takeBack(d);
+    delete d.kept;
     await this.vault.save();
     this.changed();
     return { address: cert.address, name: cert.name, org: p.orgName };
+  }
+
+  // ── Joining again ──
+  //
+  // An app its server removed, or no longer knows, can join again: with a new
+  // invite, or with a code from another of the person's computers. It sets
+  // what it holds aside first, and takes the conversations back once it has
+  // joined the same organization; until then the person can go back to
+  // reading them.
+
+  async joinAgain() {
+    return this.serial(async () => {
+      const d = this.vault.data;
+      if (!this.joined) throw new Error('This app is joining already.');
+      if (!d.removed && !d.unknown) throw new Error('This app is still part of its organization.');
+      this.running = false;
+      this.token = null;
+      this.vault.data = { v: d.v, me: null, kept: d };
+      await this.vault.save();
+      this.changed();
+    });
+  }
+
+  // backToKept returns to what was set aside, unjoined as before. Keys made
+  // for a join that did not finish go.
+  async backToKept() {
+    return this.serial(async () => {
+      const d = this.vault.data;
+      if (!d || !d.kept) throw new Error('There is nothing to go back to.');
+      this.vault.data = d.kept;
+      await this.vault.save();
+      this.changed();
+    });
+  }
+
+  // #takeBack brings back what was set aside, into the data of the computer
+  // that just joined, when it joined the same organization: conversations,
+  // who left, who is blocked, and the keys this app trusted for people, so a
+  // changed key is still noticed. A new key for the organization itself
+  // drops what was trusted under the old one. This computer's old self, its
+  // sessions and what waited to go out stay behind; those messages show as
+  // not sent. Another organization gets nothing.
+  #takeBack(d) {
+    const k = d.kept;
+    if (!k || !k.me || k.me.domain !== d.me.domain) return;
+    const sameKey = k.me.orgKey === d.me.orgKey;
+    const convs = k.convs || {};
+    for (const conv of Object.values(convs)) {
+      for (const m of conv) if (m.dir === 'out' && (m.status === 'sending' || m.status === 'waiting')) m.status = 'failed';
+    }
+    d.convs = convs;
+    d.read = k.read || {};
+    if (k.readFrom) d.readFrom = k.readFrom;
+    if (k.left) d.left = k.left;
+    if (k.blocked) d.blocked = k.blocked;
+    if (RETENTION_DAYS.includes(k.retention)) d.retention = k.retention;
+    for (const [address, pin] of Object.entries(k.pins || {})) {
+      if (address === k.me.address || Object.hasOwn(d.pins, address)) continue;
+      let domain;
+      try { ({ domain } = parseAddress(address)); } catch { continue; }
+      if (domain === d.me.domain && !sameKey) continue;
+      d.pins[address] = pin;
+    }
+    for (const [domain, o] of Object.entries(k.orgs || {})) {
+      if (domain !== d.me.domain) d.orgs[domain] = o;
+    }
   }
 
   // #makePair makes and keeps a signed prekey and a post-quantum prekey under
@@ -380,6 +463,10 @@ export class Engine extends EventEmitter {
 
   async signIn() {
     const me = this.me;
+    // What this computer holds. Joining again may set it aside while the
+    // server answers: the answer is then for what was set aside, and changes
+    // nothing in what came after it.
+    const d = this.vault.data;
     const ch = await this.net.request('POST', this.url('/api/v1/session/challenge'), { body: { address: me.address, device: me.device } });
     const key = crypto.createPrivateKey({ key: unb64(me.auth), format: 'der', type: 'pkcs8' });
     const sig = sign(key, ContextSession, me.domain, me.address, String(me.device), ch.nonce);
@@ -387,6 +474,7 @@ export class Engine extends EventEmitter {
     try {
       res = await this.net.request('POST', this.url('/api/v1/session'), { body: { address: me.address, device: me.device, nonce: ch.nonce, sig }, app: this.appVersion });
     } catch (e) {
+      if (this.vault.data !== d) throw e;
       // The server says this device was removed only once the device proved
       // its key. The app stops for good; the conversations stay readable.
       if (e instanceof HttpError && e.status === 410) {
@@ -402,9 +490,26 @@ export class Engine extends EventEmitter {
         this.outdated = e.message;
         this.changed();
       }
+      // The server does not know this computer at all: put back from a copy
+      // made before it joined. Nothing is proved by that, so the app only
+      // says it and offers to join again; it keeps asking, as a later copy
+      // may know it again.
+      if (e instanceof HttpError && e.status === 401 && e.body.code === 'unknown') {
+        if (!d.unknown || d.unknown.text !== e.message) {
+          d.unknown = { text: e.message, at: Date.now() };
+          await this.vault.save();
+          this.changed();
+        }
+      }
       throw e;
     }
+    if (this.vault.data !== d) throw new Error('This app is joining again.');
     this.token = res.token;
+    if (d.unknown) {
+      delete d.unknown;
+      await this.vault.save();
+      this.changed();
+    }
     if (this.outdated) {
       this.outdated = '';
       this.changed();
@@ -632,8 +737,12 @@ export class Engine extends EventEmitter {
     let names;
     try { names = await fs.readdir(dir); } catch { return; }
     const keep = new Set();
-    for (const conv of Object.values(this.vault.data.convs || {})) {
-      for (const m of conv) if (m.dir === 'out' && this.#saveable(m)) keep.add(m.id);
+    // Conversations set aside to join again keep their copies too.
+    const d = this.vault.data || {};
+    for (const convs of [d.convs, d.kept && d.kept.convs]) {
+      for (const conv of Object.values(convs || {})) {
+        for (const m of conv) if (m.dir === 'out' && this.#saveable(m)) keep.add(m.id);
+      }
     }
     for (const n of names) {
       if (keep.has(n) || [...this.#sending].some((id) => n.startsWith(id))) continue;
@@ -1272,12 +1381,16 @@ export class Engine extends EventEmitter {
       this.pruner.unref?.();
     }
     await tidy();
-    if (this.vault.data.removed) return;
+    // A removed app asks its server nothing more, and one joining again has
+    // nothing to ask yet.
+    if (!this.joined || this.vault.data.removed) return;
     this.running = true;
     this.online = false;
+    // A loop stopped while it waits ends then, even if a newer one runs.
+    const round = ++this.#round;
     const loop = async () => {
       let lastSync = 0;
-      while (this.running) {
+      while (this.running && round === this.#round) {
         try {
           if (this.directoryChanged || Date.now() - lastSync > 60000) {
             await this.serial(() => this.syncContacts());
@@ -1297,13 +1410,16 @@ export class Engine extends EventEmitter {
         } catch (e) {
           if (this.online) { this.online = false; this.changed(); }
           this.log('connection problem: ' + e.message);
-          // An app the server is too old for asks again only now and then.
-          await new Promise((r) => setTimeout(r, this.outdated ? 60000 : 5000));
+          // An app the server is too old for, or that it does not know, asks
+          // again only now and then.
+          await new Promise((r) => setTimeout(r, this.outdated || (this.vault.data && this.vault.data.unknown) ? 60000 : 5000));
         }
       }
     };
     this.loop = loop();
   }
+
+  #round = 0;
 
   async stop() {
     this.running = false;
@@ -1340,7 +1456,7 @@ export class Engine extends EventEmitter {
     await this.net.request('POST', `https://${doc.server}/api/v1/devices/link/ask`, { body: { code: link, label: this.label, ...keys }, app: this.appVersion });
     this.vault.data.pending.link = link;
     await this.vault.save();
-    return { org: doc.name, domain, number: linkNumber(link, keys.identityKey, keys.authKey) };
+    return { org: doc.name, domain, number: linkNumber(link, keys.identityKey, keys.authKey), ...this.#againstKept(doc) };
   }
 
   // addedYet asks whether the person approved this computer. Once they did,
@@ -1481,10 +1597,15 @@ export class Engine extends EventEmitter {
   snapshot() {
     if (!this.joined) {
       // A new computer that sent its keys with a code waits for the person's
-      // Add, after a restart too, and shows the same number again.
-      const p = this.vault.data && this.vault.data.pending;
-      if (!p || !p.link) return { joined: false };
-      return { joined: false, linking: { org: p.orgName, domain: p.domain, number: linkNumber(p.link, p.identityKey, p.authKey) } };
+      // Add, after a restart too, and shows the same number again. An app
+      // joining again says whose conversations it set aside.
+      const d = this.vault.data;
+      const p = d && d.pending;
+      const kept = d && d.kept && d.kept.me ? { kept: { org: d.kept.me.orgName, domain: d.kept.me.domain } } : {};
+      if (!p || !p.link) return { joined: false, ...kept };
+      const { keptFate } = this.#againstKept({ domain: p.domain, key: p.orgKey });
+      return { joined: false, ...kept, linking: { org: p.orgName, domain: p.domain, number: linkNumber(p.link, p.identityKey, p.authKey),
+        ...(keptFate ? { keptFate } : {}) } };
     }
     const d = this.vault.data;
     const orgName = (domain) => (domain === this.me.domain ? this.me.orgName : d.orgs[domain] ? d.orgs[domain].name : domain);
@@ -1514,6 +1635,7 @@ export class Engine extends EventEmitter {
     }
     return {
       joined: true, online: Boolean(this.online), outdated: this.outdated, removed: d.removed ? d.removed.text : '',
+      unknown: d.unknown ? d.unknown.text : '',
       retention: RETENTION_DAYS.includes(d.retention) ? d.retention : 0,
       me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain, device: this.me.device },
       people, convs,

@@ -124,6 +124,13 @@ function wire() {
     return asking;
   });
   handle('forget-link', () => engine.forgetLink());
+  // Joining again, after the server removed this computer or no longer knows
+  // it, and going back to reading what was set aside.
+  handle('join-again', () => engine.joinAgain());
+  handle('back-to-kept', async () => {
+    await engine.backToKept();
+    engine.start();
+  });
   // The person's devices, and adding and removing them from here.
   handle('devices', () => engine.ownDevices());
   handle('show-code', () => engine.showCode());

@@ -301,14 +301,14 @@ func restoreReport(r store.Restored) string {
 			line("  - Partners whose new key was accepted since wait until the admin accepts it again, on the Partners page: %s.", list(r.Paused))
 		}
 		line("  - Device numbers go on from where they were, and spent codes stay spent.")
-		line("What was added since is not in the copy: people who joined since and computers added since join again with a new invite or code, and partners connected since connect again, once their admin has removed the connection.")
+		line("What was added since is not in the copy: people who joined since and computers added since join again with a new invite or code; their app says it is not known and offers Join again. Partners connected since connect again, once their admin has removed the connection.")
 	} else {
 		line("The database it replaced could not be read (%s), so nothing tells what changed since the copy. Whatever was taken away since is back:", r.Unread)
 		line("  - The copy has %d people with %d devices. Anyone removed since, and any device removed since, is back: remove them again on the People page.", r.People, r.Devices)
 		if len(r.Partners) > 0 {
 			line("  - Partners in the copy: %s. Disconnect again any that was disconnected since.", list(r.Partners))
 		}
-		line("Device numbers move on by %d, so a device added since is never taken for a new one.", store.RestoreGap)
+		line("Device numbers move on by %d, so a device added since is never taken for a new one. People who joined since, and computers added since, join again with a new invite or code; their app says it is not known and offers Join again.", store.RestoreGap)
 	}
 	if len(r.Invited) > 0 {
 		line("")

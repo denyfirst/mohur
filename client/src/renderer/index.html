@@ -35,6 +35,10 @@
 <main class="join" id="join" hidden>
   <div class="join-card">
     <p class="brand"><span class="wordmark">mohur<span class="stop">.</span></span></p>
+    <div class="update-bar kept" id="kept" hidden>
+      <svg class="i" aria-hidden="true"><use href="#i-left"/></svg>
+      <p><span id="kept-text"></span> <button type="button" class="link" id="kept-back">Back to them</button></p>
+    </div>
     <section id="invite-view">
     <h1>Join your organization</h1>
     <p class="hint">Mohur on this computer is for one person: you. Paste the invite your admin sent you. It looks like <span class="mono">company.com/ABCD-EFGH-…</span></p>
@@ -71,6 +75,7 @@
       <svg class="i seal" aria-hidden="true"><use href="#i-verified"/></svg>
       <div><strong id="wait-org"></strong><span class="sub" id="wait-domain"></span><span class="sub">Verified by its domain record and certificate.</span></div>
     </div>
+    <p class="notice" id="wait-kept" data-kind="bad" hidden></p>
     <p class="hint wait-hint">Your other computer now shows a number. If it is this one, press <strong>Add</strong> there.</p>
     <p class="number" id="wait-number"></p>
     <p class="waiting" id="wait-state" role="status"><span class="dot"></span><span id="wait-text">Waiting for you to press Add…</span></p>
@@ -96,7 +101,10 @@
       <svg class="i" aria-hidden="true"><use href="#i-devices"/></svg>
       <div><p id="added-text"></p><div class="added-actions"><button type="button" class="secondary" id="added-ok">It was me</button><button type="button" class="secondary danger-text" id="added-remove">Remove it</button></div></div>
     </div>
-    <p class="update-bar" id="removed-bar" role="alert" hidden><svg class="i" aria-hidden="true"><use href="#i-left"/></svg><span id="removed-text"></span></p>
+    <div class="update-bar added-bar" id="removed-bar" role="alert" hidden>
+      <svg class="i" aria-hidden="true"><use href="#i-left"/></svg>
+      <div><p id="removed-text"></p><div class="added-actions"><button type="button" class="secondary" id="join-again">Join again</button></div></div>
+    </div>
     <nav class="people" id="people" aria-label="People"></nav>
     <footer class="me">
       <span class="avatar" id="me-avatar" aria-hidden="true"></span>
@@ -162,6 +170,15 @@
     <label class="check"><input type="checkbox" id="report-block" checked> <span id="report-block-text"></span></label>
     <p class="notice" id="report-notice" role="status"></p>
     <div class="sheet-actions"><button type="button" class="secondary" id="report-cancel">Cancel</button><button type="submit" id="report-send">Send report</button></div>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="again-dialog" aria-labelledby="again-title">
+  <form method="dialog">
+    <h2 id="again-title">Join again?</h2>
+    <p class="hint">Paste a new invite from your admin, or enter a code from another computer where you use Mohur. This computer gets new keys.</p>
+    <p class="hint" id="again-kept"></p>
+    <div class="sheet-actions"><button type="button" class="secondary" id="again-cancel">Cancel</button><button type="button" id="again-yes">Join again</button></div>
   </form>
 </dialog>
 

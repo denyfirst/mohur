@@ -24,8 +24,11 @@
   check an admin turns on, whether a newer signed release is out;
   `sudo mohurd upgrade` installs it. The server copies its database every
   day and keeps the newest seven, which the Server page shows;
-  `sudo mohurd restore` puts one back. The People page shows which app version
-  each person runs, and an app too old for the server is asked to update.
+  `sudo mohurd restore` puts one back. An app its server does not know after
+  that, or one that was removed, offers Join again: it keeps its
+  conversations for a new invite or code from the same organization. The
+  People page shows which app version each person runs, and an app too old
+  for the server is asked to update.
   A person has up to five devices, numbered from 1 to 127, a number never
   given twice. The first joins with an invite; the person
   adds each further one from a device they already have, with a one-time code
@@ -366,7 +369,10 @@
   was lost; and the 54 restore checks, one of them on Linux: what a restore
   keeps from the database it replaces, what it does without one, invites
   and reset codes from before it, links in the data directory, and device
-  numbers past 127.
+  numbers past 127. So were the 30 join-again checks: the server's answer for
+  a device it does not know, what the app sets aside and takes back, from
+  which organization and under which key, a sign-in still under way meanwhile,
+  and what the app says before it deletes anything.
 
 ## Tried in the lab
 

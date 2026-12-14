@@ -130,6 +130,10 @@ async function refresh() {
   $('app').hidden = !snap.joined;
   if (!snap.joined) {
     document.title = 'Mohur';
+    // Joining again: the conversations set aside come back with the same
+    // organization, and the person can go back to reading them.
+    $('kept').hidden = !snap.kept;
+    if (snap.kept) $('kept-text').textContent = `Your conversations from ${snap.kept.org} are set aside. They come back when you join ${snap.kept.org} again.`;
     showJoin(snap.linking ? 'wait' : joinView === 'wait' ? 'link' : joinView);
     return;
   }
@@ -143,17 +147,20 @@ async function refresh() {
   // A removed app stops for good and says why; its conversations stay,
   // unless its organization chose that it deletes them.
   const removed = Boolean(snap.removed);
-  $('status').toggleAttribute('data-online', snap.online && !outdated && !removed);
-  $('status').toggleAttribute('data-outdated', outdated && !removed);
+  // An app its server does not know says so and offers to join again; it
+  // keeps asking, as the server may know it again.
+  const unknown = Boolean(snap.unknown) && !removed;
+  $('status').toggleAttribute('data-online', snap.online && !outdated && !removed && !unknown);
+  $('status').toggleAttribute('data-outdated', (outdated || unknown) && !removed);
   $('status').toggleAttribute('data-removed', removed);
-  $('status-text').textContent = removed ? 'Removed' : outdated ? 'Update needed' : snap.online ? 'Connected' : 'Connecting…';
-  $('update-bar').hidden = !outdated || removed;
+  $('status-text').textContent = removed ? 'Removed' : unknown ? 'Not known' : outdated ? 'Update needed' : snap.online ? 'Connected' : 'Connecting…';
+  $('update-bar').hidden = !outdated || removed || unknown;
   $('update-text').textContent = snap.outdated || '';
-  $('removed-bar').hidden = !removed;
-  $('removed-text').textContent = snap.removed || '';
-  // A removed app has no devices to look at.
-  $('devices').hidden = removed;
-  if (removed && $('devices-dialog').open) $('devices-dialog').close();
+  $('removed-bar').hidden = !removed && !unknown;
+  $('removed-text').textContent = snap.removed || snap.unknown || '';
+  // A removed or unknown app has no devices to look at.
+  $('devices').hidden = removed || unknown;
+  if ((removed || unknown) && $('devices-dialog').open) $('devices-dialog').close();
   drawAdded();
   const unread = snap.people.reduce((n, p) => n + (p.unread || 0), 0);
   document.title = unread ? `(${unread}) Mohur` : 'Mohur';
@@ -249,7 +256,7 @@ function drawConversation(scroll) {
   }
   $('conv-head').hidden = !p;
   $('messages').hidden = !p;
-  $('composer').hidden = !p || p.blocked || Boolean(p.left) || p.away || Boolean(snap.removed);
+  $('composer').hidden = !p || p.blocked || Boolean(p.left) || p.away || Boolean(snap.removed) || Boolean(snap.unknown);
   // A file waits only while it can still be sent to the one it was picked for.
   if (pending && ($('composer').hidden || pending.to !== current)) dropPending();
   $('blocked-bar').hidden = !p || !p.blocked;
@@ -429,6 +436,9 @@ function showJoin(view) {
   if (view === 'wait') {
     $('wait-org').textContent = snap.linking.org;
     $('wait-domain').textContent = snap.linking.domain;
+    const fate = keptFate(snap.linking.keptFate, snap.linking.org, 'Adding this computer to');
+    $('wait-kept').hidden = !fate;
+    $('wait-kept').textContent = fate;
     number($('wait-number'), snap.linking.number);
     startWaiting();
   } else {
@@ -439,6 +449,15 @@ function showJoin(view) {
   if (view === 'invite') $('join-invite').focus();
   else if (view === 'link') $('link-code').focus();
   else $('wait-again').focus();
+}
+
+// keptFate says what joining does to conversations set aside to join again,
+// when that is anything but bringing them back.
+function keptFate(fate, org, doing) {
+  if (!snap.kept) return '';
+  if (fate === 'other') return `${doing} ${org} deletes the conversations from ${snap.kept.org} on this computer.`;
+  if (fate === 'new-key') return `${org} has a different key from the one this app knew. Go on only if your admin told you the server was set up again.`;
+  return '';
 }
 
 // startWaiting asks every few seconds whether the person pressed Add on
@@ -779,6 +798,26 @@ function wire() {
     if (n) openDevices(n.device);
   });
   m.onLink(checkCode);
+  // Joining again sets the conversations aside; the person confirms first.
+  $('join-again').addEventListener('click', () => {
+    $('again-kept').textContent = `Your conversations stay on this computer, set aside until you have joined ${snap.me.org} again. Messages still waiting to go out are not sent.`;
+    $('again-dialog').showModal();
+  });
+  $('again-cancel').addEventListener('click', () => $('again-dialog').close());
+  $('again-yes').addEventListener('click', async () => {
+    $('again-dialog').close();
+    try {
+      await m.joinAgain();
+      showJoin('invite');
+    } catch (e) {
+      toast(e.message, 'bad');
+    }
+    await refresh();
+  });
+  $('kept-back').addEventListener('click', async () => {
+    try { await m.backToKept(); } catch (e) { toast(e.message, 'bad'); }
+    await refresh();
+  });
   $('join-invite').addEventListener('input', () => {
     checked = null;
     $('join-found').hidden = true;
@@ -798,8 +837,10 @@ function wire() {
         $('join-org').textContent = checked.name;
         $('join-domain').textContent = checked.domain;
         $('join-found').hidden = false;
-        $('join-submit').textContent = 'Join ' + checked.name;
-        notice.textContent = '';
+        // Joining another organization deletes the conversations set aside.
+        $('join-submit').textContent = checked.keptFate === 'other' ? 'Delete them and join ' + checked.name : 'Join ' + checked.name;
+        notice.textContent = keptFate(checked.keptFate, checked.name, 'Joining');
+        if (notice.textContent) notice.dataset.kind = 'bad';
       } else {
         notice.textContent = 'Making your keys and joining…';
         await m.join(text);

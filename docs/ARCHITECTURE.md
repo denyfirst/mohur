@@ -160,6 +160,21 @@ when. This happens whatever the organization chose for people who leave, as a
 removed device is lost, stolen or replaced. Any other key gets the refusal it
 got before.
 
+A person or a device number the server does not know at all, as after a
+restore from a copy made before they joined, gets 401 with `code: "unknown"`.
+Nothing is proved by that answer, so the app only says so, signs in again
+only once a minute, and offers **Join again**, as a removed app does too. Join
+again sets what the app holds aside and shows the join screen, for a new
+invite or a code from another of the person's computers; until then the
+person can go back to reading. A sign-in still under way then changes
+nothing after it: its session is not kept, and a late removed answer does not
+stop the computer that joins next. Joining the same organization brings back
+the conversations, read marks, blocks and the keys the app trusted for people,
+those of its own organization only under the same organization key, so a
+changed key is still noticed. The old keys, sessions and anything still
+waiting to go out stay behind, the waiting messages shown as not sent. Joining
+another organization deletes what was set aside, as the app says first.
+
 ### In the app
 
 - **Pins are a set.** The app pins each device of a person by number,
@@ -220,8 +235,9 @@ invite meanwhile is not removed, and the admin is told. For someone who joined:
   is never given again, so no one is taken for them.
 - When one of their apps next signs in with the key it had, the server answers 410 and
   says that the organization removed them and on which day. The app says so,
-  stops for good and keeps its conversations on that computer, unless the
-  organization chose that a removed app deletes them (see Retention). Any
+  stops and keeps its conversations on that computer, unless the
+  organization chose that a removed app deletes them (see Retention). It
+  joins again only with a new invite or code (see A person's devices). Any
   other key for that address gets the same refusal as before.
 - For 90 days, the server gives its own apps, and each partner in the departure
   (only those), the departure signed with the organization key
