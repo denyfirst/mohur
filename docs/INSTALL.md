@@ -162,7 +162,7 @@ the name on port 443 only.
 | `/etc/mohur/tls/` | Only with `--tls-cert`: your certificate and key |
 | `/etc/mohur/mohurd.conf` | The options above |
 | `/var/lib/mohur/` | The database and encrypted files in transit; until setup is done, also `setup-code`, which only root can read |
-| `/var/lib/mohur/backups/` | The daily copies of the database, newest seven |
+| `/var/lib/mohur/backups/` | The daily copies of the database, newest seven, for seven days at most |
 | `mohurd.service` | Runs as the `mohur` account, sandboxed by systemd |
 
 ## Updates
@@ -209,17 +209,21 @@ an hour.
 
 Once setup is done, the server copies its database every day into
 `/var/lib/mohur/backups`, as `mohur-YYYYMMDDTHHMMSSZ.db`, and keeps the newest
-seven. A copy holds every record of the database at one moment, made while
+seven, for seven days at most: something deleted from the server is in no
+copy here after that, even while new copies cannot be made. A copy holds every record of the database at one moment, made while
 the server keeps working, and nothing deleted before it. It is sealed with a
 key from the instance key, and checked as `mohurd restore` will check it
 before it gets its name. A copy is not made when it would leave the disk with
 less free room than the database's size and 512 MiB. The admin's **Server**
-page shows the newest copy, and why the last one failed if it did.
+page shows the newest copy, and why the last one failed if it did. Copies
+named after now, made while the server's clock ran ahead, are shown apart;
+they go once a copy is made with the clock right.
 
 Those copies are on the server's own disk. To survive the loss of the server:
 
 - Copy the folder `/var/lib/mohur/backups` to another machine every day, with
-  the backup tool you use. Only root can read it.
+  the backup tool you use. Only root can read it. A tool that keeps copies
+  longer than seven days keeps what was deleted longer too.
 - Copy `/etc/mohur/instance.key` once, and keep it apart from the copies: on
   an offline drive, or in a password manager that keeps files. A copy can be
   put back only with this key.
@@ -259,8 +263,10 @@ a copy changed since the server made it, and when `mohur.db` or `blobs` in
 was made, from its seal, whatever the file is called. Copies made before
 copies were sealed have no seal and are refused; after an upgrade, the server
 makes a sealed copy a minute after it starts. It keeps the database it
-replaces beside it, as `mohur.db.before-restore-TIME`, and says what it did
-and what to do next.
+replaces with the copies, for seven days, and says what it did and what to do
+next. When that database is this organization's, it is kept as a copy made at
+the restore, which `restore` takes like any other; otherwise, as when it is
+damaged, it is kept as it was, as `replaced-TIME.db`.
 
 On a new server, after the old one is lost:
 
