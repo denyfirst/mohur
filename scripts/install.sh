@@ -7,7 +7,8 @@
 #   sh install.sh --binary=mohurd_vX.Y.Z_linux_amd64 --server=mohur.example.com
 # mohurd then gets its certificate from Let's Encrypt and renews it; the name
 # must point at this host, with port 443 open to the internet.
-# Upgrade (keeps the data, keys and settings):
+# Upgrade (keeps the data, keys and settings), to the latest release: Mohur
+# never goes back to an older one, so an older release is refused.
 #   sh install.sh --binary=mohurd_vX.Y.Z_linux_amd64
 #
 # Optional, first install only:
@@ -28,6 +29,21 @@ export PATH
 
 refuse() { printf 'install refused: %s\n' "$1" >&2; exit 1; }
 say() { printf '==> %s\n' "$1"; }
+# older A B: A and B are release names, vX.Y.Z, and A is the older.
+older() {
+  for v in "$1" "$2"; do
+    case "${v}" in v[0-9]*.[0-9]*.[0-9]*) ;; *) return 1 ;; esac
+    case "${v#v}" in *[!0-9.]* | *.*.*.* | *..* | *.) return 1 ;; esac
+  done
+  a="${1#v}." b="${2#v}."
+  for part in 1 2 3; do
+    x="${a%%.*}" y="${b%%.*}"
+    a="${a#*.}" b="${b#*.}"
+    test "${x}" -lt "${y}" && return 0
+    test "${x}" -gt "${y}" && return 1
+  done
+  return 1
+}
 
 binary='' server='' cert='' key='' listen=':443' resolver='' extra_ca='' private=no
 for argument in "$@"; do
@@ -59,7 +75,7 @@ case "$(uname -sm)" in
   *) refuse 'Linux on x86-64 or arm64 only' ;;
 esac
 test "$(cat /proc/1/comm)" = systemd || refuse 'systemd must be PID 1'
-for tool in systemctl journalctl getent useradd install head od sha256sum; do
+for tool in systemctl journalctl getent useradd install head od sha256sum runuser; do
   command -v "${tool}" >/dev/null 2>&1 || refuse "missing ${tool}"
 done
 test -n "${binary}" || refuse 'give --binary=PATH'
@@ -121,7 +137,17 @@ fi
 if test "${upgrade}" = yes; then
   say 'Upgrading mohurd; data, keys and settings stay as they are'
   install -m 0755 -o root -g root "${binary}" "${bin}.new"
+  # Each program says which release it is, as nobody, who can change
+  # nothing here. A development build is no release, older or newer.
+  installed="$(runuser -u nobody -- "${bin}" version 2>/dev/null || true)"
+  given="$(runuser -u nobody -- "${bin}.new" version 2>/dev/null || true)"
+  if older "${given}" "${installed}"; then
+    rm -f "${bin}.new"
+    refuse "${binary} is ${given}, older than the installed ${installed}, so nothing was changed. Mohur does not go back to an older release: install the latest"
+  fi
   mv -f "${bin}.new" "${bin}"
+  # Upgrades before this one kept the program they replaced.
+  rm -f "${bin}.previous"
   systemctl restart mohurd.service
   sleep 2
   systemctl is-active --quiet mohurd.service || { journalctl -u mohurd.service -n 30 --no-pager >&2; refuse 'mohurd did not start; the log is above'; }

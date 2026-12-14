@@ -18,6 +18,13 @@ expect_refusal() {
   if sudo sh "${root}/scripts/install.sh" "$@" > "${work}/out" 2>&1; then fail "accepted: $*"; fi
   grep -q "install refused: .*${words}" "${work}/out" || { cat "${work}/out" >&2; fail "refused for another reason: $*"; }
 }
+wait_https() {
+  i=0
+  until test "$(curl_lab -o /dev/null -w '%{http_code}' "${url}/.well-known/mohur" 2>/dev/null)" = 200; do
+    i=$((i + 1)); test "${i}" -le 30 || fail 'mohurd did not serve its organization after a start'
+    sleep 1
+  done
+}
 
 cd "${root}"
 go build -trimpath -o "${work}/mohurd" ./cmd/mohurd
@@ -107,6 +114,38 @@ before_key="$(sudo sha256sum /etc/mohur/instance.key)"
 expect_refusal 'Mohur is already installed here, so nothing was changed' --binary="${work}/mohurd" --server=mohur.ci.test
 grep -q 'run sudo mohurd upgrade' "${work}/out" || { cat "${work}/out" >&2; fail 'the refusal does not say how to upgrade'; }
 if grep -q 'Encrypt' "${work}/out"; then cat "${work}/out" >&2; fail 'a server with its own certificate was told about Let'\''s Encrypt'; fi
+echo '--- never an older release'
+# Two release-named builds of this tree. The older is refused by install.sh,
+# and, put in place by hand, by the data the newer one opened.
+for v in v0.0.1 v0.0.2; do
+  go build -trimpath -ldflags "-X main.version=${v}" -o "${work}/mohurd-${v}" ./cmd/mohurd
+done
+chmod 0644 "${work}/mohurd-v0.0.1" "${work}/mohurd-v0.0.2"
+sudo touch /usr/local/bin/mohurd.previous
+sudo sh scripts/install.sh --binary="${work}/mohurd-v0.0.2" > "${work}/out" 2>&1 || { cat "${work}/out" >&2; fail 'the upgrade to a release failed'; }
+test "$(/usr/local/bin/mohurd version)" = v0.0.2 || fail 'the release is not installed'
+sudo test ! -e /usr/local/bin/mohurd.previous || fail 'the program an earlier upgrade kept is still there'
+wait_https
+installed="$(sudo sha256sum /usr/local/bin/mohurd)"
+expect_refusal "mohurd-v0.0.1 is v0.0.1, older than the installed v0.0.2, so nothing was changed. Mohur does not go back to an older release" --binary="${work}/mohurd-v0.0.1"
+test "$(sudo sha256sum /usr/local/bin/mohurd)" = "${installed}" || fail 'a refused older release replaced the program'
+sudo test ! -e /usr/local/bin/mohurd.new || fail 'the refused release was left beside the program'
+sudo systemctl is-active --quiet mohurd.service || fail 'mohurd stopped for a refused older release'
+sudo systemctl stop mohurd.service
+sudo install -m 0755 "${work}/mohurd-v0.0.1" /usr/local/bin/mohurd
+since="$(date '+%Y-%m-%d %H:%M:%S')"
+sudo systemctl start mohurd.service || true
+sleep 2
+if sudo systemctl is-active --quiet mohurd.service; then fail 'an older release started on data a newer one opened'; fi
+sudo journalctl -u mohurd.service --since "${since}" --no-pager -o cat > "${work}/older.log"
+grep -q "this server's data was last opened by Mohur v0.0.2, and this is v0.0.1, an older release, so nothing was changed" "${work}/older.log" \
+  || { cat "${work}/older.log" >&2; fail 'the older release did not say why it stopped'; }
+sudo systemctl stop mohurd.service
+sudo systemctl reset-failed mohurd.service
+sudo install -m 0755 "${work}/mohurd-v0.0.2" /usr/local/bin/mohurd
+sudo systemctl start mohurd.service
+wait_https
+
 # Copies made before now may predate the admin reset; the restores below
 # want one made after this restart.
 sudo rm -rf /var/lib/mohur/backups
@@ -130,13 +169,6 @@ sudo journalctl -u mohurd.service --no-pager -o cat | grep -q 'backup copy made'
 if sudo ls -A /var/lib/mohur/backups | grep -q '^\.mohur-partial-'; then fail 'a copy cut short is left'; fi
 
 echo '--- restore: only with sudo, only while mohurd is stopped, only a copy'
-wait_https() {
-  i=0
-  until test "$(curl_lab -o /dev/null -w '%{http_code}' "${url}/.well-known/mohur" 2>/dev/null)" = 200; do
-    i=$((i + 1)); test "${i}" -le 30 || fail 'mohurd did not serve its organization after a start'
-    sleep 1
-  done
-}
 doc="$(curl_lab "${url}/.well-known/mohur")"
 if /usr/local/bin/mohurd restore "${copy}" > "${work}/restore.out" 2>&1; then fail 'restore worked without sudo'; fi
 grep -q 'run it with sudo' "${work}/restore.out" || { cat "${work}/restore.out" >&2; fail 'restore without sudo did not say why'; }

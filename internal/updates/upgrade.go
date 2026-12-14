@@ -48,9 +48,11 @@ func (u *Upgrader) say(format string, args ...any) {
 	}
 }
 
-// Run upgrades: verify the list, verify the file, keep the old binary,
-// replace it in one rename, restart, and put the old one back if the new one
-// does not stay up.
+// Run upgrades straight to the latest release: verify the list, verify the
+// file, replace the binary in one rename and restart. Nothing older is kept
+// or put back: Mohur never goes back to an older release (see
+// store.OpenRelease), so a service that does not stay up is named with where
+// to see why.
 func (u *Upgrader) Run(ctx context.Context) error {
 	u.say("Asking GitHub for the latest signed release list…")
 	r, err := u.Checker.Latest(ctx)
@@ -82,23 +84,19 @@ func (u *Upgrader) Run(ctx context.Context) error {
 			return fmt.Errorf("refusing to restart %q", unit)
 		}
 	}
-	previous := u.Exe + ".previous"
-	if err := install(u.Exe, previous, data); err != nil {
+	if err := install(u.Exe, data); err != nil {
 		return err
 	}
+	// Upgrades before this one kept the binary they replaced.
+	_ = os.Remove(u.Exe + ".previous")
 	if len(units) == 0 {
 		u.say("Installed %s. No mohurd service is running; start it with: systemctl start mohurd", r.Version)
 		return nil
 	}
 	if failed := u.restart(units); failed != "" {
-		// Put the old binary back and start it again.
-		if err := os.Rename(previous, u.Exe); err != nil {
-			return fmt.Errorf("%s did not start, and the previous binary could not be put back (%v); it is at %s", failed, err, previous)
-		}
-		u.restart(units)
-		return fmt.Errorf("%s did not start with %s; the previous version is back. See: journalctl -u %s -n 50", failed, r.Version, failed)
+		return fmt.Errorf("%s is installed, and %s did not start with it. Mohur does not go back to an older release: see why with journalctl -u %s -n 50, put that right, and start it with systemctl start %s", r.Version, failed, failed, failed)
 	}
-	u.say("Upgraded to %s. The previous binary is kept at %s.", r.Version, previous)
+	u.say("Upgraded to %s.", r.Version)
 	return nil
 }
 
@@ -124,9 +122,9 @@ func (u *Upgrader) restart(units []string) string {
 	return ""
 }
 
-// install writes data beside exe, keeps the current exe as previous, and
-// renames the new file over exe, so exe is always a whole binary.
-func install(exe, previous string, data []byte) error {
+// install writes data beside exe and renames it over exe, so exe is always a
+// whole binary.
+func install(exe string, data []byte) error {
 	info, err := os.Stat(exe)
 	if err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not the mohurd binary", exe)
@@ -156,14 +154,6 @@ func install(exe, previous string, data []byte) error {
 	if err := os.Chmod(tmp, 0o755); err != nil { // #nosec G302 -- a program must be executable
 		_ = os.Remove(tmp)
 		return err
-	}
-	if err := os.Remove(previous); err != nil && !errors.Is(err, os.ErrNotExist) {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Link(exe, previous); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("keeping the previous binary: %w", err)
 	}
 	if err := os.Rename(tmp, exe); err != nil {
 		_ = os.Remove(tmp)

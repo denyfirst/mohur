@@ -101,36 +101,38 @@ var errNoOrg = fmt.Errorf("%w: it holds no organization", ErrNotACopy)
 // a whole database of the organization org opened with this instance key. It
 // reads a copy of the file, checked as a copy is. Otherwise it returns nil and
 // why the database is not read; an error means nothing could be decided, such
-// as a full disk.
-func readReplaced(root *os.Root, dir string, aead cipher.AEAD, org Org) (*replaced, string, error) {
+// as a full disk. It also returns the newest release that opened the
+// database, whoever's it is, when that can be read.
+func readReplaced(root *os.Root, dir string, aead cipher.AEAD, org Org) (*replaced, string, string, error) {
 	if _, err := root.Lstat("mohur.db"); errors.Is(err, os.ErrNotExist) {
-		return nil, "there was none", nil
+		return nil, "there was none", "", nil
 	} else if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	name := ".mohur-replaced-" + hex.EncodeToString(random)
 	defer func() { _ = root.Remove(name) }()
 	if err := copyWithin(root, "mohur.db", name); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	path := filepath.Join(dir, name)
+	last := releaseIn(path)
 	o, _, err := checkFile(path, aead, nil, false)
 	switch {
 	case errors.Is(err, ErrOtherKey):
-		return nil, "it opens only with another instance key", nil
+		return nil, "it opens only with another instance key", last, nil
 	case errors.Is(err, errNoOrg):
-		return nil, "it holds no organization yet", nil
+		return nil, "it holds no organization yet", last, nil
 	case errors.Is(err, ErrNotACopy):
-		return nil, "it is damaged", nil
+		return nil, "it is damaged", last, nil
 	case err != nil:
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if o.Domain != org.Domain || !bytes.Equal(o.Pub, org.Pub) {
-		return nil, "it is another organization's, " + o.Domain, nil
+		return nil, "it is another organization's, " + o.Domain, last, nil
 	}
 	var old *replaced
 	err = guarded(func() error {
@@ -139,9 +141,9 @@ func readReplaced(root *os.Root, dir string, aead cipher.AEAD, org Org) (*replac
 		return err
 	})
 	if err != nil {
-		return nil, "it is damaged", nil
+		return nil, "it is damaged", last, nil
 	}
-	return old, "", nil
+	return old, "", last, nil
 }
 
 func loadReplaced(path string) (*replaced, error) {

@@ -33,6 +33,12 @@ import (
 // is a development build, which update checks never call behind.
 var version = "dev"
 
+// openStore opens the server's database as this release, which refuses data
+// a newer release opened.
+func openStore(dataDir, keyFile string) (*store.Store, error) {
+	return store.OpenRelease(dataDir, keyFile, version)
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "mohurd:", err)
@@ -67,13 +73,13 @@ func run() error {
 	)
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
-		fmt.Fprint(out, "Usage: mohurd [options]\n       mohurd reset-admin [-instance-key file]\n       mohurd upgrade\n       mohurd restore [-data dir] [-instance-key file] COPY\n       mohurd version\n\nreset-admin prints a one-time code that lets the admin set a new password\nand authenticator, while the server keeps running.\n\nupgrade installs the latest signed release, as root, after checking its\nsignature and hash, and restarts mohurd; the previous binary is kept.\n\nThe running server copies its database to the backups folder in -data\nevery day and keeps the newest 7, for 7 days at most. restore puts one\nback, as root, while mohurd is stopped; the database it replaces is kept\nwith the copies.\n\nOptions:\n")
+		fmt.Fprint(out, "Usage: mohurd [options]\n       mohurd reset-admin [-instance-key file]\n       mohurd upgrade\n       mohurd restore [-data dir] [-instance-key file] COPY\n       mohurd version\n\nreset-admin prints a one-time code that lets the admin set a new password\nand authenticator, while the server keeps running.\n\nupgrade installs the latest signed release, as root, after checking its\nsignature and hash, and restarts mohurd. Mohur never goes back to an older\nrelease: one older than the newest that opened the data refuses it.\n\nThe running server copies its database to the backups folder in -data\nevery day and keeps the newest 7, for 7 days at most. restore puts one\nback, as root, while mohurd is stopped; the database it replaces is kept\nwith the copies.\n\nOptions:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	st, err := store.Open(*dataDir, *keyFile)
+	st, err := openStore(*dataDir, *keyFile)
 	if err != nil {
 		return err
 	}
@@ -256,7 +262,7 @@ func restore(args []string, out io.Writer) error {
 	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
 		return errors.New("restore replaces the server's database: run it with sudo")
 	}
-	r, err := store.Restore(fs.Arg(0), *dataDir, *keyFile, time.Now())
+	r, err := store.RestoreRelease(fs.Arg(0), *dataDir, *keyFile, time.Now(), version)
 	switch {
 	case errors.Is(err, store.ErrRunning):
 		return errors.New("mohurd is running, so nothing was changed. Stop it first: sudo systemctl stop mohurd")
