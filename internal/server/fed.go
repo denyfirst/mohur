@@ -402,6 +402,7 @@ func (s *Server) fedAccept(w http.ResponseWriter, _ *http.Request, c store.Conne
 func (s *Server) fedDisconnect(w http.ResponseWriter, _ *http.Request, c store.Connection, _ []byte) {
 	_ = s.st.Disconnect(c.Domain)
 	s.retryDone(c.Domain)
+	s.readAgain(c.Domain)
 	s.changed()
 	s.log.Info("connection removed by partner", "partner", c.Domain)
 	writeJSON(w, http.StatusOK, map[string]any{})
@@ -415,6 +416,7 @@ func (s *Server) fedChanged(w http.ResponseWriter, r *http.Request, c store.Conn
 		return
 	}
 	_ = s.st.DropDirectory(c.Domain)
+	s.readAgain(c.Domain)
 	s.changed()
 	writeJSON(w, http.StatusOK, map[string]any{})
 }

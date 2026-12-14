@@ -363,9 +363,18 @@ type directoryEntry struct {
 	People  []proto.Person `json:"people"`
 }
 
-// SetDirectory caches a partner's people.
-func (s *Store) SetDirectory(domain string, people []proto.Person) error {
+// SetDirectory caches a partner's people, read and checked with key. A list
+// is kept only while the partner is still connected with that key, so a
+// read that ends after a disconnect or a new key puts nothing back.
+func (s *Store) SetDirectory(domain, key string, people []proto.Person) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
+		c, err := get[Connection](tx, bucketConnections, domain)
+		if err != nil {
+			return err
+		}
+		if c.State != Connected || c.Key != key {
+			return ErrNotFound
+		}
 		return put(tx, bucketDirectory, domain, directoryEntry{Fetched: s.now().Unix(), People: people})
 	})
 }

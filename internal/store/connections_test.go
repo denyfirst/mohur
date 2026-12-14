@@ -119,3 +119,60 @@ func TestSetPartnersChangesOnePersonOnEveryList(t *testing.T) {
 		}
 	}
 }
+
+// A partner's people are kept only while it is connected with the key they
+// were checked with: a read that ends after a removal, a pause for a new key
+// or the new key's acceptance puts nothing back.
+func TestSetDirectoryKeepsOnlyWhatTheCurrentKeyChecked(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, filepath.Join(dir, "instance.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	people := []proto.Person{{Address: "kamran@beta.e2e.test", Name: "Kamran"}}
+	refused := func(key, why string) {
+		t.Helper()
+		_ = s.DropDirectory("beta.e2e.test")
+		if err := s.SetDirectory("beta.e2e.test", key, people); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s: %v", why, err)
+		}
+		if _, _, err := s.Directory("beta.e2e.test"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s: the list was kept (%v)", why, err)
+		}
+	}
+	kept := func(key string) {
+		t.Helper()
+		if err := s.SetDirectory("beta.e2e.test", key, people); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := s.Directory("beta.e2e.test"); err != nil || len(got) != 1 {
+			t.Fatalf("the list was not kept: %v (%v)", got, err)
+		}
+	}
+
+	refused("k", "not a partner")
+	doc := proto.OrgDoc{Domain: "beta.e2e.test", Name: "Beta LLC", Server: "mohur.beta.e2e.test", Key: "k"}
+	if _, err := s.Asked(doc); err != nil {
+		t.Fatal(err)
+	}
+	refused("k", "asked, not yet connected")
+	if _, err := s.Accept("beta.e2e.test"); err != nil {
+		t.Fatal(err)
+	}
+	refused("other", "another key")
+	kept("k")
+	if err := s.KeyMismatch(proto.OrgDoc{Domain: "beta.e2e.test", Name: "Beta LLC", Server: "mohur.beta.e2e.test", Key: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	refused("k", "paused for a new key")
+	if _, err := s.TrustNewKey("beta.e2e.test", "new"); err != nil {
+		t.Fatal(err)
+	}
+	refused("k", "the old key after the new one was accepted")
+	kept("new")
+	if err := s.Disconnect("beta.e2e.test"); err != nil {
+		t.Fatal(err)
+	}
+	refused("new", "removed")
+}

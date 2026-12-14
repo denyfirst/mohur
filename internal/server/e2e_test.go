@@ -59,6 +59,11 @@ type org struct {
 	// onMail, when set, is called with the path of each partner's message
 	// or file as it comes, before the gate.
 	onMail *atomic.Pointer[func(path string)]
+	// dirHits counts the partners' reads of this server's people; each waits
+	// dirSlow first, or until the reader gives up, as a partner whose
+	// address drops packets.
+	dirHits *atomic.Int64
+	dirSlow *atomic.Int64
 }
 
 const (
@@ -140,7 +145,16 @@ func (l *lab) start(domain string) *org {
 	srv := New(st, disc, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	cert := l.cert(host)
 	gate, mailHits, onMail, h := new(atomic.Int32), new(atomic.Int64), new(atomic.Pointer[func(string)]), srv.Handler()
+	dirHits, dirSlow := new(atomic.Int64), new(atomic.Int64)
 	gated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fed/v1/directory" {
+			dirHits.Add(1)
+			select {
+			case <-time.After(time.Duration(dirSlow.Load())):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		if p := r.URL.Path; p == "/fed/v1/deliver" || strings.HasPrefix(p, "/fed/v1/blobs/") {
 			mailHits.Add(1)
 			if f := onMail.Load(); f != nil {
@@ -176,7 +190,7 @@ func (l *lab) start(domain string) *org {
 	t.Cleanup(func() { _ = hs.Close() })
 
 	jar, _ := cookiejar.New(nil)
-	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", gate: gate, mailHits: mailHits, onMail: onMail}
+	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", gate: gate, mailHits: mailHits, onMail: onMail, dirHits: dirHits, dirSlow: dirSlow}
 	code, err := st.NewSetupCode()
 	if err != nil {
 		t.Fatal(err)

@@ -89,6 +89,21 @@ partners' lists afresh. A server honours that for one person six times a
 minute; beyond that the cached lists answer, so no app can make its server call
 partners without limit.
 
+A partner that is slow or cannot be reached holds up no one. The server reads
+each partner's list with one request at a time, shared by everyone asking, and
+answers a contacts read after at most four seconds for all partners together,
+with the lists it holds; a read still running fills them for the next one. A
+partner whose read failed is read again after a minute, then after twice as
+long each time, at most ten minutes, and at once when it says its people
+changed, its new key is accepted or it is connected again. A list read after a
+partner was removed, or got a new key, is not kept. The app checks each
+partner's key in its server's answer against the partner's own DNS record, so
+its own server cannot quietly swap one. It looks all partners up at once, waits
+at most five seconds, and keeps a record that agrees, or a lookup that failed,
+for five minutes; a record that differs is looked up again at every read. It
+reads and checks the list while its messages go on, and keeps polling for mail
+and sending while the list cannot be read, trying again after 15 seconds.
+
 The app keeps, in its encrypted vault, how far each conversation was read and
 shows the rest as unread, in the list and in the window title. Messages that
 were in a vault before the app counted them are taken as read.
