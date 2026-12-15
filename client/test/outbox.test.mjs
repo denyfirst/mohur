@@ -327,7 +327,8 @@ test('the outbox changing during a pass sends nothing twice, and nothing taken o
   assert.deepEqual(w.sent, { [nigar]: 1 });
 
   // The same at a first try: Kamran leaves while his organization cannot
-  // take mail. His message no longer waits, as it is no longer in the outbox.
+  // take mail. His message no longer waits, as it is no longer in the
+  // outbox, and is not tried again.
   const leftAt = Math.floor(Date.now() / 1000);
   let asked = 0;
   w.send = (to) => {
@@ -339,7 +340,7 @@ test('the outbox changing during a pass sends nothing twice, and nothing taken o
     throw new HttpError(503, 'Beta LLC (beta.example) cannot be reached. Mohur will try again.');
   };
   const k1 = await w.e.sendText(kamran, 'Left meanwhile.');
-  assert.equal(asked, 2);
+  assert.equal(asked, 1);
   assert.equal(w.status(kamran, k1), 'failed');
   assert.deepEqual(w.queued(), []);
 });

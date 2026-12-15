@@ -85,6 +85,11 @@ const own = (o, k) => (o && Object.hasOwn(o, k) ? o[k] : null);
 // between devices, or one whose keys their organization hands out wrong.
 class Unverified extends Error {}
 
+// TakenOut is a send stopped because its item left the outbox on the way: the
+// contacts read again showed that the person left, or that their
+// organization set up its server again. The message says why already.
+class TakenOut extends Error {}
+
 // waitable is a failure for this recipient only, for now: their organization
 // cannot be reached, must update Mohur, or is busy, or they have no device
 // to send to yet.
@@ -657,6 +662,33 @@ export class Engine extends EventEmitter {
     }
   }
 
+  // #partnerRebuilt forgets what this app trusted at a partner that set up
+  // its server again under a new key: its people's devices, their numbers and
+  // the sessions with them, so the devices the new server certifies are taken
+  // as new and nothing signed with the old key opens. Conversations stay,
+  // each with a notice. What waited to go there was written before the
+  // change and is not sent. Who left and who is blocked stay as they were.
+  #partnerRebuilt(domain, name) {
+    const d = this.vault.data;
+    const there = (address) => {
+      try { return parseAddress(address).domain === domain; } catch { return false; }
+    };
+    for (const address of Object.keys(d.pins)) if (there(address)) delete d.pins[address];
+    for (const id of Object.keys(d.signal.sessions)) if (there(id.slice(0, id.lastIndexOf('.')))) delete d.signal.sessions[id];
+    const why = `${name} set up its server again before this was sent. Send it again if you still want to.`;
+    d.outbox = d.outbox.filter((item) => {
+      if (!there(item.to)) return true;
+      this.#markFailed(item, why);
+      return false;
+    });
+    for (const [address, conv] of Object.entries(d.convs)) {
+      if (there(address) && Array.isArray(conv) && conv.length) {
+        this.#system(address, `${name} set up its server again with a new key, confirmed by ${domain} and accepted by your organization. Earlier messages stay here.`);
+      }
+    }
+    this.log(`partner ${domain} has a new key: what was trusted under the old one was dropped`);
+  }
+
   #system(address, text) {
     const conv = (this.vault.data.convs[address] ||= []);
     conv.push({ id: newId(), dir: 'system', kind: 'notice', text, at: Date.now() });
@@ -907,6 +939,10 @@ export class Engine extends EventEmitter {
       // DNS cannot be reached from here.
       const dnsKey = dns.get(o.domain) || null;
       const blocked = dnsKey ? dnsKey !== o.key : Boolean(known && known.key !== o.key);
+      // A new key that our server and the partner's DNS record both give
+      // means the partner set up its server again: what this app trusted
+      // under the old key goes before its people are read.
+      if (known && !blocked && known.key !== o.key) this.#partnerRebuilt(o.domain, o.name);
       d.orgs[o.domain] = { name: o.name, key: blocked && known ? known.key : o.key, blocked };
       if (blocked) this.log(`partner ${o.domain} blocked: its key does not match its DNS record`);
     }
@@ -1121,6 +1157,9 @@ export class Engine extends EventEmitter {
     } catch (e) {
       if (!again || !(e instanceof HttpError) || e.status !== 409) throw e;
       await this.#syncNow(true);
+      // The list read again may have taken it out, with its reason: it goes
+      // nowhere.
+      if (!this.vault.data.outbox.includes(item)) throw new TakenOut();
       await this.#deliver(item, false);
     }
   }
@@ -1145,7 +1184,7 @@ export class Engine extends EventEmitter {
       await this.#deliver(item);
     } catch (e) {
       // Taken out meanwhile, as when the person left: it waits no more.
-      if (this.#waitAll(e) || waitable(e)) return this.vault.data.outbox.includes(item) ? 'waiting' : 'failed';
+      if (e instanceof TakenOut || this.#waitAll(e) || waitable(e)) return this.vault.data.outbox.includes(item) ? 'waiting' : 'failed';
       this.#unqueue(item);
       await this.vault.save();
       throw e;
@@ -1301,6 +1340,8 @@ export class Engine extends EventEmitter {
         try {
           await this.#deliver(item);
         } catch (e) {
+          // Taken out on the way, marked with its reason and saved.
+          if (e instanceof TakenOut) continue;
           if (this.#waitAll(e)) return later();
           if (waitable(e)) {
             waits.add(item.to);
@@ -1380,10 +1421,14 @@ export class Engine extends EventEmitter {
 
   async #open(env) {
     const { domain } = parseAddress(env.from);
-    // A device not known yet is looked up in the directory first, which also
-    // drops any the person no longer has.
+    // A device not known yet, or a certificate not signed by the key this app
+    // holds, as when the sender's organization set up its server again, is
+    // looked up in the directory first, which also drops any device the
+    // person no longer has.
     const pin = own(this.vault.data.pins, env.from);
-    if (!this.orgKey(domain) || !(own(pin && pin.devices, env.fromDevice) || own(pin && pin.gone, env.fromDevice))) await this.#syncNow(true).catch(() => {});
+    const pinned = own(pin && pin.devices, env.fromDevice) || own(pin && pin.gone, env.fromDevice);
+    const key = this.orgKey(domain);
+    if (!key || !pinned || !checkCert(env.fromCert, key, domain)) await this.#syncNow(true).catch(() => {});
     if (!env.fromCert || env.fromCert.address !== env.from || env.fromCert.device !== env.fromDevice || !this.#accept(env.fromCert)) {
       throw new Error('sender not verified');
     }
