@@ -1,8 +1,9 @@
 // The outbox: what goes out is saved there before its first try, so quitting
 // loses nothing; a message that cannot go to one person holds up no one
-// else's; and the outbox changing during a pass sends nothing twice and
-// nothing that was taken out. Our server's answers are chosen by the test;
-// the people written to have real libsignal keys.
+// else's; the outbox changing during a pass sends nothing twice and nothing
+// that was taken out; and a file goes up and comes down outside the serial
+// queue, so mail goes on meanwhile. Our server's answers are chosen by the
+// test; the people written to have real libsignal keys.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
@@ -85,6 +86,10 @@ function app({ data = vaultData(), listed = [nigar, samir, kamran] } = {}) {
     send: () => ({ ids: [] }),
     session: () => ({ token: 't' }),
     inbox: (u) => (u.searchParams.get('wait') ? never() : { envelopes: [] }),
+    // A file going up gets this answer, and one coming down that one.
+    uploads: [],
+    upload: () => ({ id: 'B'.repeat(22) }),
+    download: () => { throw new Error('no file here'); },
   };
   const contacts = () => ({
     orgs: [{ domain: 'alpha.example', name: 'Alpha LLC', key: alpha.key }, { domain: 'beta.example', name: 'Beta LLC', key: w.betaKey }],
@@ -110,7 +115,11 @@ function app({ data = vaultData(), listed = [nigar, samir, kamran] } = {}) {
           w.sent[to] = (w.sent[to] || 0) + 1;
           return res;
         }
+        case '/api/v1/blobs':
+          w.uploads.push(opts.body);
+          return w.upload(u.searchParams.get('to'));
       }
+      if (method === 'GET' && u.pathname.startsWith('/api/v1/blobs/')) return w.download(u.pathname.slice('/api/v1/blobs/'.length));
       throw new Error('not asked here: ' + u.pathname);
     },
   };
@@ -333,4 +342,128 @@ test('the outbox changing during a pass sends nothing twice, and nothing taken o
   assert.equal(asked, 2);
   assert.equal(w.status(kamran, k1), 'failed');
   assert.deepEqual(w.queued(), []);
+});
+
+// within fails a step that does not end in time, as one held up behind a
+// file would.
+async function within(ms, step, what) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} waited more than ${ms} ms`)), ms); });
+  try {
+    return await Promise.race([step, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// gate is an answer that comes when the test lets it.
+function gate() {
+  let open;
+  const g = new Promise((r) => { open = r; });
+  return { wait: () => g, open };
+}
+
+// sealed is a file as a sender's app puts it on its server.
+function sealed(data) {
+  const key = crypto.randomBytes(32);
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  c.setAAD(Buffer.from('mohur/file/v1'));
+  const bytes = Buffer.concat([c.update(data), c.final(), c.getAuthTag()]);
+  return { bytes, file: { blob: 'C'.repeat(22), name: 'plan.pdf', type: 'application/pdf', size: data.length, key: b64(key), iv: b64(iv), sha256: b64(crypto.createHash('sha256').update(bytes).digest()) } };
+}
+
+// C29: a file went up and came down inside the serial queue, so a slow line
+// held every message in and out until it was done.
+test('a file goes up outside the queue, so mail comes and goes meanwhile', { timeout: 20000 }, async () => {
+  const w = app();
+  await w.e.syncContacts();
+  const up = gate();
+  w.upload = () => up.wait().then(() => ({ id: 'B'.repeat(22) }));
+  const data = crypto.randomBytes(5000);
+  const sending = w.e.sendFile(nigar, { name: 'contract.pdf', type: 'application/pdf', data });
+  await until(() => w.uploads.length === 1);
+  assert.equal(w.uploads[0].length, data.length + 16, 'the file goes up sealed');
+  // While it goes up, a message goes, and anything queued runs.
+  const urgent = await within(2000, w.e.sendText(samir, 'Urgent.'), 'a message');
+  assert.equal(w.status(samir, urgent), 'sent');
+  await within(500, w.e.serial(async () => {}), 'the queue');
+  assert.equal((w.e.vault.data.convs[nigar] || []).length, 0, 'the file was shown before it went up');
+  up.open();
+  const id = await sending;
+  assert.deepEqual([w.msg(nigar, id).kind, w.status(nigar, id), w.sent[nigar]], ['file', 'sent', 1]);
+});
+
+test('what changed while a file went up is checked again before its message goes', { timeout: 20000 }, async () => {
+  // Someone blocked before is not even uploaded to.
+  const w = app();
+  await w.e.syncContacts();
+  await w.e.block(samir);
+  await assert.rejects(w.e.sendFile(samir, { name: 'a.txt', type: '', data: Buffer.from('a') }), /You blocked this person/);
+  assert.equal(w.uploads.length, 0);
+
+  // Someone blocked while it went up gets no message.
+  let up = gate();
+  w.upload = () => up.wait().then(() => ({ id: 'B'.repeat(22) }));
+  let sending = w.e.sendFile(nigar, { name: 'b.txt', type: '', data: Buffer.from('b') });
+  await until(() => w.uploads.length === 1);
+  await within(2000, w.e.block(nigar), 'blocking');
+  up.open();
+  await assert.rejects(sending, /You blocked this person/);
+  assert.deepEqual([w.e.vault.data.convs[nigar] || [], w.sent[nigar], w.queued()], [[], undefined, []]);
+
+  // An app that set its conversations aside to join again sends nothing
+  // from them, and puts nothing in them.
+  const x = app();
+  await x.e.syncContacts();
+  up = gate();
+  x.upload = () => up.wait().then(() => ({ id: 'B'.repeat(22) }));
+  sending = x.e.sendFile(nigar, { name: 'c.txt', type: '', data: Buffer.from('c') });
+  await until(() => x.uploads.length === 1);
+  x.e.vault.data.unknown = { text: 'Your organization\'s server does not know this computer.', at: Date.now() };
+  await within(2000, x.e.joinAgain(), 'joining again');
+  up.open();
+  await assert.rejects(sending, /This app is joining again/);
+  assert.deepEqual([x.e.vault.data.kept.convs[nigar] || [], x.sent[nigar], x.e.vault.data.kept.outbox], [[], undefined, []]);
+});
+
+test('a file comes down outside the queue, and gives nothing once its message went meanwhile', { timeout: 20000 }, async () => {
+  const w = app();
+  await w.e.syncContacts();
+  const data = crypto.randomBytes(5000);
+  const { bytes, file } = sealed(data);
+  // Received eight days ago: still saveable, but older than a week.
+  const at = Date.now() - 8 * 24 * 60 * 60000;
+  const put = (e) => { e.vault.data.convs[nigar] = [{ id: 'F'.repeat(22), dir: 'in', kind: 'file', file, at, received: at }]; };
+  put(w.e);
+  let down = gate();
+  w.download = (blob) => (blob === file.blob ? down.wait().then(() => bytes) : never());
+  let opening = w.e.openFile(nigar, 'F'.repeat(22));
+  // While it comes down, a message goes, and anything queued runs.
+  await within(2000, w.e.sendText(samir, 'Meanwhile.'), 'a message');
+  await within(500, w.e.serial(async () => {}), 'the queue');
+  down.open();
+  assert.deepEqual((await opening).data, data);
+
+  // The organization now keeps messages a week: the message goes while its
+  // file comes down, and the file is not given.
+  down = gate();
+  opening = w.e.openFile(nigar, 'F'.repeat(22));
+  w.retention = 7;
+  await within(2000, w.e.syncContacts(true), 'reading the contacts');
+  assert.equal((w.e.vault.data.convs[nigar] || []).length, 0);
+  down.open();
+  await assert.rejects(opening, /no longer available/);
+
+  // Nor once the app set its conversations aside to join again.
+  const x = app();
+  await x.e.syncContacts();
+  put(x.e);
+  down = gate();
+  x.download = () => down.wait().then(() => bytes);
+  opening = x.e.openFile(nigar, 'F'.repeat(22));
+  x.e.vault.data.unknown = { text: 'Your organization\'s server does not know this computer.', at: Date.now() };
+  await within(2000, x.e.joinAgain(), 'joining again');
+  down.open();
+  await assert.rejects(opening, /no longer available/);
 });

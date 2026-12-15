@@ -414,6 +414,13 @@ copied it, and a saved file stays where it was saved.
   server. The key, the file name, its type and the SHA-256 of the ciphertext
   travel inside the encrypted message.
 - The recipient's app checks the hash and the GCM tag before it offers to save.
+- A file goes up, and comes down, outside the app's serial queue, which
+  holds the message keys, so mail comes and goes while a large file moves on
+  a slow line. Its message is stored and sent only once it is up, after the
+  app checks again that the person can still be written to and that it did
+  not set its conversations aside meanwhile. A file whose message went while
+  it came down, as the organization's time ran out or the app set its
+  conversations aside, is not given.
 - Sending takes two steps. The main process reads the picked file once, holds
   its bytes with a one-use token for that conversation, and sends them only
   when the person presses Send; the window gets the token, the name and the
