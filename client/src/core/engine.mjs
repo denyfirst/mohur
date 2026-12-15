@@ -1202,19 +1202,27 @@ export class Engine extends EventEmitter {
     });
   }
 
-  sendFile(to, { name, type, data }) {
+  // sendFile seals a file and uploads it outside the serial queue, which may
+  // take minutes, so mail comes and goes meanwhile; then, in the queue, it
+  // checks again that this person can be written to and sends the message.
+  async sendFile(to, { name, type, data }) {
+    this.#canWrite(to);
+    if (!Buffer.isBuffer(data) || data.length > MAX_FILE) throw new Error('Files can be up to 100 MB.');
+    const d = this.vault.data;
+    const key = crypto.randomBytes(32);
+    const iv = crypto.randomBytes(12);
+    const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+    c.setAAD(FILE_AAD);
+    const sealed = Buffer.concat([c.update(data), c.final(), c.getAuthTag()]);
+    const sha256 = b64(crypto.createHash('sha256').update(sealed).digest());
+    const { id: blob } = await this.api('POST', '/api/v1/blobs?to=' + encodeURIComponent(to), { body: sealed, timeout: 10 * 60000 });
+    if (typeof blob !== 'string' || !ID.test(blob)) throw new Error('Your server did not take the file.');
+    const file = { blob, name: String(name).slice(0, 255), type: String(type || 'application/octet-stream').slice(0, 127), size: data.length, key: b64(key), iv: b64(iv), sha256 };
     return this.serial(async () => {
+      // During the upload this app may have set its conversations aside to
+      // join again, or the person may have been blocked or left.
+      if (this.vault.data !== d) throw new Error('This app is joining again.');
       this.#canWrite(to);
-      if (!Buffer.isBuffer(data) || data.length > MAX_FILE) throw new Error('Files can be up to 100 MB.');
-      const key = crypto.randomBytes(32);
-      const iv = crypto.randomBytes(12);
-      const c = crypto.createCipheriv('aes-256-gcm', key, iv);
-      c.setAAD(FILE_AAD);
-      const sealed = Buffer.concat([c.update(data), c.final(), c.getAuthTag()]);
-      const sha256 = b64(crypto.createHash('sha256').update(sealed).digest());
-      const { id: blob } = await this.api('POST', '/api/v1/blobs?to=' + encodeURIComponent(to), { body: sealed, timeout: 10 * 60000 });
-      if (typeof blob !== 'string' || !ID.test(blob)) throw new Error('Your server did not take the file.');
-      const file = { blob, name: String(name).slice(0, 255), type: String(type || 'application/octet-stream').slice(0, 127), size: data.length, key: b64(key), iv: b64(iv), sha256 };
       const id = newId();
       let msg;
       this.#sending.add(id);
@@ -1233,33 +1241,37 @@ export class Engine extends EventEmitter {
   }
 
   // openFile fetches a file, checks it and returns its bytes: a received one
-  // from our server, a sent one from the copy this app kept.
-  openFile(address, msgId) {
-    return this.serial(async () => {
-      const msg = (this.vault.data.convs[address] || []).find((m) => m.id === msgId && m.kind === 'file');
-      if (!msg) throw new Error('That file is not in this conversation.');
-      const f = msg.file;
-      if (!this.#saveable(msg)) throw new Error('That file is no longer available.');
-      let sealed;
-      // A copy another of this person's devices sent comes from their server,
-      // like a received file.
-      const kept = msg.dir === 'out' && !f.copy;
-      if (kept) {
-        const file = this.#sentPath(msg.id);
-        try { sealed = file && await fs.readFile(file); } catch { sealed = null; }
-        if (!sealed) throw new Error('That file is no longer available.');
-      } else {
-        sealed = await this.api('GET', '/api/v1/blobs/' + encodeURIComponent(f.blob), { raw: true, timeout: 10 * 60000, limit: MAX_FILE + 64 });
-      }
-      if (b64(crypto.createHash('sha256').update(sealed).digest()) !== f.sha256) {
-        throw new Error(kept ? 'The copy of this file was changed and was not opened.' : 'The file was changed on the way and was not opened.');
-      }
-      const d = crypto.createDecipheriv('aes-256-gcm', unb64(f.key), unb64(f.iv));
-      d.setAAD(FILE_AAD);
-      d.setAuthTag(sealed.subarray(sealed.length - 16));
-      const data = Buffer.concat([d.update(sealed.subarray(0, sealed.length - 16)), d.final()]);
-      return { name: cleanFileName(f.name), type: f.type, data };
-    });
+  // from our server, a sent one from the copy this app kept. It changes
+  // nothing this app holds, so it runs outside the serial queue: a download
+  // that takes minutes holds up no mail. A message that went meanwhile, as
+  // the organization's time ran out or this app set its conversations aside,
+  // gives nothing.
+  async openFile(address, msgId) {
+    const held = this.vault.data;
+    const msg = ((held.convs || {})[address] || []).find((m) => m.id === msgId && m.kind === 'file');
+    if (!msg) throw new Error('That file is not in this conversation.');
+    const f = msg.file;
+    if (!this.#saveable(msg)) throw new Error('That file is no longer available.');
+    let sealed;
+    // A copy another of this person's devices sent comes from their server,
+    // like a received file.
+    const kept = msg.dir === 'out' && !f.copy;
+    if (kept) {
+      const file = this.#sentPath(msg.id);
+      try { sealed = file && await fs.readFile(file); } catch { sealed = null; }
+      if (!sealed) throw new Error('That file is no longer available.');
+    } else {
+      sealed = await this.api('GET', '/api/v1/blobs/' + encodeURIComponent(f.blob), { raw: true, timeout: 10 * 60000, limit: MAX_FILE + 64 });
+    }
+    if (this.vault.data !== held || !(held.convs[address] || []).includes(msg)) throw new Error('That file is no longer available.');
+    if (b64(crypto.createHash('sha256').update(sealed).digest()) !== f.sha256) {
+      throw new Error(kept ? 'The copy of this file was changed and was not opened.' : 'The file was changed on the way and was not opened.');
+    }
+    const d = crypto.createDecipheriv('aes-256-gcm', unb64(f.key), unb64(f.iv));
+    d.setAAD(FILE_AAD);
+    d.setAuthTag(sealed.subarray(sealed.length - 16));
+    const data = Buffer.concat([d.update(sealed.subarray(0, sealed.length - 16)), d.final()]);
+    return { name: cleanFileName(f.name), type: f.type, data };
   }
 
   #retryAt = 0;
