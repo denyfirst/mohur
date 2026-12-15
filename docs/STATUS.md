@@ -204,6 +204,16 @@
   cannot be reached, is too old for this app or does not know it, and a
   contacts read during a pass that removes someone who left and what is older
   than the organization keeps sends nothing twice and nothing taken out.
+  A partner that set up its server again, without servers, with two apps
+  that have real keys: its people are listed again with their new devices
+  and the conversation goes on both ways, with one notice; a message from the
+  new server before the contacts are read again opens; what waited to go
+  there is marked not sent, whether the contacts or a refused try showed the
+  change; a message whose person changed on the way, or who left, is not
+  tried again; a new key from our server that the DNS record does not hold,
+  or with no DNS answer, changes nothing, and the old server's devices open
+  nothing after the change; who left and who is blocked stay so; and
+  certificates that do not read as one are dropped.
   Files without servers: a file going up or coming down holds up no message
   and nothing queued; someone blocked before is not uploaded to, someone
   blocked while it went up gets no message, an app that set its

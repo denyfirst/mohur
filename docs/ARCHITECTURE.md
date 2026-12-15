@@ -114,6 +114,22 @@ A partner's key change pauses the connection until an admin accepts the new,
 again verified, key. A person's new device is shown in their conversations as a
 notice; a device without a valid certificate is refused outright.
 
+A partner with a new key has set up its server again, and its people join it
+again with new devices, numbered from 1. The app takes the new key only when
+its server lists it, after the admin accepted it, and the partner's DNS record
+gives the same key; a key its server gives alone blocks the partner, as above,
+and changes nothing else. It then forgets the devices it trusted there, their
+numbers and the sessions with them, so nothing signed with the old key opens
+and the devices the new server certifies are taken as new. Each conversation
+at that partner stays, with a notice. What waited to go there is not sent,
+as it was written before the change: it shows as not sent, with the reason.
+Who left that partner and who is blocked stay so: a departure closed that
+address in this app, and a rebuilt server does not open it again. A message
+whose certificate does not match what the app holds, as one from the new
+server before the app read its contacts again, makes it read them first. A
+message that reading the contacts again takes out of the outbox, because the
+partner set up its server again or the person left, is not tried again.
+
 ## A person's devices
 
 The server keeps up to five devices per person, each with its own
