@@ -58,6 +58,11 @@ type Server struct {
 	dirWork sync.WaitGroup
 	dirWait atomic.Int64
 	dirTry  atomic.Int64
+	// refreshes are the partners whose change notices were acted on lately;
+	// tellWork is the notices this server is sending its partners.
+	refreshes  map[string]*partnerRefresh
+	changedGap atomic.Int64
+	tellWork   sync.WaitGroup
 }
 
 type adminSession struct {
@@ -87,9 +92,10 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]string{}, waiters: map[string][]chan struct{}{},
-		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, older: map[string]bool{}, dirs: map[string]*dirRead{}, directory: time.Now().Unix()}
+		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, older: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, directory: time.Now().Unix()}
 	s.SetClock(time.Now)
 	s.setDirTimes(dirWait, dirTry)
+	s.setChangedGap(changedGap)
 	s.setOldestApp(OldestApp)
 	return s
 }
@@ -243,6 +249,11 @@ func (s *Server) expireSessions() {
 	for k, v := range s.limits {
 		if now.Sub(v.start) > time.Minute {
 			delete(s.limits, k)
+		}
+	}
+	for k, r := range s.refreshes {
+		if !r.running && time.Since(r.began) > time.Duration(s.changedGap.Load()) {
+			delete(s.refreshes, k)
 		}
 	}
 }
@@ -466,7 +477,9 @@ func (s *Server) tellPartners(only string) {
 		if c.State != store.Connected || (only != "" && c.Domain != only) {
 			continue
 		}
+		s.tellWork.Add(1)
 		go func(c store.Connection) {
+			defer s.tellWork.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if err := s.fedCall(ctx, c, "POST", "/fed/v1/changed", struct{}{}, nil); err != nil {

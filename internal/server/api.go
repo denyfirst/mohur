@@ -349,7 +349,15 @@ func (s *Server) readPartner(c store.Connection, fresh bool) <-chan struct{} {
 	s.dirWork.Add(1)
 	go func() {
 		defer s.dirWork.Done()
-		ok := s.fetchPartner(c)
+		// A read during which the list was marked old puts nothing back and
+		// runs again, so whoever joined it gets the new list.
+		var ok bool
+		for range 3 {
+			gen := s.st.DirectoryGen(c.Domain)
+			if ok = s.fetchPartner(c, gen); !ok || s.st.DirectoryGen(c.Domain) == gen {
+				break
+			}
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		r.done = nil
@@ -364,6 +372,70 @@ func (s *Server) readPartner(c store.Connection, fresh bool) <-chan struct{} {
 	return done
 }
 
+// changedGap is the least time between the starts of two refreshes of one
+// partner that its change notices ask for. Tests shorten it.
+const changedGap = 10 * time.Second
+
+// setChangedGap replaces changedGap; tests only.
+func (s *Server) setChangedGap(d time.Duration) { s.changedGap.Store(int64(d)) }
+
+// partnerRefresh is a partner whose change notices are acted on: whether a
+// refresh runs, whether another notice came meanwhile, and when the last
+// refresh began.
+type partnerRefresh struct {
+	running, again bool
+	began          time.Time
+}
+
+// refreshPartner reads a partner's people again, joined to any read that
+// runs, then wakes our apps, so they find the new list ready instead of
+// each asking at once. A refresh begins no sooner than changedGap after the
+// last one began, and notices that come meanwhile fold into it: a partner
+// that keeps sending them reads and wakes nothing more often than that.
+func (s *Server) refreshPartner(c store.Connection) {
+	s.mu.Lock()
+	r := s.refreshes[c.Domain]
+	if r == nil {
+		r = &partnerRefresh{}
+		s.refreshes[c.Domain] = r
+	}
+	if r.running {
+		r.again = true
+		s.mu.Unlock()
+		return
+	}
+	r.running = true
+	s.mu.Unlock()
+	s.dirWork.Add(1)
+	go func() {
+		defer s.dirWork.Done()
+		for {
+			s.mu.Lock()
+			wait := time.Until(r.began.Add(time.Duration(s.changedGap.Load())))
+			s.mu.Unlock()
+			time.Sleep(wait)
+			s.mu.Lock()
+			r.began, r.again = time.Now(), false
+			s.mu.Unlock()
+			// As the partner is now: one removed meanwhile is not read.
+			if now, err := s.st.Connection(c.Domain); err == nil && now.State == store.Connected {
+				s.readAgain(now.Domain)
+				if done := s.readPartner(now, true); done != nil {
+					<-done
+				}
+				s.changed()
+			}
+			s.mu.Lock()
+			if !r.again {
+				r.running = false
+				s.mu.Unlock()
+				return
+			}
+			s.mu.Unlock()
+		}
+	}()
+}
+
 // readAgain forgets a failed read of a partner, whose connection changed or
 // who just told us its people changed, so the next ask reads it at once.
 func (s *Server) readAgain(domain string) {
@@ -374,9 +446,10 @@ func (s *Server) readAgain(domain string) {
 	}
 }
 
-// fetchPartner reads a partner's people and keeps those its key vouches for.
-// It reports whether the partner answered.
-func (s *Server) fetchPartner(c store.Connection) bool {
+// fetchPartner reads a partner's people and keeps those its key vouches for,
+// unless the list was marked old since generation gen. It reports whether
+// the partner answered.
+func (s *Server) fetchPartner(c store.Connection, gen uint64) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(s.dirTry.Load()))
 	defer cancel()
 	var got []proto.Person
@@ -384,7 +457,7 @@ func (s *Server) fetchPartner(c store.Connection) bool {
 		s.log.Info("a partner's people could not be read", "partner", c.Domain, "err", err)
 		return false
 	}
-	_ = s.st.SetDirectory(c.Domain, c.Key, checkDirectory(c, got))
+	_ = s.st.SetDirectory(c.Domain, c.Key, gen, checkDirectory(c, got))
 	return true
 }
 
@@ -413,12 +486,14 @@ func checkDirectory(c store.Connection, got []proto.Person) []proto.Person {
 			continue
 		}
 		// Each device of a person once, each certified by the partner for
-		// that person; one bad device drops the person, not just the device.
+		// that person; one bad device drops the person, not just the device,
+		// and the rest are not checked.
 		good := true
 		seen := map[uint32]bool{}
 		for _, d := range p.Devices {
-			if d.Check(key, c.Domain) != nil || d.Address != p.Address || seen[d.Device] {
+			if d.Address != p.Address || seen[d.Device] || d.Check(key, c.Domain) != nil {
 				good = false
+				break
 			}
 			seen[d.Device] = true
 		}

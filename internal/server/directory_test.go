@@ -46,9 +46,33 @@ func partnersLab(t *testing.T, domains ...string) (l *lab, alpha *org, partners 
 		p.srv.SetClock(clock.Now)
 	}
 	alpha.srv.setDirTimes(testDirWait, testDirTry)
+	// The notices the servers sent each other as people joined, and the
+	// reads they started, end before the test begins.
+	quiet(t, append([]*org{alpha}, partners...)...)
+	// Alpha then starts with none of its partners' people read.
+	for _, p := range partners {
+		if err := alpha.st.DropDirectory(p.domain); err != nil {
+			t.Fatal(err)
+		}
+		p.dirHits.Store(0)
+	}
 	// Reads still running when the test ends finish before its servers go.
 	t.Cleanup(func() { waitReads(alpha.srv) })
 	return l, alpha, partners, aylin, murad, clock
+}
+
+// quiet waits until the orgs have sent the change notices they owe each
+// other and read each other again for them.
+func quiet(t *testing.T, orgs ...*org) {
+	t.Helper()
+	for _, o := range orgs {
+		o.srv.tellWork.Wait()
+	}
+	for _, o := range orgs {
+		if !waitReads(o.srv) {
+			t.Fatal("a read of a partner did not end")
+		}
+	}
 }
 
 // waitReads waits for the reads of partners that run, and reports whether
@@ -330,11 +354,14 @@ func TestAPartnerIsReadAgainAtOnceWhenItsConnectionChanges(t *testing.T) {
 		p.access(alpha.domain, []string{"kamran"}, 200)
 	}
 
+	// A notice reads beta itself, at once.
 	fail(beta)
+	n := beta.dirHits.Load()
 	if s := fedRaw(t, beta, alpha, "POST", "/fed/v1/changed", []byte("{}"), nil); s != 200 {
 		t.Fatalf("change notice: %d", s)
 	}
-	if !readNow(beta) {
+	settle(t, alpha.srv)
+	if beta.dirHits.Load() == n {
 		t.Fatal("not read at once after beta said its people changed")
 	}
 

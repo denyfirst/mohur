@@ -408,16 +408,16 @@ func (s *Server) fedDisconnect(w http.ResponseWriter, _ *http.Request, c store.C
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// fedChanged is a partner telling us its people changed: forget its cached
-// directory and let our apps read their contacts again.
+// fedChanged is a partner telling us its people changed. Its cached list is
+// marked old but kept, for when the partner cannot be read, and read again;
+// our apps are woken once that read ends (refreshPartner).
 func (s *Server) fedChanged(w http.ResponseWriter, r *http.Request, c store.Connection, _ []byte) {
 	if !s.allow(r, "fed-changed", 60) {
 		fail(w, http.StatusTooManyRequests, "Refused.")
 		return
 	}
-	_ = s.st.DropDirectory(c.Domain)
-	s.readAgain(c.Domain)
-	s.changed()
+	_ = s.st.StaleDirectory(c.Domain)
+	s.refreshPartner(c)
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 

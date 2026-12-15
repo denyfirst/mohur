@@ -16,10 +16,12 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
@@ -64,6 +66,10 @@ type org struct {
 	// address drops packets.
 	dirHits *atomic.Int64
 	dirSlow *atomic.Int64
+	// dirHold, when set, makes a read of this server's people answer with
+	// the list as it is now, but only once the channel closes: an answer
+	// that was on its way while something changed.
+	dirHold *atomic.Pointer[chan struct{}]
 }
 
 const (
@@ -143,12 +149,26 @@ func (l *lab) start(domain string) *org {
 		t.Fatal(err)
 	}
 	srv := New(st, disc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv.setChangedGap(50 * time.Millisecond)
 	cert := l.cert(host)
 	gate, mailHits, onMail, h := new(atomic.Int32), new(atomic.Int64), new(atomic.Pointer[func(string)]), srv.Handler()
-	dirHits, dirSlow := new(atomic.Int64), new(atomic.Int64)
+	dirHits, dirSlow, dirHold := new(atomic.Int64), new(atomic.Int64), new(atomic.Pointer[chan struct{}])
 	gated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/fed/v1/directory" {
 			dirHits.Add(1)
+			if hold := dirHold.Load(); hold != nil {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, r)
+				select {
+				case <-*hold:
+				case <-r.Context().Done():
+					return
+				}
+				maps.Copy(w.Header(), rec.Header())
+				w.WriteHeader(rec.Code)
+				_, _ = w.Write(rec.Body.Bytes())
+				return
+			}
 			select {
 			case <-time.After(time.Duration(dirSlow.Load())):
 			case <-r.Context().Done():
@@ -190,7 +210,7 @@ func (l *lab) start(domain string) *org {
 	t.Cleanup(func() { _ = hs.Close() })
 
 	jar, _ := cookiejar.New(nil)
-	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", gate: gate, mailHits: mailHits, onMail: onMail, dirHits: dirHits, dirSlow: dirSlow}
+	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", gate: gate, mailHits: mailHits, onMail: onMail, dirHits: dirHits, dirSlow: dirSlow, dirHold: dirHold}
 	code, err := st.NewSetupCode()
 	if err != nil {
 		t.Fatal(err)
