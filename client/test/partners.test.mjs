@@ -1,0 +1,332 @@
+// A partner that set up its server again: Beta's new server has a new key,
+// which its DNS record and Alpha's server both give, and Kamran joins it
+// again as device 1 with new keys. Aylin's app at Alpha and Kamran's at Beta
+// have real keys and write to each other through servers the test plays.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { test } from 'node:test';
+import * as Signal from '@signalapp/libsignal-client';
+import { Engine } from '../src/core/engine.mjs';
+import { HttpError } from '../src/core/net.mjs';
+import { b64, sign, ContextDevice, ContextLeft } from '../src/core/proto.mjs';
+
+const aylin = 'aylin@alpha.example';
+const kamran = 'kamran@beta.example';
+const leyla = 'leyla@beta.example';
+const nigar = 'nigar@alpha.example';
+const never = () => new Promise(() => {});
+
+function org(domain, name) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  return { domain, name, key: b64(publicKey.export({ format: 'der', type: 'spki' }).subarray(12)), privateKey };
+}
+
+function certify(o, address, name, identityKey) {
+  const c = { address, name, device: 1, identityKey, authKey: b64(crypto.randomBytes(32)), issued: 1001 };
+  return { ...c, sig: sign(o.privateKey, ContextDevice, c.address, c.name, String(c.device), c.identityKey, c.authKey, String(c.issued)) };
+}
+
+// device is a joined app's vault for address at o: device 1, with real keys
+// and its own signed pair, and the keys its server hands out for it.
+function device(o, address, name) {
+  const identity = Signal.PrivateKey.generate();
+  const cert = certify(o, address, name, b64(identity.getPublicKey().serialize()));
+  const auth = crypto.generateKeyPairSync('ed25519');
+  const spk = Signal.PrivateKey.generate();
+  const kem = Signal.KEMKeyPair.generate();
+  const spkSig = identity.sign(spk.getPublicKey().serialize());
+  const kemSig = identity.sign(kem.getPublicKey().serialize());
+  const now = Date.now();
+  const data = {
+    v: 1, retention: 0, orgs: {}, people: [], read: {}, notices: [], outbox: [], convs: {},
+    signal: { sessions: {}, prekeys: {}, kyberUsed: [], nextPreKey: 1,
+      signed: { 1: b64(Signal.SignedPreKeyRecord.new(1, now, spk.getPublicKey(), spk, spkSig).serialize()) },
+      kyber: { 1: b64(Signal.KyberPreKeyRecord.new(1, now, kem, kemSig).serialize()) } },
+    pins: { [address]: { name, devices: { 1: { identityKey: cert.identityKey, issued: cert.issued } }, gone: {} } },
+    me: { address, name, device: 1, domain: o.domain, server: 'mohur.' + o.domain, orgKey: o.key, orgName: o.name,
+      cert, auth: b64(auth.privateKey.export({ format: 'der', type: 'pkcs8' })), identity: b64(identity.serialize()), registrationId: 5 },
+  };
+  const bundle = { cert, registrationId: 5, signedPreKey: { id: 1, pub: b64(spk.getPublicKey().serialize()), sig: b64(spkSig) },
+    kyberPreKey: { id: 1, pub: b64(kem.getPublicKey().serialize()), sig: b64(kemSig) } };
+  return { org: o, address, name, cert, data, bundle };
+}
+
+// world is Alpha with Aylin and Beta with Kamran, each with an app.
+function world() {
+  const s = { alpha: org('alpha.example', 'Alpha LLC'), beta: org('beta.example', 'Beta LLC') };
+  s.aylin = device(s.alpha, aylin, 'Aylin Məmmədova');
+  s.kamran = device(s.beta, kamran, 'Kamran Əliyev');
+  s.A = app(s, s.aylin, () => s.beta, () => [s.aylin.cert, s.kamran.cert]);
+  s.K = app(s, s.kamran, () => s.alpha, () => [s.kamran.cert, s.aylin.cert]);
+  s.app = (address) => (address === aylin ? s.A : s.K);
+  // rebuild sets Beta's server up again: a new key, which its DNS record
+  // gives and Alpha's admin accepted, and Kamran joined again as device 1
+  // with new keys, in a new app. The old app keeps what it had.
+  s.rebuild = () => {
+    s.old = { beta: s.beta, kamran: s.kamran, K: s.K };
+    s.beta = org('beta.example', 'Beta LLC');
+    s.kamran = device(s.beta, kamran, 'Kamran Əliyev');
+    s.K = app(s, s.kamran, () => s.alpha, () => [s.kamran.cert, s.aylin.cert]);
+  };
+  return s;
+}
+
+// app is an engine on dev's vault. Its server lists dev's organization, the
+// other one with the key in w.partnerKey (the other's own key by default),
+// and the people with w.certs(); the other organization's DNS record gives
+// w.dnsKey (its own key by default; null fails). What it sends passes
+// w.answer, then reaches the app of who it is for, as from dev.
+function app(s, dev, other, certs) {
+  const w = { dev, certs, inbox: [], sent: 0, logged: [], left: [], answer: () => {} };
+  const keyOf = (o) => (w.partnerKey !== undefined ? w.partnerKey : o.key);
+  const net = {
+    txt: async (name) => {
+      if (name !== '_mohur.' + other().domain) return never();
+      const key = w.dnsKey !== undefined ? w.dnsKey : other().key;
+      if (key === null) throw new Error('no answer');
+      return [`v=mohur1 server=mohur.${other().domain} key=${key}`];
+    },
+    request: async (method, url, opts = {}) => {
+      const u = new URL(url);
+      switch (u.pathname) {
+        case '/api/v1/session/challenge': return { nonce: 'n' };
+        case '/api/v1/session': return { token: 't' };
+        case '/api/v1/contacts': return {
+          orgs: [{ domain: dev.org.domain, name: dev.org.name, key: dev.org.key }, { domain: other().domain, name: other().name, key: keyOf(other()) }],
+          people: w.certs().map((c) => ({ address: c.address, name: c.name, devices: [c] })),
+          left: w.left, directory: 1, retention: 0,
+        };
+        case '/api/v1/keys': {
+          const address = u.searchParams.get('address');
+          return { bundles: address === dev.address ? [] : [address === aylin ? s.aylin.bundle : s.kamran.bundle] };
+        }
+        case '/api/v1/send': {
+          await w.answer(opts.body);
+          for (const env of opts.body.envelopes) {
+            s.app(env.to).inbox.push({ id: crypto.randomUUID(), from: dev.address, fromDevice: 1, fromCert: dev.cert, type: env.type, body: env.body });
+          }
+          w.sent++;
+          return { ids: [] };
+        }
+        case '/api/v1/inbox': return { envelopes: w.inbox.splice(0) };
+        case '/api/v1/inbox/ack': return {};
+      }
+      throw new Error('not asked here: ' + u.pathname);
+    },
+  };
+  const vault = { data: dev.data, save: async () => {} };
+  w.e = new Engine(vault, net, { appVersion: '0.2.0', log: (line) => w.logged.push(line), clock: () => Date.now() });
+  w.conv = (address) => w.e.snapshot().convs[address] || [];
+  w.texts = (address) => w.conv(address).map((m) => `${m.dir}: ${m.text}`);
+  return w;
+}
+
+// talk has Aylin and Kamran write to each other once, so each app has a
+// session with the other, and both inboxes are read empty.
+async function talk(s) {
+  await s.A.e.syncContacts();
+  await s.K.e.syncContacts();
+  await s.A.e.sendText(kamran, 'Salam, Kamran.');
+  await s.K.e.pollOnce();
+  await s.K.e.sendText(aylin, 'Salam, Aylin.');
+  await s.A.e.pollOnce();
+  await s.K.e.pollOnce();
+  assert.deepEqual(s.A.texts(kamran), ['out: Salam, Kamran.', 'in: Salam, Aylin.']);
+  assert.deepEqual([s.A.inbox, s.K.inbox], [[], []]);
+}
+
+const REBUILT = /^Beta LLC set up its server again with a new key, confirmed by beta\.example and accepted by your organization\. Earlier messages stay here\.$/;
+
+// C50: the app refused every certificate the new server made, as each
+// device number came back with another key, so Kamran left Aylin's
+// contacts and every message he sent was dropped.
+test('a partner that set up its server again: its people are taken anew, and the conversation goes on', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  const ownPin = structuredClone(s.A.e.vault.data.pins[aylin]);
+  // A colleague's conversation, which Beta's change leaves alone.
+  s.A.e.vault.data.convs[nigar] = [{ id: 'N'.repeat(22), dir: 'in', kind: 'text', text: 'Salam.', at: Date.now(), received: Date.now() }];
+  s.rebuild();
+  await s.K.e.syncContacts();
+  await s.A.e.syncContacts();
+  // Listed again from the directory, not only kept as someone away.
+  assert.deepEqual(s.A.e.snapshot().people.filter((p) => p.address === kamran).map((p) => Boolean(p.away)), [false]);
+  assert.deepEqual(s.A.texts(kamran).slice(0, 2), ['out: Salam, Kamran.', 'in: Salam, Aylin.']);
+  const notice = s.A.conv(kamran).at(-1);
+  assert.equal(notice.dir, 'system');
+  assert.match(notice.text, REBUILT);
+  // Only Beta's: Aylin's own devices and her colleague's conversation stay
+  // as they were.
+  assert.deepEqual(s.A.texts(nigar), ['in: Salam.']);
+  assert.deepEqual(s.A.e.vault.data.pins[kamran].devices, { 1: { identityKey: s.kamran.cert.identityKey, issued: 1001 } });
+  assert.deepEqual(s.A.e.vault.data.pins[kamran].gone, {});
+  assert.deepEqual(s.A.e.vault.data.pins[aylin], ownPin);
+
+  // Both ways, with the new keys.
+  const id = await s.A.e.sendText(kamran, 'Yeni serverə xoş gəldin.');
+  assert.equal(s.A.conv(kamran).find((m) => m.id === id).status, 'sent');
+  await s.K.e.pollOnce();
+  assert.deepEqual(s.K.texts(aylin), ['in: Yeni serverə xoş gəldin.']);
+  await s.K.e.sendText(aylin, 'Sağ ol.');
+  await s.A.e.pollOnce();
+  assert.equal(s.A.texts(kamran).at(-1), 'in: Sağ ol.');
+  assert.equal(s.A.conv(kamran).filter((m) => m.dir === 'system').length, 1, 'one notice, and nothing dropped');
+
+  // A list read again changes nothing more.
+  await s.A.e.syncContacts(true);
+  assert.equal(s.A.conv(kamran).filter((m) => m.dir === 'system').length, 1);
+});
+
+test('a message from the new server that comes before the contacts are read again opens', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  s.rebuild();
+  await s.K.e.syncContacts();
+  await s.K.e.sendText(aylin, 'Mən yeni serverdəyəm.');
+  await s.A.e.pollOnce();
+  const conv = s.A.conv(kamran);
+  assert.match(conv.at(-2).text, REBUILT);
+  assert.equal(s.A.texts(kamran).at(-1), 'in: Mən yeni serverdəyəm.');
+  assert.equal(conv.some((m) => /could not be opened/.test(m.text || '')), false);
+});
+
+test('what waited to go to a partner that set up its server again is not sent there', { timeout: 30000 }, async () => {
+  // Read in the contacts: the message waits while Beta cannot take mail.
+  let s = world();
+  await talk(s);
+  s.A.answer = () => { throw new HttpError(503, 'Beta LLC (beta.example) cannot be reached. Mohur will try again.'); };
+  const waiting = await s.A.e.sendText(kamran, 'Written before.');
+  assert.equal(s.A.conv(kamran).find((m) => m.id === waiting).status, 'waiting');
+  s.rebuild();
+  s.A.answer = () => {};
+  const sent = s.A.sent;
+  await s.A.e.syncContacts();
+  let m = s.A.conv(kamran).find((x) => x.id === waiting);
+  assert.deepEqual([m.status, m.reason], ['failed', 'Beta LLC set up its server again before this was sent. Send it again if you still want to.']);
+  assert.deepEqual(s.A.e.vault.data.outbox, []);
+  await s.A.e.flushOutbox();
+  assert.equal(s.A.sent, sent);
+  assert.deepEqual(s.K.inbox, []);
+
+  // Found when the outbox is tried again: Alpha's server answers that
+  // Kamran's devices changed, and the list read again shows why.
+  s = world();
+  await talk(s);
+  s.A.answer = () => { throw new HttpError(503, 'Beta LLC (beta.example) cannot be reached. Mohur will try again.'); };
+  const again = await s.A.e.sendText(kamran, 'Written before, tried after.');
+  s.rebuild();
+  s.A.answer = () => { throw new HttpError(409, 'That person\'s devices changed. Try again.'); };
+  await s.A.e.flushOutbox();
+  m = s.A.conv(kamran).find((x) => x.id === again);
+  assert.deepEqual([m.status, m.reason], ['failed', 'Beta LLC set up its server again before this was sent. Send it again if you still want to.']);
+  assert.deepEqual(s.A.e.vault.data.outbox, []);
+  assert.deepEqual(s.K.inbox, []);
+});
+
+test('a message whose person changed on the way is not tried again', { timeout: 30000 }, async () => {
+  // Beta set up its server again: Alpha's server answers that Kamran's
+  // devices changed, and the list read again shows why.
+  let s = world();
+  await talk(s);
+  s.rebuild();
+  let tries = 0;
+  s.A.answer = () => {
+    if (tries++ === 0) throw new HttpError(409, 'That person\'s devices changed. Try again.');
+  };
+  const id = await s.A.e.sendText(kamran, 'Just as it changed.');
+  const m = s.A.conv(kamran).find((x) => x.id === id);
+  assert.deepEqual([m.status, m.reason, tries], ['failed', 'Beta LLC set up its server again before this was sent. Send it again if you still want to.', 1]);
+  assert.deepEqual(s.K.inbox, []);
+
+  // Kamran left: the same.
+  s = world();
+  await talk(s);
+  const at = Math.floor(Date.now() / 1000);
+  tries = 0;
+  s.A.answer = () => {
+    if (tries++ === 0) {
+      s.A.left = [{ address: kamran, name: 'Kamran Əliyev', left: at, sig: sign(s.beta.privateKey, ContextLeft, kamran, 'Kamran Əliyev', String(at)) }];
+      throw new HttpError(409, 'That person\'s devices changed. Try again.');
+    }
+  };
+  const gone = await s.A.e.sendText(kamran, 'As he left.');
+  assert.deepEqual([s.A.conv(kamran).find((x) => x.id === gone).status, tries], ['failed', 1]);
+  assert.deepEqual(s.K.inbox, []);
+});
+
+test('a new key from our server alone changes nothing, and the old key opens nothing after the change', { timeout: 30000 }, async () => {
+  // Alpha's server gives Beta a new key its DNS record does not hold, or
+  // its DNS gives no answer: Beta is blocked, and what was trusted stays.
+  for (const dnsKey of ['old', null]) {
+    const s = world();
+    await talk(s);
+    const before = structuredClone(s.A.e.vault.data);
+    s.rebuild();
+    s.A.dnsKey = dnsKey === 'old' ? s.old.beta.key : null;
+    await s.A.e.syncContacts();
+    const d = s.A.e.vault.data;
+    assert.deepEqual([d.orgs['beta.example'].key, d.orgs['beta.example'].blocked], [s.old.beta.key, true]);
+    assert.deepEqual([d.pins, d.signal.sessions, d.convs], [before.pins, before.signal.sessions, before.convs]);
+    // Then the DNS record gives the new key too, read by the app started
+    // again, which looks it up afresh.
+    const again = app(s, s.aylin, () => s.beta, s.A.certs);
+    await again.e.syncContacts();
+    assert.match(again.conv(kamran).at(-1).text, REBUILT);
+  }
+
+  // The key Alpha's server lists again, read after read, is no change.
+  const s = world();
+  await talk(s);
+  for (let i = 0; i < 3; i++) await s.A.e.syncContacts(true);
+  assert.equal(s.A.conv(kamran).some((m) => m.dir === 'system'), false);
+
+  // After the change, the old server's devices open nothing.
+  s.rebuild();
+  await s.K.e.syncContacts();
+  await s.A.e.syncContacts();
+  await s.old.K.e.sendText(aylin, 'From the old server.');
+  await s.A.e.pollOnce();
+  assert.equal(s.A.texts(kamran).includes('in: From the old server.'), false);
+  assert.equal(s.A.e.vault.data.pins[kamran].devices[1].identityKey, s.kamran.cert.identityKey);
+});
+
+test('who left and who is blocked at a partner stay so after it set up its server again', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  // Leyla left Beta before; Aylin blocked Kamran.
+  const at = Math.floor(Date.now() / 1000);
+  const leylaOld = device(s.beta, leyla, 'Leyla Həsənova');
+  s.A.e.vault.data.convs[leyla] = [{ id: 'L'.repeat(22), dir: 'in', kind: 'text', text: 'Sağ olun.', at: Date.now(), received: Date.now() }];
+  s.A.e.vault.data.pins[leyla] = { name: 'Leyla Həsənova', devices: { 1: { identityKey: leylaOld.cert.identityKey, issued: 1001 } }, gone: {} };
+  s.A.left = [{ address: leyla, name: 'Leyla Həsənova', left: at, sig: sign(s.beta.privateKey, ContextLeft, leyla, 'Leyla Həsənova', String(at)) }];
+  await s.A.e.syncContacts();
+  await s.A.e.block(kamran);
+  // The new server knows nothing of her leaving, and lists her again.
+  s.rebuild();
+  const leylaNew = device(s.beta, leyla, 'Leyla Həsənova');
+  s.A.left = [];
+  s.A.certs = () => [s.aylin.cert, s.kamran.cert, leylaNew.cert];
+  await s.A.e.syncContacts();
+  const d = s.A.e.vault.data;
+  assert.deepEqual(Object.keys(d.left), [leyla]);
+  assert.ok(d.blocked[kamran]);
+  assert.equal(Object.hasOwn(d.pins, leyla), false, 'her address stays closed here');
+  assert.deepEqual(d.people.map((p) => p.address), [kamran]);
+  await assert.rejects(s.A.e.sendText(kamran, 'x'), /You blocked this person/);
+  await assert.rejects(s.A.e.sendText(leyla, 'x'), /left Beta LLC/);
+});
+
+test('a certificate that does not read as one is dropped once the contacts were read again', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  for (const fromCert of [null, 'x', {}, { ...s.kamran.cert, identityKey: 'AA' }, { ...s.kamran.cert, sig: 'AA' }]) {
+    s.A.inbox.push({ id: crypto.randomUUID(), from: kamran, fromDevice: 1, fromCert, type: 2, body: 'AA' });
+  }
+  await s.A.e.pollOnce();
+  assert.equal(s.A.conv(kamran).filter((m) => /could not be opened/.test(m.text || '')).length, 5);
+  assert.equal(s.A.conv(kamran).some((m) => REBUILT.test(m.text || '')), false);
+  // Nothing was dropped from what the app trusts, and it goes on.
+  await s.A.e.sendText(kamran, 'Still here.');
+  await s.K.e.pollOnce();
+  assert.equal(s.K.texts(aylin).at(-1), 'in: Still here.');
+});
