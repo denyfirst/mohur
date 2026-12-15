@@ -73,7 +73,8 @@
   less and less often without holding up messages to anyone else, a message
   and its receipts saved before their first try (so quitting loses none, and
   a lost acknowledgement loses no receipt), one that cannot go to one person
-  holding up no one else's and saying why when it is refused, unread counts that
+  holding up no one else's and saying why when it is refused, a large file
+  going up or coming down while mail goes on, unread counts that
   survive a restart, a Refresh button for the contact list, blocking a
   person on this computer and reporting someone to one's own admin, the
   privacy page and terms of use shown in the app (joining accepts them),
@@ -203,6 +204,11 @@
   cannot be reached, is too old for this app or does not know it, and a
   contacts read during a pass that removes someone who left and what is older
   than the organization keeps sends nothing twice and nothing taken out.
+  Files without servers: a file going up or coming down holds up no message
+  and nothing queued; someone blocked before is not uploaded to, someone
+  blocked while it went up gets no message, an app that set its
+  conversations aside meanwhile sends nothing from them, and a file whose
+  message went while it came down is not given.
   The store deletes collected mail at once and mail and files after 30 days.
   The policies use only what the app can show, every promise names a test
   that exists, and the app holds no address of denyfirst's.
