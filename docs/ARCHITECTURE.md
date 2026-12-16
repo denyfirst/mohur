@@ -142,9 +142,18 @@ were in a vault before the app counted them are taken as read.
 
 ## Changed keys
 
-A partner's key change pauses the connection until an admin accepts the new,
-again verified, key. A person's new device is shown in their conversations as a
-notice; a device without a valid certificate is refused outright.
+A partner's key change pauses the connection, or our request, until an admin
+accepts the new, again verified, key. Partners are checked every six hours,
+and at start those not checked for as long; a partner that asks to connect
+with a new key is paused at once and keeps its request. Accepting the key
+asks the partner to connect again, as it set up its server again and may not
+know us: if it asked, both are connected at once; otherwise its admin sees
+the request. If the partner shows its earlier key again, the pause ends and
+what was paused goes on as it was; a key that changed again since is shown
+for review instead. A request from a partner that set up its server again
+before an answer replaces its earlier one, or ours to it. A person's new
+device is shown in their conversations as a notice; a device without a valid
+certificate is refused outright.
 
 A partner with a new key has set up its server again, and its people join it
 again with new devices, numbered from 1. The app takes the new key only when
@@ -517,7 +526,10 @@ server that its partner must update. Its Partners page then marks that
 partner **Must update**, says that messages between the two organizations'
 people wait until the partner's admin updates Mohur, and lists it right after
 partners whose key changed. The mark goes once the partner answers in any
-other way.
+other way. A request signed under `mohur/fed/v1` with the partner's key, and a
+new nonce, sets it too, and a request to connect so signed, with the key the
+asker's domain shows, is kept: the Partners page shows it with the mark, and
+the admin can accept it now.
 
 A request from a domain with no connection is checked against the key kept
 when its connection ended here. Signed with it, and with a new nonce, it is

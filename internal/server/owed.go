@@ -27,31 +27,34 @@ func noticeRefused(err error) bool {
 }
 
 // askPartner sends our request to connect and reads the answer: a partner
-// that had asked us too answers connected, and so are we then.
-func (s *Server) askPartner(ctx context.Context, c store.Connection) (string, error) {
+// that had asked us too answers connected, and so are we then. It returns
+// our state and the partner's: key-changed when it knew us by another key
+// and waits for its admin to accept ours.
+func (s *Server) askPartner(ctx context.Context, c store.Connection) (ours, theirs string, err error) {
 	var ans struct {
 		State string `json:"state"`
 	}
 	if err := s.fedCall(ctx, c, "POST", "/fed/v1/connect", struct{}{}, &ans); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if ans.State != store.Connected {
-		return c.State, nil
+		return c.State, ans.State, nil
 	}
 	now, err := s.st.Accepted(c.Domain)
 	if err != nil {
-		return c.State, nil
+		return c.State, ans.State, nil
 	}
+	s.retryDone(c.Domain)
 	s.changed()
 	s.log.Info("connection made: the partner had asked too", "partner", c.Domain)
-	return now.State, nil
+	return now.State, ans.State, nil
 }
 
 // sendNotice sends a partner the notice what about connection c.
 func (s *Server) sendNotice(ctx context.Context, c store.Connection, what string) error {
 	switch what {
 	case store.OweConnect:
-		_, err := s.askPartner(ctx, c)
+		_, _, err := s.askPartner(ctx, c)
 		return err
 	case store.OweAccept:
 		return s.fedCall(ctx, c, "POST", "/fed/v1/accept", struct{}{}, nil)

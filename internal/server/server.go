@@ -214,7 +214,10 @@ func secureHeaders(h http.Handler) http.Handler {
 func (s *Server) Run(ctx context.Context) {
 	go s.holdLoop(ctx)
 	sweep := time.NewTicker(10 * time.Minute)
-	recheck := time.NewTicker(6 * time.Hour)
+	// A restart starts the ticker again; partners not checked for as long are
+	// checked now.
+	s.recheckPartners(ctx, recheckEvery)
+	recheck := time.NewTicker(recheckEvery)
 	defer sweep.Stop()
 	defer recheck.Stop()
 	for {
@@ -227,7 +230,7 @@ func (s *Server) Run(ctx context.Context) {
 			}
 			s.expireSessions()
 		case <-recheck.C:
-			s.recheckPartners(ctx)
+			s.recheckPartners(ctx, 0)
 		}
 	}
 }
@@ -263,29 +266,44 @@ func (s *Server) expireSessions() {
 	}
 }
 
-// recheckPartners verifies every partner again. A partner whose verified key
-// changed is paused until an admin accepts the new key; one that cannot be
-// reached is left as it is.
-func (s *Server) recheckPartners(ctx context.Context) {
+// recheckEvery is how often partners are verified again.
+const recheckEvery = 6 * time.Hour
+
+// recheckPartners verifies partners again: those not checked for at least
+// since, or all. A connection or request of ours whose partner shows another
+// verified key is paused until an admin accepts it. A paused one whose
+// partner shows the earlier key again goes on as it was (C54); one that shows
+// yet another key shows the newest. A partner that cannot be reached is left
+// as it is.
+func (s *Server) recheckPartners(ctx context.Context, since time.Duration) {
 	conns, err := s.st.Connections()
 	if err != nil {
 		return
 	}
+	now := s.now()
 	for _, c := range conns {
-		if c.State != store.Connected {
+		if c.State == store.Incoming || (since > 0 && now.Sub(time.Unix(c.Checked, 0)) < since) {
 			continue
 		}
 		d, err := s.disc.Lookup(ctx, c.Domain)
 		if err != nil {
 			continue
 		}
-		if d.Key != c.Key {
-			_ = s.st.KeyMismatch(d)
-			s.changed()
-			s.log.Warn("partner key changed; connection paused", "partner", c.Domain)
-			continue
+		switch {
+		case d.Key == c.Key && c.State == store.KeyChanged:
+			if back, err := s.st.KeyBack(d); err == nil {
+				s.keyBack(back)
+			}
+		case d.Key == c.Key:
+			_ = s.st.Checked(d)
+		case c.State == store.KeyChanged && d.Key == c.NewKey:
+			// Still the key shown for review.
+		default:
+			if s.st.KeyMismatch(d) == nil {
+				s.changed()
+				s.log.Warn("partner key changed; connection paused", "partner", c.Domain, "was", c.State)
+			}
 		}
-		_ = s.st.Checked(d)
 	}
 }
 

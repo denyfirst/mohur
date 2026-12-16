@@ -426,6 +426,12 @@ func keepPartnerRemovals(tx *bolt.Tx, old *replaced, r *Restored) error {
 			}
 		}
 		switch {
+		case trusted(c) && o.State == Outgoing && o.Created == c.Created && o.Key != c.Key:
+			// A newer key was accepted since, and the partner asked again
+			// with it: the copy's older key is trusted no more, until the
+			// admin accepts the newer again.
+			c.State, c.NewKey, c.NewName, c.NewServer = KeyChanged, o.Key, o.Name, o.Server
+			r.Paused = append(r.Paused, c.Domain)
 		case trusted(c) && !trusted(o):
 			// Ended since and asked for again: only the request stands.
 			c = o

@@ -115,7 +115,16 @@ func (s *Server) answered(domain string, resp *http.Response) bool {
 	return older
 }
 
-// mustUpdate reports whether a partner's last answer came from an older Mohur.
+// markOlder records that a partner signed a request the way an older Mohur
+// does.
+func (s *Server) markOlder(domain string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.older[domain] = true
+}
+
+// mustUpdate reports whether a partner's last answer, or a request it
+// signed, came from an older Mohur.
 func (s *Server) mustUpdate(domain string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -346,7 +355,10 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	key, _ := proto.PublicKey(doc.Key)
 	h := sha256.Sum256(body)
-	if ok, older := s.fedSigned(r, f, key, h[:]); !ok {
+	// A request an older server signed with the key its domain shows is
+	// kept, so our admin sees it, and that server is told to update (C150).
+	ok, older := s.fedSigned(r, f, key, h[:])
+	if !ok && (!older || !s.st.FreshNonce(f.nonce)) {
 		s.refuseSigned(w, older)
 		return
 	}
@@ -360,11 +372,25 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "Refused.")
 		return
 	}
-	if c.State == store.Connected {
+	switch c.State {
+	case store.Connected:
 		// The answer says so, and an accept follows for an asker that does
 		// not read answers (Mohur 0.2.0) (C47).
 		s.owe(c, store.OweAccept, false)
+		s.retryDone(c.Domain)
 		s.changed()
+	case store.KeyChanged:
+		// It asks with another key: it set up its server again. Paused
+		// until our admin accepts the key; it keeps its request (C49).
+		s.changed()
+		s.log.Warn("partner asked with a new key; connection paused", "partner", f.from)
+	}
+	if older {
+		s.markOlder(f.from)
+		s.log.Info("connection request from an older Mohur kept", "partner", f.from, "state", c.State)
+		o, _, _ := s.org()
+		fail(w, http.StatusServiceUnavailable, o.Name+" ("+o.Domain+") runs a newer version of Mohur and has your request. Update Mohur on this server to connect with them.")
+		return
 	}
 	s.log.Info("connection request received", "partner", f.from, "state", c.State)
 	writeJSON(w, http.StatusOK, map[string]any{"state": c.State})
@@ -400,6 +426,9 @@ func (s *Server) fed(h func(http.ResponseWriter, *http.Request, store.Connection
 		}
 		hash := sha256.Sum256(body)
 		if ok, older := s.fedSigned(r, f, key, hash[:]); !ok {
+			if older && s.st.FreshNonce(f.nonce) {
+				s.markOlder(f.from)
+			}
 			s.refuseSigned(w, older)
 			return
 		}

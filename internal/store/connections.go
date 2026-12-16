@@ -33,7 +33,10 @@ type Connection struct {
 	NewKey    string `json:"newKey,omitempty"`
 	NewName   string `json:"newName,omitempty"`
 	NewServer string `json:"newServer,omitempty"`
-	Checked   int64  `json:"checked"`
+	// Paused is the state a key change paused: Connected, empty in records
+	// from before, or Outgoing, our request.
+	Paused  string `json:"paused,omitempty"`
+	Checked int64  `json:"checked"`
 	// People are the usernames here who may write with this partner. No one
 	// may until an admin chooses them, so a new person is never shown to a
 	// partner by surprise. Each side decides only for its own people; the
@@ -251,8 +254,21 @@ func (s *Store) Asked(o proto.OrgDoc) (Connection, error) {
 			c = Connection{Domain: o.Domain, Name: o.Name, Server: o.Server, Key: o.Key, State: Incoming, Created: now}
 		case err != nil:
 			return err
+		case existing.Key != o.Key && (existing.State == Incoming || existing.State == Outgoing):
+			// The asker set up its server again before an answer: the
+			// earlier request came from, or went to, a server that is gone.
+			// Nothing was trusted yet, so the new request replaces it.
+			c = Connection{Domain: o.Domain, Name: o.Name, Server: o.Server, Key: o.Key, State: Incoming, Created: now, People: existing.People}
 		case existing.Key != o.Key:
-			return ErrRefused
+			// A partner asks with another key: paused until our admin
+			// accepts it.
+			c = existing
+			pause(&c, o)
+		case existing.State == KeyChanged:
+			// It asks with the key kept before the change: connected again.
+			c = existing
+			c.State, c.Name, c.Server = Connected, o.Name, o.Server
+			c.NewKey, c.NewName, c.NewServer, c.Paused = "", "", "", ""
 		case existing.State == Outgoing:
 			c = existing
 			c.State = Connected
@@ -293,28 +309,71 @@ func (s *Store) Accepted(domain string) (Connection, error) {
 	})
 }
 
-// KeyMismatch pauses a connection whose partner now shows another key.
+// KeyMismatch pauses a connection, or our request, whose partner now shows
+// another key, until our admin accepts it. A paused one shows the newest.
 func (s *Store) KeyMismatch(o proto.OrgDoc) error {
 	_, err := s.change(o.Domain, func(c *Connection) error {
-		if c.Key == o.Key {
+		if c.Key == o.Key || (c.State != Connected && c.State != Outgoing && c.State != KeyChanged) {
 			return ErrRefused
 		}
-		c.State, c.NewKey, c.NewName, c.NewServer = KeyChanged, o.Key, o.Name, o.Server
+		pause(c, o)
 		return nil
 	})
 	return err
 }
 
-// TrustNewKey accepts the partner's new key after our admin reviewed it.
+// pause holds connection c until our admin accepts the key o shows, and
+// keeps the state it had.
+func pause(c *Connection, o proto.OrgDoc) {
+	if c.State != KeyChanged {
+		c.Paused = c.State
+	}
+	c.State, c.NewKey, c.NewName, c.NewServer = KeyChanged, o.Key, o.Name, o.Server
+}
+
+// KeyBack ends the pause of a connection whose partner shows the key kept
+// before the change again, and gives back the state it had.
+func (s *Store) KeyBack(o proto.OrgDoc) (Connection, error) {
+	return s.change(o.Domain, func(c *Connection) error {
+		if c.State != KeyChanged || c.Key != o.Key {
+			return ErrRefused
+		}
+		c.State = Connected
+		if c.Paused == Outgoing {
+			c.State = Outgoing
+		}
+		c.Name, c.Server = o.Name, o.Server
+		c.NewKey, c.NewName, c.NewServer, c.Paused = "", "", "", ""
+		return nil
+	})
+}
+
+// TrustNewKey accepts the partner's new key after our admin reviewed it. A
+// new key means the partner set up its server again and may not know us, so
+// the connection is asked for anew and waits (Outgoing) for its answer. The
+// people kept under the old key go, and a read begun before puts none back.
 func (s *Store) TrustNewKey(domain, key string) (Connection, error) {
-	return s.change(domain, func(c *Connection) error {
+	var c Connection
+	now := s.now().Unix()
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		var err error
+		c, err = get[Connection](tx, bucketConnections, domain)
+		if err != nil {
+			return err
+		}
 		if c.State != KeyChanged || c.NewKey != key {
 			return ErrRefused
 		}
 		c.Key, c.Name, c.Server = c.NewKey, c.NewName, c.NewServer
-		c.NewKey, c.NewName, c.NewServer, c.State = "", "", "", Connected
-		return nil
+		c.NewKey, c.NewName, c.NewServer, c.Paused, c.State = "", "", "", "", Outgoing
+		c.Updated, c.Checked = now, now
+		if err := put(tx, bucketConnections, domain, c); err != nil {
+			return err
+		}
+		d, _ := get[directoryEntry](tx, bucketDirectory, domain)
+		return put(tx, bucketDirectory, domain, directoryEntry{Gen: d.Gen + 1})
 	})
+	return c, err
 }
 
 // Checked records a successful re-check of a partner.

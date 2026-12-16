@@ -664,12 +664,15 @@ function theirsWords(p) {
 }
 
 // mustUpdateLine says that a partner runs a Mohur older than this one, as its
-// last answer showed, and what that means for the people on both sides.
+// last answer or request showed, and what that means here.
 function mustUpdateLine(p) {
-  if (!p.mustUpdate || p.state === 'incoming') return null;
+  if (!p.mustUpdate) return null;
+  const what = {
+    outgoing: ' Your request goes once its admin updates Mohur.',
+    incoming: ' You can accept now; messages between your people and theirs wait until its admin updates Mohur.',
+  }[p.state] || ' Messages between your people and theirs wait until its admin updates Mohur.';
   return el('span', { class: 'must-update' }, glyph('i-wait'),
-    el('span', {}, el('strong', {}, `${p.name} runs an older version of Mohur.`),
-      ' Messages between your people and theirs wait until its admin updates Mohur.'));
+    el('span', {}, el('strong', {}, `${p.name} runs an older version of Mohur.`), what));
 }
 
 function accessWords(p, names) {
@@ -731,12 +734,20 @@ async function accept(p) {
 
 async function trust(p) {
   const ok = await confirmAction(`Accept the new key of ${p.newName || p.name}?`,
-    `${p.domain} now shows a different organization key. Its domain record and certificate both confirm the new one. Accept it only if ${p.name} told you they moved or rebuilt their Mohur server. New security code: ${p.newCode}`, 'Accept new key');
+    `${p.domain} now shows a different organization key. Its domain record and certificate both confirm the new one. Accept it only if ${p.name} told you they moved or rebuilt their Mohur server. Accepting asks them to connect again. New security code: ${p.newCode}`, 'Accept new key');
   if (!ok) return;
+  const name = p.newName || p.name;
   try {
-    await api('partners/trust', { domain: p.domain, key: p.newKey });
+    const res = await api('partners/trust', { domain: p.domain, key: p.newKey });
     await partners();
-  } catch (e) { notice($('page-partners'), e.message, 'bad'); }
+    notice($('page-partners'), res.note || (res.state === 'connected'
+      ? `New key accepted. Connected with ${name} again.`
+      : `New key accepted. ${name} is asked to connect again; you are connected once its admin accepts.`));
+  } catch (e) {
+    notice($('page-partners'), e.message, 'bad');
+    // A key that changed again shows on the list, to review.
+    await partners().catch(() => {});
+  }
 }
 
 async function removePartner(p, verb) {
