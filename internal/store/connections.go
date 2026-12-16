@@ -361,12 +361,17 @@ func (s *Store) Disconnect(domain string) error {
 type directoryEntry struct {
 	Fetched int64          `json:"fetched"`
 	People  []proto.Person `json:"people"`
+	// Gen changes whenever the list is marked old, so a read that began
+	// before puts nothing back.
+	Gen uint64 `json:"gen,omitempty"`
 }
 
-// SetDirectory caches a partner's people, read and checked with key. A list
-// is kept only while the partner is still connected with that key, so a
-// read that ends after a disconnect or a new key puts nothing back.
-func (s *Store) SetDirectory(domain, key string, people []proto.Person) error {
+// SetDirectory caches a partner's people, read and checked with key by a
+// read that began at generation gen (DirectoryGen). A list is kept only
+// while the partner is still connected with that key and nothing marked the
+// list old since the read began, so a read that ends after a disconnect, a
+// new key or a change notice puts nothing back.
+func (s *Store) SetDirectory(domain, key string, gen uint64, people []proto.Person) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
 		c, err := get[Connection](tx, bucketConnections, domain)
 		if err != nil {
@@ -375,7 +380,44 @@ func (s *Store) SetDirectory(domain, key string, people []proto.Person) error {
 		if c.State != Connected || c.Key != key {
 			return ErrNotFound
 		}
-		return put(tx, bucketDirectory, domain, directoryEntry{Fetched: s.now().Unix(), People: people})
+		old, err := get[directoryEntry](tx, bucketDirectory, domain)
+		if err != nil && err != ErrNotFound {
+			return err
+		}
+		if old.Gen != gen {
+			return ErrNotFound
+		}
+		return put(tx, bucketDirectory, domain, directoryEntry{Fetched: s.now().Unix(), People: people, Gen: gen})
+	})
+}
+
+// DirectoryGen is the generation of a partner's cached people, which a read
+// notes as it begins.
+func (s *Store) DirectoryGen(domain string) uint64 {
+	var d directoryEntry
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		var err error
+		d, err = get[directoryEntry](tx, bucketDirectory, domain)
+		return err
+	})
+	return d.Gen
+}
+
+// StaleDirectory marks a partner's cached people as old, so they are read
+// again, and keeps them for as long as the partner cannot be read. A read
+// that began before puts nothing back.
+func (s *Store) StaleDirectory(domain string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		if tx.Bucket(bucketConnections).Get([]byte(domain)) == nil {
+			return ErrNotFound
+		}
+		d, err := get[directoryEntry](tx, bucketDirectory, domain)
+		if err != nil && err != ErrNotFound {
+			return err
+		}
+		d.Fetched = 0
+		d.Gen++
+		return put(tx, bucketDirectory, domain, d)
 	})
 }
 

@@ -96,7 +96,12 @@ with the lists it holds; a read still running fills them for the next one. A
 partner whose read failed is read again after a minute, then after twice as
 long each time, at most ten minutes, and at once when it says its people
 changed, its new key is accepted or it is connected again. A list read after a
-partner was removed, or got a new key, is not kept. The app checks each
+partner was removed, or got a new key, is not kept. A partner's notice that
+its people changed marks its list as old but keeps it, for when the partner
+cannot be read, and reads it again once; the apps here are woken when that
+read ends, so they find the new list ready. Notices that keep coming read
+the partner and wake the apps at most once every ten seconds. A read that
+was on its way when the list was marked old is not kept, and runs again. The app checks each
 partner's key in its server's answer against the partner's own DNS record, so
 its own server cannot quietly swap one. It looks all partners up at once, waits
 at most five seconds, and keeps a record that agrees, or a lookup that failed,
