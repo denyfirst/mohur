@@ -216,8 +216,12 @@ func (s *Store) Ask(o proto.OrgDoc) (Connection, error) {
 		default:
 			return ErrRefused
 		}
-		// Our admin chose this organization: its owner may ask us again.
+		// Our admin chose this organization: its owner may ask us again, and
+		// what we owed it is moot.
 		if err := tx.Bucket(bucketDeclined).Delete([]byte(Owner(o.Domain))); err != nil {
+			return err
+		}
+		if err := forgetOwed(tx, o.Domain); err != nil {
 			return err
 		}
 		c.Updated, c.Checked = now, now
@@ -256,6 +260,10 @@ func (s *Store) Asked(o proto.OrgDoc) (Connection, error) {
 			c = existing
 		default:
 			return ErrRefused
+		}
+		// The partner asking now makes what we owed it moot.
+		if err := forgetOwed(tx, o.Domain); err != nil {
+			return err
 		}
 		c.Updated, c.Checked = now, now
 		return put(tx, bucketConnections, c.Domain, c)
@@ -338,8 +346,8 @@ func (s *Store) change(domain string, f func(*Connection) error) (Connection, er
 	return c, err
 }
 
-// Disconnect removes a partner, its cached directory and any mail waiting
-// for it, with that mail's files.
+// Disconnect removes a partner, its cached directory, any mail waiting for
+// it with that mail's files, and what we owed it.
 func (s *Store) Disconnect(domain string) error {
 	var freed []string
 	err := s.db.Update(func(tx *bolt.Tx) error {
@@ -348,6 +356,9 @@ func (s *Store) Disconnect(domain string) error {
 		}
 		_ = tx.Bucket(bucketDirectory).Delete([]byte(domain))
 		freed = dropHeld(tx, domain)
+		if err := forgetOwed(tx, domain); err != nil {
+			return err
+		}
 		return tx.Bucket(bucketConnections).Delete([]byte(domain))
 	})
 	if err == nil {

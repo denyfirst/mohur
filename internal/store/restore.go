@@ -94,9 +94,11 @@ type replaced struct {
 	admins map[string]Admin
 	// declined is until when each owner's requests are refused.
 	declined map[string]int64
-	spent    resetSpent
-	floor    uint32
-	floors   map[string]uint32
+	// owed is what each partner was still owed.
+	owed   map[string]Owed
+	spent  resetSpent
+	floor  uint32
+	floors map[string]uint32
 }
 
 var errNoOrg = fmt.Errorf("%w: it holds no organization", ErrNotACopy)
@@ -156,7 +158,7 @@ func loadReplaced(path string) (*replaced, error) {
 		return nil, err
 	}
 	defer db.Close()
-	old := &replaced{people: map[string]Person{}, left: map[string]Departure{}, conns: map[string]Connection{}, admins: map[string]Admin{}, declined: map[string]int64{}}
+	old := &replaced{people: map[string]Person{}, left: map[string]Departure{}, conns: map[string]Connection{}, admins: map[string]Admin{}, declined: map[string]int64{}, owed: map[string]Owed{}}
 	err = db.View(func(tx *bolt.Tx) error {
 		each := func(bucket []byte, f func(k string, v []byte) error) error {
 			b := tx.Bucket(bucket)
@@ -198,6 +200,15 @@ func loadReplaced(path string) (*replaced, error) {
 				err := jsonUnmarshal(v, &until)
 				old.declined[k] = until
 				return err
+			})
+		}
+		if err == nil {
+			err = each(bucketOwed, func(k string, v []byte) error {
+				var o Owed
+				if jsonUnmarshal(v, &o) == nil {
+					old.owed[k] = o
+				}
+				return nil
 			})
 		}
 		if err == nil {
@@ -389,6 +400,15 @@ func keepPartnerRemovals(tx *bolt.Tx, old *replaced, r *Restored) error {
 		c.People = people
 		if err := put(tx, bucketConnections, c.Domain, c); err != nil {
 			return err
+		}
+	}
+	// Partners we still owed the end of a connection are still told: the
+	// restore ended theirs too, as the replaced database had no record.
+	for _, d := range sortedKeys(old.owed) {
+		if o := old.owed[d]; o.What == OweDisconnect {
+			if err := put(tx, bucketOwed, d, o); err != nil {
+				return err
+			}
 		}
 	}
 	// Requests declined since stay refused, and as long.
