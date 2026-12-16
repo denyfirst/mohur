@@ -42,11 +42,13 @@ const (
 	fedMin     = "2"
 )
 
-// fedRoute marks a federation answer as this version's.
-func fedRoute(h http.HandlerFunc) http.HandlerFunc {
+// fedRoute marks a federation answer as this version's, with this server's
+// time as the request came, so a partner whose clock is off can tell.
+func (s *Server) fedRoute(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(hFed, fedVersion)
 		w.Header().Set(hFedMin, fedMin)
+		w.Header().Set(hTime, strconv.FormatInt(s.now().Unix(), 10))
 		h(w, r)
 	}
 }
@@ -84,6 +86,9 @@ type fedError struct {
 	older bool
 	newer bool
 	ended bool
+	// clock is set when the partner refused us while its clock and ours
+	// differ by more than proto.FedClockSkew.
+	clock bool
 }
 
 func (e *fedError) Error() string {
@@ -110,6 +115,13 @@ func partnerNewer(err error) bool {
 	return errors.As(err, &fe) && fe.newer
 }
 
+// clockOff reports whether a partner refused us because its clock and ours
+// differ too much. The mail waits until an admin puts one right.
+func clockOff(err error) bool {
+	var fe *fedError
+	return errors.As(err, &fe) && fe.clock
+}
+
 // requestsFull reports whether a partner refused our connection request
 // because too many requests wait there.
 func requestsFull(err error) bool {
@@ -129,6 +141,7 @@ func (s *Server) answered(c store.Connection, resp *http.Response, msg string) e
 	if certain {
 		s.setVersion(c.Domain, version)
 	}
+	off, seen := s.clockSeen(c.Domain, resp)
 	if resp.StatusCode == http.StatusOK {
 		return nil
 	}
@@ -138,7 +151,8 @@ func (s *Server) answered(c store.Connection, resp *http.Response, msg string) e
 		msg = p.Error
 	}
 	fe := &fedError{partner: c.Domain, status: resp.StatusCode, msg: msg, older: version == store.VersionOlder,
-		newer: version == store.VersionNewer, ended: endedAnswer(resp)}
+		newer: version == store.VersionNewer, ended: endedAnswer(resp),
+		clock: seen && resp.StatusCode == http.StatusForbidden && time.Duration(abs(off))*time.Second > proto.FedClockSkew}
 	if fe.ended {
 		s.endHere(c)
 	}
@@ -182,6 +196,64 @@ func fromMohur(resp *http.Response) bool {
 	v, err := strconv.Atoi(resp.Header.Get(hFed))
 	ours, _ := strconv.Atoi(fedVersion)
 	return err == nil && v >= ours
+}
+
+// clockSeen keeps how far a partner's clock is from ours, as its answer
+// shows: its time as our request came, minus the time we signed in it, give
+// or take the trip. A minute or more is kept, and less forgets it; an answer
+// that is not Mohur's, or has no time (0.2.0), changes nothing. Times are
+// Unix seconds, so time zones never count; only a clock that is wrong does.
+func (s *Server) clockSeen(domain string, resp *http.Response) (int64, bool) {
+	if !fromMohur(resp) || resp.Request == nil {
+		return 0, false
+	}
+	theirs, err := strconv.ParseInt(resp.Header.Get(hTime), 10, 64)
+	ours, err2 := strconv.ParseInt(resp.Request.Header.Get(hTime), 10, 64)
+	if err != nil || err2 != nil || theirs <= 0 || ours <= 0 {
+		return 0, false
+	}
+	off := theirs - ours
+	s.mu.Lock()
+	was, had := s.clocks[domain]
+	keep := abs(off) >= 60
+	if keep {
+		s.clocks[domain] = off
+	} else {
+		delete(s.clocks, domain)
+	}
+	s.mu.Unlock()
+	switch {
+	case keep && (!had || minutes(was) != minutes(off)):
+		s.log.Warn("partner's clock differs from this server's", "partner", domain, "seconds", off,
+			"refused", time.Duration(abs(off))*time.Second > proto.FedClockSkew)
+	case !keep && had:
+		s.log.Info("partner's clock agrees with this server's again", "partner", domain)
+	}
+	return off, true
+}
+
+// clockOffBy reports how far a partner's clock was from ours at its last
+// answer, when that was a minute or more.
+func (s *Server) clockOffBy(domain string) (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	off, ok := s.clocks[domain]
+	return off, ok
+}
+
+func abs(n int64) int64 {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+// minutes rounds seconds to whole minutes, for the journal.
+func minutes(seconds int64) int64 {
+	if seconds < 0 {
+		return -minutes(-seconds)
+	}
+	return (seconds + 30) / 60
 }
 
 // setVersion keeps what a partner's Mohur is, and says so in the journal when
@@ -355,22 +427,42 @@ type fedRequest struct {
 	from, path, at, nonce, sig string
 }
 
+// Why fedHeaders refused a request.
+var (
+	errFedHeaders = errors.New("refused")
+	errFedClock   = errors.New("clocks differ")
+)
+
 // fedHeaders checks the parts of a federation request that need no key: it
 // is addressed to us, it is recent, and its nonce is new.
-func (s *Server) fedHeaders(r *http.Request) (fedRequest, bool) {
+func (s *Server) fedHeaders(r *http.Request) (fedRequest, error) {
 	o, _, ok := s.org()
 	if !ok {
-		return fedRequest{}, false
+		return fedRequest{}, errFedHeaders
 	}
 	f := fedRequest{from: r.Header.Get(hFrom), path: r.URL.RequestURI(), at: r.Header.Get(hTime), nonce: r.Header.Get(hNonce), sig: r.Header.Get(hSig)}
 	if d, err := proto.Domain(f.from); err != nil || d != f.from || f.from == o.Domain || r.Header.Get(hTo) != o.Domain || !proto.ID(f.nonce) {
-		return fedRequest{}, false
+		return fedRequest{}, errFedHeaders
 	}
 	at, err := strconv.ParseInt(f.at, 10, 64)
-	if err != nil || s.now().Sub(time.Unix(at, 0)).Abs() > proto.FedClockSkew {
-		return fedRequest{}, false
+	if err != nil {
+		return fedRequest{}, errFedHeaders
 	}
-	return f, true
+	if s.now().Sub(time.Unix(at, 0)).Abs() > proto.FedClockSkew {
+		return fedRequest{}, errFedClock
+	}
+	return f, nil
+}
+
+// refuseHeaders answers a request fedHeaders refused. One whose time is too
+// far from ours is told why, as its server's clock or ours is wrong; the
+// answer's Mohur-Time shows by how much (C162). Anything else is refused.
+func refuseHeaders(w http.ResponseWriter, err error) {
+	if errors.Is(err, errFedClock) {
+		fail(w, http.StatusForbidden, "Refused: the clocks of this server and yours differ by more than five minutes.")
+		return
+	}
+	fail(w, http.StatusForbidden, "Refused.")
 }
 
 // fedSigned checks a request's signature and that its nonce is new. A request
@@ -407,8 +499,12 @@ func (s *Server) updateWords() string {
 // fedConnect receives a connection request. The sender is not yet known, so
 // it is verified from its domain the same way our admin verifies partners.
 func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
-	f, ok := s.fedHeaders(r)
-	if !ok || !s.allow(r, "fed-connect", 30) {
+	f, err := s.fedHeaders(r)
+	if err != nil {
+		refuseHeaders(w, err)
+		return
+	}
+	if !s.allow(r, "fed-connect", 30) {
 		fail(w, http.StatusForbidden, "Refused.")
 		return
 	}
@@ -475,9 +571,9 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 // with the pinned key, and the connection must be in a state the path allows.
 func (s *Server) fed(h func(http.ResponseWriter, *http.Request, store.Connection, []byte)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		f, ok := s.fedHeaders(r)
-		if !ok {
-			fail(w, http.StatusForbidden, "Refused.")
+		f, err := s.fedHeaders(r)
+		if err != nil {
+			refuseHeaders(w, err)
 			return
 		}
 		c, err := s.st.Connection(f.from)
@@ -662,9 +758,9 @@ func (s *Server) fedDeliver(w http.ResponseWriter, _ *http.Request, c store.Conn
 // fedBlob receives an encrypted file from a partner. The body is stored while
 // it is hashed, and removed again if the signature does not cover that hash.
 func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
-	f, ok := s.fedHeaders(r)
-	if !ok {
-		fail(w, http.StatusForbidden, "Refused.")
+	f, err := s.fedHeaders(r)
+	if err != nil {
+		refuseHeaders(w, err)
 		return
 	}
 	c, err := s.st.Connection(f.from)

@@ -589,6 +589,9 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 		case endedThere(err):
 			fail(w, http.StatusForbidden, "Your organization is not connected with "+domain+".")
 			return
+		case err != nil && clockOff(err):
+			fail(w, http.StatusServiceUnavailable, "Your server and "+conn.Name+"'s ("+domain+") do not agree on the time, so they cannot exchange messages. Your message waits until an admin puts the clock right.")
+			return
 		case err != nil && partnerOlder(err):
 			fail(w, http.StatusServiceUnavailable, conn.Name+" ("+domain+") runs an older version of Mohur. Your message waits until its admin updates Mohur.")
 			return
