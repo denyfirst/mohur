@@ -276,9 +276,12 @@ type Restored struct {
 	// DevicesRemoved is how many devices in the copy were removed since.
 	DevicesRemoved int
 	// Disconnected are the partners disconnected since; Paused are those
-	// whose new key the admin accepts again.
-	Disconnected []string
-	Paused       []string
+	// whose new key the admin accepts again. ConnectedSince are those the
+	// copy does not know, connected or asked since: each is told the
+	// connection ended, and the admin connects again.
+	Disconnected   []string
+	Paused         []string
+	ConnectedSince []string
 
 	// People and Devices count what the copy holds, and Partners are the
 	// partners it trusts, when the database it replaced was not read: then

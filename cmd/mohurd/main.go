@@ -311,11 +311,14 @@ func restoreReport(r store.Restored) string {
 		if len(r.Disconnected) > 0 {
 			line("  - Partners disconnected since stay disconnected: %s.", list(r.Disconnected))
 		}
+		if len(r.ConnectedSince) > 0 {
+			line("  - Partners connected or asked since the copy are not in it; each is told the connection ended. Connect again on the Partners page: %s.", list(r.ConnectedSince))
+		}
 		if len(r.Paused) > 0 {
 			line("  - Partners whose new key was accepted since wait until the admin accepts it again, on the Partners page: %s.", list(r.Paused))
 		}
 		line("  - Device numbers go on from where they were, and spent codes stay spent.")
-		line("What was added since is not in the copy: people who joined since and computers added since join again with a new invite or code; their app says it is not known and offers Join again. Partners connected since connect again, once their admin has removed the connection.")
+		line("What was added since is not in the copy: people who joined since and computers added since join again with a new invite or code; their app says it is not known and offers Join again. Partners connected since are told the connection ended: connect again.")
 	} else {
 		line("The database it replaced could not be read (%s), so nothing tells what changed since the copy. Whatever was taken away since is back:", r.Unread)
 		line("  - The copy has %d people with %d devices. Anyone removed since, and any device removed since, is back: remove them again on the People page.", r.People, r.Devices)

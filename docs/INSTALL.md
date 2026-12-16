@@ -314,8 +314,9 @@ the same server, `restore` reads the database it replaces, and keeps from it:
 What was added since is not in the copy. People who joined since, and
 computers added since, join again with a new invite or code: their app says
 the server does not know it and offers **Join again**, which keeps their
-conversations on that computer. Partners who connected since connect again,
-once their admin has removed the connection.
+conversations on that computer. Partners who connected or asked since are
+told the connection ended, and `restore` names them: connect again on the
+Partners page.
 If the admin's password or authenticator changed since, neither the old nor
 the new ones work: make a reset code with `sudo mohurd reset-admin` once Mohur
 runs, and the admin chooses **Forgot your password?**.
