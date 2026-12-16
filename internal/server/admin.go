@@ -844,10 +844,13 @@ func (s *Server) partnersConnect(w http.ResponseWriter, r *http.Request, admin s
 	// Ask made us Connected when the partner had asked us first; its answer
 	// says whether it had (S8).
 	ctx, cancel := context.WithTimeout(r.Context(), tellTry)
-	state, err := s.askPartner(ctx, c)
+	state, theirs, err := s.askPartner(ctx, c)
 	cancel()
 	note := ""
 	switch {
+	case err == nil && theirs == store.KeyChanged:
+		c.State = state
+		note = keyChangedNote(d)
 	case err == nil:
 		c.State = state
 	case noticeRefused(err) && c.State == store.Outgoing:
@@ -886,6 +889,12 @@ func connectNote(d, state string, err error) string {
 		return "Request saved. " + d + " has too many connection requests waiting. Ask its admin to answer them; Mohur keeps sending the request meanwhile."
 	}
 	return "Request saved. " + d + " could not be reached now; Mohur sends the request when it can."
+}
+
+// keyChangedNote says that a partner knew us by an earlier key: we set up
+// our server again, and its admin must accept the new key.
+func keyChangedNote(d string) string {
+	return "Request sent. " + d + " knew your organization by an earlier key; you are connected once its admin accepts the new one."
 }
 
 func notReached(d string) string {
@@ -970,8 +979,13 @@ func (s *Server) partnersRemove(w http.ResponseWriter, r *http.Request, admin st
 	s.retryDone(d)
 	s.readAgain(d)
 	s.changed()
+	if c.State == store.KeyChanged && c.NewServer != "" {
+		// Paused for a new key: the partner answers at its new server,
+		// where it may have asked us and waits.
+		c.Server = c.NewServer
+	}
 	note := ""
-	if (c.State == store.Connected || c.State == store.Outgoing) && !s.tell(r.Context(), c, store.OweDisconnect) {
+	if c.State != store.Incoming && !s.tell(r.Context(), c, store.OweDisconnect) {
 		note = notReached(d)
 	}
 	s.log.Info("connection removed", "admin", admin, "partner", d)
@@ -994,17 +1008,58 @@ func (s *Server) partnersTrust(w http.ResponseWriter, r *http.Request, admin str
 		return
 	}
 	if doc.Key != in.Key {
-		fail(w, http.StatusConflict, "The organization's key changed again. Reload the page and review it.")
+		// It shows the key kept before the change again: nothing to accept
+		// (C54).
+		if back, err := s.st.KeyBack(doc); err == nil {
+			s.keyBack(back)
+			writeJSON(w, http.StatusOK, withNote(map[string]any{"state": back.State}, in.Domain+" shows its earlier key again, so nothing changed: you go on as before."))
+			return
+		}
+		// Another key since: the page shows it to review.
+		if s.st.KeyMismatch(doc) == nil {
+			fail(w, http.StatusConflict, "The organization's key changed again. Review the new one.")
+			return
+		}
+		fail(w, http.StatusConflict, "There is no key change to accept.")
 		return
 	}
-	if _, err := s.st.TrustNewKey(in.Domain, in.Key); err != nil {
+	c, err := s.st.TrustNewKey(in.Domain, in.Key)
+	if err != nil {
 		fail(w, http.StatusConflict, "There is no key change to accept.")
 		return
 	}
 	s.readAgain(in.Domain)
 	s.changed()
-	s.log.Info("partner key accepted", "admin", admin, "partner", in.Domain)
-	writeJSON(w, http.StatusOK, map[string]any{})
+	// A new key means the partner set up its server again and may not know
+	// us: we ask again. If it asked us, both are connected now (C49).
+	ctx, cancel := context.WithTimeout(r.Context(), tellTry)
+	state, _, err := s.askPartner(ctx, c)
+	cancel()
+	note := ""
+	switch {
+	case err == nil:
+		c.State = state
+	case noticeRefused(err):
+		note = "New key accepted. " + in.Domain + " did not take the connection. Ask its admin to look at its Partners page."
+	default:
+		s.owe(c, store.OweConnect, true)
+		note = "New key accepted. " + connectNote(in.Domain, c.State, err)
+	}
+	s.log.Info("partner key accepted", "admin", admin, "partner", in.Domain, "state", c.State)
+	writeJSON(w, http.StatusOK, withNote(map[string]any{"state": c.State}, note))
+}
+
+// keyBack follows a paused connection that goes on with the key kept before
+// the change: held mail goes at once, and a request of ours is sent again,
+// since what was owed went while it was paused.
+func (s *Server) keyBack(c store.Connection) {
+	if c.State == store.Outgoing {
+		s.owe(c, store.OweConnect, false)
+	}
+	s.retryDone(c.Domain)
+	s.readAgain(c.Domain)
+	s.changed()
+	s.log.Info("partner shows its earlier key again; connection goes on", "partner", c.Domain, "state", c.State)
 }
 
 // partnersAccess sets who here may write with a partner: only the chosen

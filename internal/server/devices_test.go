@@ -316,10 +316,16 @@ func TestPartnerDirectoryKeepsOnlyWholePeople(t *testing.T) {
 // devices sign, and returns the answer.
 func signedV1(t *testing.T, o, target *org, method, path string, body []byte) (*http.Response, string) {
 	t.Helper()
+	return signedV1Nonce(t, o, target, method, path, body, randomID())
+}
+
+// signedV1Nonce is signedV1 with the nonce given, to send a request again.
+func signedV1Nonce(t *testing.T, o, target *org, method, path string, body []byte, nonce string) (*http.Response, string) {
+	t.Helper()
 	req, _ := http.NewRequest(method, target.url(path), bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	od, key, _ := o.srv.org()
-	at, nonce := strconv.FormatInt(time.Now().Unix(), 10), randomID()
+	at := strconv.FormatInt(time.Now().Unix(), 10)
 	req.Header.Set(hFrom, od.Domain)
 	req.Header.Set(hTo, target.domain)
 	req.Header.Set(hTime, at)
@@ -337,7 +343,8 @@ func signedV1(t *testing.T, o, target *org, method, path string, body []byte) (*
 }
 
 // A server from before several devices is told, on every request it signs
-// the old way, that it must update; nothing it sends is taken. Its answers
+// the old way, that it must update; nothing it sends is taken but a request
+// to connect, kept for the admin, who sees that it must update. Its answers
 // tell a newer server the same, which holds its mail until then.
 func TestOlderServersAreToldToUpdate(t *testing.T) {
 	alpha, beta, aylin, kamran, clock := heldLab(t)
@@ -373,8 +380,8 @@ func TestOlderServersAreToldToUpdate(t *testing.T) {
 	if _, err := beta.st.Blob(blobID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a file signed the old way was kept: %v", err)
 	}
-	if _, err := beta.st.Connection(gamma.domain); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("a request signed the old way was recorded: %v", err)
+	if c, err := beta.st.Connection(gamma.domain); err != nil || c.State != store.Incoming || !beta.srv.mustUpdate(gamma.domain) {
+		t.Fatalf("a request signed the old way: %+v, %v, must update %v", c, err, beta.srv.mustUpdate(gamma.domain))
 	}
 	// Any other bad signature is refused as before, and also says the version.
 	status := fedRaw(t, alpha, beta, "POST", "/fed/v1/deliver", good, func(r *http.Request) { r.Header.Set(hSig, randomB64(64, 0)) })

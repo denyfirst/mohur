@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"sync"
@@ -379,11 +378,12 @@ func TestAPartnerIsReadAgainAtOnceWhenItsConnectionChanges(t *testing.T) {
 		t.Fatal("not read at once after beta removed and connected Alpha again")
 	}
 
-	// beta rebuilds its server with a new key; Alpha's admin accepts it.
+	// beta rebuilds its server with a new key and asks again; Alpha's admin
+	// accepts the key.
 	fail(beta)
 	rebuilt := l.start(beta.domain)
 	rebuilt.srv.SetClock(clock.Now)
-	alpha.srv.recheckPartners(context.Background())
+	rebuilt.adminCall("partners/connect", map[string]any{"domain": alpha.domain}, nil, 200)
 	c, err := alpha.st.Connection(beta.domain)
 	if err != nil || c.State != store.KeyChanged {
 		t.Fatalf("after the rebuild: %v (%v)", c.State, err)

@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,7 +43,20 @@ type lab struct {
 	ca    *x509.Certificate
 	caKey *ecdsa.PrivateKey
 	dns   *labdns.Server
-	addrs map[string]string // host -> listener address
+	// addrs maps a host to its listener address; mu guards it, as a test
+	// may move a host while servers call it.
+	mu    sync.Mutex
+	addrs map[string]string
+}
+
+// route points o's domain at o again, its server name and its record: a
+// server set up again before is gone, and o is back.
+func (l *lab) route(o *org) {
+	host, port, _ := net.SplitHostPort(o.server)
+	l.mu.Lock()
+	l.addrs[host] = "127.0.0.1:" + port
+	l.mu.Unlock()
+	l.dns.SetTXT("_mohur."+o.domain, proto.TXTValue(o.server, o.key))
 }
 
 type org struct {
@@ -126,8 +140,11 @@ func (l *lab) client(jar http.CookieJar) *http.Client {
 	pool.AddCert(l.ca)
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, _, _ := net.SplitHostPort(addr)
+		l.mu.Lock()
+		to := l.addrs[host]
+		l.mu.Unlock()
 		var d net.Dialer
-		return d.DialContext(ctx, network, l.addrs[host])
+		return d.DialContext(ctx, network, to)
 	}}
 	return &http.Client{Transport: tr, Jar: jar, Timeout: time.Minute}
 }
@@ -141,7 +158,9 @@ func (l *lab) start(domain string) *org {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	l.mu.Lock()
 	l.addrs[host] = ln.Addr().String()
+	l.mu.Unlock()
 	l.dns.SetA(host, net.IPv4(127, 0, 0, 1))
 	dir := t.TempDir()
 	st, err := store.Open(dir, dir+"/instance.key")
@@ -687,7 +706,7 @@ func TestDNSAloneCannotChangeAPartnersKey(t *testing.T) {
 	// the pinned key and the impostor's key is never trusted.
 	impostorPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	l.dns.SetTXT("_mohur.beta.e2e.test", proto.TXTValue(beta.server, impostorPub))
-	alpha.srv.recheckPartners(context.Background())
+	alpha.srv.recheckPartners(context.Background(), 0)
 	c, _ := alpha.st.Connection("beta.e2e.test")
 	if c.State != store.Connected || c.Key != proto.B64(beta.key) {
 		t.Fatalf("after a DNS-only change: state %s, key changed %v", c.State, c.Key != proto.B64(beta.key))
@@ -704,7 +723,7 @@ func TestRebuiltPartnerIsPausedUntilAccepted(t *testing.T) {
 	// beta rebuilds its server: same domain and name, new organization key,
 	// new record. Everything agrees, but alpha pinned the old key.
 	rebuilt := l.start("beta.e2e.test")
-	alpha.srv.recheckPartners(context.Background())
+	alpha.srv.recheckPartners(context.Background(), 0)
 	c, _ := alpha.st.Connection("beta.e2e.test")
 	if c.State != store.KeyChanged || c.NewKey != proto.B64(rebuilt.key) {
 		t.Fatalf("after a verified key change: state %s", c.State)
@@ -716,9 +735,19 @@ func TestRebuiltPartnerIsPausedUntilAccepted(t *testing.T) {
 	aylin.call("GET", "/api/v1/keys?address=kamran@beta.e2e.test", nil, nil, 403)
 	// A stale review is refused; the shown new key is accepted.
 	alpha.adminCall("partners/trust", map[string]any{"domain": "beta.e2e.test", "key": proto.B64(beta.key)}, nil, 409)
-	alpha.adminCall("partners/trust", map[string]any{"domain": "beta.e2e.test", "key": c.NewKey}, nil, 200)
-	if s := fedRaw(t, rebuilt, alpha, "GET", "/fed/v1/directory", nil, nil); s != 200 {
-		t.Fatalf("partner call after acceptance: %d", s)
+	// Accepting the key asks the rebuilt server, which never knew alpha, to
+	// connect: nothing crosses until its admin accepts too.
+	var res map[string]any
+	alpha.adminCall("partners/trust", map[string]any{"domain": "beta.e2e.test", "key": c.NewKey}, &res, 200)
+	if res["state"] != store.Outgoing || stateAt(rebuilt, alpha.domain) != store.Incoming {
+		t.Fatalf("after acceptance: alpha %v, rebuilt %s", res, stateAt(rebuilt, alpha.domain))
+	}
+	if s := fedRaw(t, rebuilt, alpha, "GET", "/fed/v1/directory", nil, nil); s != 403 {
+		t.Fatalf("partner call before the rebuilt server accepted: %d", s)
+	}
+	rebuilt.adminCall("partners/accept", map[string]any{"domain": alpha.domain}, nil, 200)
+	if s := fedRaw(t, rebuilt, alpha, "GET", "/fed/v1/directory", nil, nil); s != 200 || stateAt(alpha, "beta.e2e.test") != store.Connected {
+		t.Fatalf("partner call after both accepted: %d, alpha %s", s, stateAt(alpha, "beta.e2e.test"))
 	}
 }
 

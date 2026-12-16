@@ -106,7 +106,12 @@
   declined owner that asks again, and requests, acceptances, declines and
   removals that could not be delivered, which are sent again until both
   sides agree, and a partner that never heard its connection end, which is
-  told so on every path while no one else is. Partner access is tested
+  told so on every path while no one else is. Key changes are tested: a
+  rebuilt partner that asks again, paused at once and connected once its
+  key is accepted; one that never asked, asked again; an earlier key that
+  comes back; a key that changes again; our request paused; a check at
+  start; and an older server's request, kept and shown, which no other key
+  or replay can make. Partner access is tested
   end to end: no one crosses until both sides choose; a person who was not
   chosen cannot list, fetch keys of, send to or upload for the partner; a new
   person is shown to no partner unless their invite or the People page
