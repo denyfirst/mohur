@@ -72,8 +72,10 @@ type fedError struct {
 	status  int
 	msg     string
 	// older is set when the partner refused us without saying it signs
-	// as we do: it runs Mohur from before several devices.
+	// as we do: it runs Mohur from before several devices. ended is set
+	// when it has no connection with us (endedThere).
 	older bool
+	ended bool
 }
 
 func (e *fedError) Error() string {
@@ -185,7 +187,11 @@ func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path s
 	if resp.StatusCode != http.StatusOK {
 		var p Problem
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&p)
-		return &fedError{partner: c.Domain, status: resp.StatusCode, msg: p.Error, older: older}
+		fe := &fedError{partner: c.Domain, status: resp.StatusCode, msg: p.Error, older: older, ended: endedAnswer(resp)}
+		if fe.ended {
+			s.endHere(c)
+		}
+		return fe
 	}
 	if out == nil {
 		return nil
@@ -265,7 +271,11 @@ func (s *Server) putBlob(ctx context.Context, c store.Connection, id string) err
 	defer resp.Body.Close()
 	older := s.answered(c.Domain, resp)
 	if resp.StatusCode != http.StatusOK {
-		return &fedError{partner: c.Domain, status: resp.StatusCode, msg: "a file was refused", older: older}
+		fe := &fedError{partner: c.Domain, status: resp.StatusCode, msg: "a file was refused", older: older, ended: endedAnswer(resp)}
+		if fe.ended {
+			s.endHere(c)
+		}
+		return fe
 	}
 	return nil
 }
@@ -370,6 +380,10 @@ func (s *Server) fed(h func(http.ResponseWriter, *http.Request, store.Connection
 			return
 		}
 		c, err := s.st.Connection(f.from)
+		if errors.Is(err, store.ErrNotFound) {
+			s.noConnection(w, r, f, maxFedBody)
+			return
+		}
 		if err != nil || !allowedState(r.URL.Path, c.State) {
 			fail(w, http.StatusForbidden, "Refused.")
 			return
@@ -546,6 +560,10 @@ func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, err := s.st.Connection(f.from)
+	if errors.Is(err, store.ErrNotFound) {
+		s.noConnection(w, r, f, proto.MaxBlob)
+		return
+	}
 	key, kerr := proto.PublicKey(c.Key)
 	o, _, _ := s.org()
 	id, from, to := r.PathValue("id"), r.URL.Query().Get("from"), r.URL.Query().Get("to")

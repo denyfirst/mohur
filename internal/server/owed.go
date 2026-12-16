@@ -61,13 +61,15 @@ func (s *Server) sendNotice(ctx context.Context, c store.Connection, what string
 }
 
 // tell sends a partner an acceptance or the end of a connection now, and
-// reports whether it arrived. Otherwise it is owed and sent again. A Mohur
-// takes both from any partner it knows, so none is refused for good.
+// reports whether it arrived, or the partner has no connection with us to
+// tell. Otherwise it is owed and sent again. A Mohur takes both from any
+// partner it knows, so none is refused for good.
 func (s *Server) tell(ctx context.Context, c store.Connection, what string) bool {
 	ctx, cancel := context.WithTimeout(ctx, tellTry)
 	err := s.sendNotice(ctx, c, what)
 	cancel()
-	if err == nil {
+	if err == nil || endedThere(err) {
+		// Arrived, or the partner has no connection left to tell.
 		return true
 	}
 	s.log.Warn("notice not delivered; it is sent again", "partner", c.Domain, "notice", what, "err", err)
@@ -186,6 +188,8 @@ func (s *Server) pay(ctx context.Context, o store.Owed) bool {
 	switch {
 	case err == nil:
 		s.log.Info("owed notice delivered", "partner", d, "notice", o.What)
+	case endedThere(err):
+		s.log.Info("owed notice settled: the partner has no connection with us", "partner", d, "notice", o.What)
 	case noticeRefused(err):
 		s.log.Info("partner refused an owed notice", "partner", d, "notice", o.What, "err", err)
 		if o.What == store.OweConnect {

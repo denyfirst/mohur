@@ -59,8 +59,10 @@ var (
 	bucketDeclined = []byte("declined")
 	// bucketOwed holds, per partner, the notice we still owe it.
 	bucketOwed = []byte("owed")
+	// bucketEnded holds the keys of partners whose connection ended here.
+	bucketEnded = []byte("ended")
 
-	allBuckets = [][]byte{bucketMeta, bucketAdmins, bucketPeople, bucketInvites, bucketConnections, bucketQueue, bucketBlobs, bucketNonces, bucketDirectory, bucketReports, bucketACME, bucketLeft, bucketHeld, bucketLinks, bucketDeclined, bucketOwed}
+	allBuckets = [][]byte{bucketMeta, bucketAdmins, bucketPeople, bucketInvites, bucketConnections, bucketQueue, bucketBlobs, bucketNonces, bucketDirectory, bucketReports, bucketACME, bucketLeft, bucketHeld, bucketLinks, bucketDeclined, bucketOwed, bucketEnded}
 )
 
 // Store is the server's database.

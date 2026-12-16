@@ -573,6 +573,9 @@ func (s *Store) Sweep() error {
 		if err := dropEndedDeclines(tx, now); err != nil {
 			return err
 		}
+		if err := dropEndedKeys(tx, now); err != nil {
+			return err
+		}
 		if err := dropLinks(tx, func(l Link) bool { return l.Expires <= now }); err != nil {
 			return err
 		}

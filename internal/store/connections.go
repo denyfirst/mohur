@@ -347,12 +347,18 @@ func (s *Store) change(domain string, f func(*Connection) error) (Connection, er
 }
 
 // Disconnect removes a partner, its cached directory, any mail waiting for
-// it with that mail's files, and what we owed it.
+// it with that mail's files, and what we owed it, and keeps its keys
+// (EndedKeys).
 func (s *Store) Disconnect(domain string) error {
 	var freed []string
+	now := s.now().Unix()
 	err := s.db.Update(func(tx *bolt.Tx) error {
-		if tx.Bucket(bucketConnections).Get([]byte(domain)) == nil {
-			return ErrNotFound
+		c, err := get[Connection](tx, bucketConnections, domain)
+		if err != nil {
+			return err
+		}
+		if err := keepEnded(tx, c, now); err != nil {
+			return err
 		}
 		_ = tx.Bucket(bucketDirectory).Delete([]byte(domain))
 		freed = dropHeld(tx, domain)

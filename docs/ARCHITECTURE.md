@@ -66,6 +66,12 @@ server.
    release sends this side's requests and acceptances once more on its first
    start, so pairs left one-sided by a lost notice agree again.
 
+   When a connection ends here, the partner's key is kept for a year. A
+   partner that never heard the end and writes again is told there is no
+   connection, and ends its side: its held mail goes, and its people hear
+   that their organization is not connected with this one, instead of mail
+   waiting 30 days behind a refusal.
+
 4. **Person.** An admin invites an employee. The invite is the domain plus a
    one-time code, valid for 72 hours. The desktop app verifies the domain as in
    2, creates the person's keys on the device and redeems the code. The server
@@ -512,6 +518,15 @@ partner **Must update**, says that messages between the two organizations'
 people wait until the partner's admin updates Mohur, and lists it right after
 partners whose key changed. The mark goes once the partner answers in any
 other way.
+
+A request from a domain with no connection is checked against the key kept
+when its connection ended here. Signed with it, and with a new nonce, it is
+answered 403 with `Mohur-Connection: none`: an older server takes the 403 as
+before, and this version ends its side of the connection, but only while it
+is still the connection the request went for. Without that key the answer is
+the 403 anyone unknown gets, after the same checks as for a partner, so no
+one else learns whom this server was connected with. 410 is not used for it:
+deliver and keys answer 410 when a person left.
 
 ## Blocking and reports
 

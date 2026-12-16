@@ -95,7 +95,9 @@ type replaced struct {
 	// declined is until when each owner's requests are refused.
 	declined map[string]int64
 	// owed is what each partner was still owed.
-	owed   map[string]Owed
+	owed map[string]Owed
+	// ended are the keys of partners whose connection ended.
+	ended  map[string]endedKeys
 	spent  resetSpent
 	floor  uint32
 	floors map[string]uint32
@@ -158,7 +160,7 @@ func loadReplaced(path string) (*replaced, error) {
 		return nil, err
 	}
 	defer db.Close()
-	old := &replaced{people: map[string]Person{}, left: map[string]Departure{}, conns: map[string]Connection{}, admins: map[string]Admin{}, declined: map[string]int64{}, owed: map[string]Owed{}}
+	old := &replaced{people: map[string]Person{}, left: map[string]Departure{}, conns: map[string]Connection{}, admins: map[string]Admin{}, declined: map[string]int64{}, owed: map[string]Owed{}, ended: map[string]endedKeys{}}
 	err = db.View(func(tx *bolt.Tx) error {
 		each := func(bucket []byte, f func(k string, v []byte) error) error {
 			b := tx.Bucket(bucket)
@@ -207,6 +209,15 @@ func loadReplaced(path string) (*replaced, error) {
 				var o Owed
 				if jsonUnmarshal(v, &o) == nil {
 					old.owed[k] = o
+				}
+				return nil
+			})
+		}
+		if err == nil {
+			err = each(bucketEnded, func(k string, v []byte) error {
+				var e endedKeys
+				if jsonUnmarshal(v, &e) == nil {
+					old.ended[k] = e
 				}
 				return nil
 			})
@@ -352,7 +363,39 @@ func keepRemovals(tx *bolt.Tx, old *replaced, now int64, r *Restored) error {
 	if err := keepPartnerRemovals(tx, old, r); err != nil {
 		return err
 	}
+	if err := endPartnersMadeSince(tx, old, now, r); err != nil {
+		return err
+	}
 	return keepAdminRemovals(tx, old, r)
+}
+
+// endPartnersMadeSince ends what the copy does not know: a partner connected,
+// asked or asking since it was made is told the connection ended, and its
+// keys are kept, so a request it sends is answered that there is none. The
+// keys kept in the replaced database stay kept.
+func endPartnersMadeSince(tx *bolt.Tx, old *replaced, now int64, r *Restored) error {
+	for _, d := range sortedKeys(old.conns) {
+		if tx.Bucket(bucketConnections).Get([]byte(d)) != nil {
+			continue
+		}
+		c := old.conns[d]
+		if err := keepEnded(tx, c, now); err != nil {
+			return err
+		}
+		if err := put(tx, bucketOwed, d, Owed{What: OweDisconnect, Conn: c, Since: now}); err != nil {
+			return err
+		}
+		r.ConnectedSince = append(r.ConnectedSince, d)
+	}
+	for _, d := range sortedKeys(old.ended) {
+		if e, err := get[endedKeys](tx, bucketEnded, d); err == nil && e.Until >= old.ended[d].Until {
+			continue
+		}
+		if err := put(tx, bucketEnded, d, old.ended[d]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // keepPartnerRemovals ends in tx every connection the replaced database no

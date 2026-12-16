@@ -582,6 +582,9 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 		case partnerLeft(err):
 			fail(w, http.StatusGone, noLongerAt(conn))
 			return
+		case endedThere(err):
+			fail(w, http.StatusForbidden, "Your organization is not connected with "+domain+".")
+			return
 		case err != nil && partnerOlder(err):
 			fail(w, http.StatusServiceUnavailable, conn.Name+" ("+domain+") runs an older version of Mohur. Your message waits until its admin updates Mohur.")
 			return
@@ -738,6 +741,9 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 			return
 		case unreachablePerson(err):
 			fail(w, http.StatusForbidden, "That person at "+conn.Name+" cannot receive messages from you. Their admin chooses who can.")
+			return
+		case endedThere(err):
+			fail(w, http.StatusForbidden, "Your organization is not connected with "+domain+".")
 			return
 		case waitable(err):
 			if !s.hold(w, conn, envs) {
