@@ -723,6 +723,9 @@ type partnerView struct {
 	// MustUpdate says the partner's last answer came from a Mohur older
 	// than several devices; mail for it waits until its admin updates.
 	MustUpdate bool `json:"mustUpdate,omitempty"`
+	// Owner is the domain a request's domain is registered under: Decline
+	// refuses its requests for a while.
+	Owner string `json:"owner,omitempty"`
 }
 
 func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) {
@@ -757,6 +760,9 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 			People: append([]string{}, c.People...), Theirs: theirs[i], MustUpdate: s.mustUpdate(c.Domain)}
 		if k, err := proto.PublicKey(c.Key); err == nil {
 			v.SecurityCode = proto.Fingerprint(o.Key(), k)
+		}
+		if c.State == store.Incoming {
+			v.Owner = store.Owner(c.Domain)
 		}
 		if c.NewKey != "" {
 			v.NewKey, v.NewName = c.NewKey, c.NewName
@@ -831,6 +837,10 @@ func (s *Server) partnersConnect(w http.ResponseWriter, r *http.Request, admin s
 			fail(w, http.StatusBadGateway, "The request was saved but "+d+" runs an older version of Mohur. Ask its admin to update Mohur, then try Connect again.")
 			return
 		}
+		if requestsFull(err) {
+			fail(w, http.StatusBadGateway, "The request was saved but "+d+" has too many connection requests waiting. Ask its admin to answer them, then try Connect again.")
+			return
+		}
 		fail(w, http.StatusBadGateway, "The request was saved but "+d+" did not receive it. Try Connect again later.")
 		return
 	}
@@ -880,6 +890,17 @@ func (s *Server) partnersRemove(w http.ResponseWriter, r *http.Request, admin st
 	c, err := s.st.Connection(d)
 	if err != nil {
 		fail(w, http.StatusNotFound, "There is no connection with this organization.")
+		return
+	}
+	// Declining a request keeps its owner from asking again for a while.
+	if c.State == store.Incoming {
+		if err := s.st.Decline(d); err != nil {
+			fail(w, http.StatusInternalServerError, "The request could not be declined.")
+			return
+		}
+		s.changed()
+		s.log.Info("connection request declined", "admin", admin, "partner", d, "owner", store.Owner(d))
+		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
 	if c.State == store.Connected || c.State == store.Outgoing {

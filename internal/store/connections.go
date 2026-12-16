@@ -167,10 +167,6 @@ func forgetAccess(tx *bolt.Tx, username string) error {
 	return nil
 }
 
-// MaxIncoming bounds unanswered incoming requests, so a stranger cannot fill
-// the admin's list.
-const MaxIncoming = 50
-
 // Connection returns one partner.
 func (s *Store) Connection(domain string) (Connection, error) {
 	var c Connection
@@ -220,6 +216,10 @@ func (s *Store) Ask(o proto.OrgDoc) (Connection, error) {
 		default:
 			return ErrRefused
 		}
+		// Our admin chose this organization: its owner may ask us again.
+		if err := tx.Bucket(bucketDeclined).Delete([]byte(Owner(o.Domain))); err != nil {
+			return err
+		}
 		c.Updated, c.Checked = now, now
 		return put(tx, bucketConnections, c.Domain, c)
 	})
@@ -227,24 +227,22 @@ func (s *Store) Ask(o proto.OrgDoc) (Connection, error) {
 }
 
 // Asked records a verified organization's request. If our admin had already
-// asked them with the same key, the connection is made.
+// asked them with the same key, the connection is made. A new request is
+// refused while its owner is declined (ErrRefused), and while another of
+// the owner's requests or MaxIncoming in all wait (ErrTooMany); requests
+// unanswered for IncomingKeep are dropped first.
 func (s *Store) Asked(o proto.OrgDoc) (Connection, error) {
 	now := s.now().Unix()
 	var c Connection
 	err := s.db.Update(func(tx *bolt.Tx) error {
+		if err := dropOldRequests(tx, now); err != nil {
+			return err
+		}
 		existing, err := get[Connection](tx, bucketConnections, o.Domain)
 		switch {
 		case err == ErrNotFound:
-			n := 0
-			_ = tx.Bucket(bucketConnections).ForEach(func(_, v []byte) error {
-				var x Connection
-				if json.Unmarshal(v, &x) == nil && x.State == Incoming {
-					n++
-				}
-				return nil
-			})
-			if n >= MaxIncoming {
-				return ErrRefused
+			if err := roomFor(tx, Owner(o.Domain), now); err != nil {
+				return err
 			}
 			c = Connection{Domain: o.Domain, Name: o.Name, Server: o.Server, Key: o.Key, State: Incoming, Created: now}
 		case err != nil:

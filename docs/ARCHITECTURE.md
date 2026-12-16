@@ -45,6 +45,16 @@ server.
    procedure: one click on each side, no codes to read aloud. A security code is
    available under Details for anyone who wants to compare it.
 
+   Requests come from organizations no one here chose, so what they can hold
+   is bounded. Each owner of domains (the domain a name is registered under,
+   by the public suffix list's ICANN rules, so a1.evil.com and a2.evil.com,
+   or two free names of one DNS provider, are one owner) has at most one
+   request waiting; 200 wait at most in all; and a request unanswered for 30
+   days goes. **Decline** refuses that owner's requests for 30 days, unless
+   this side connects to one of its domains first. An organization refused
+   because too many requests wait is told so, and to ask the admin to answer
+   them.
+
 4. **Person.** An admin invites an employee. The invite is the domain plus a
    one-time code, valid for 72 hours. The desktop app verifies the domain as in
    2, creates the person's keys on the device and redeems the code. The server
