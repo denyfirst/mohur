@@ -120,6 +120,10 @@ function when(unix) {
   return new Date(unix * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
+function day(unix) {
+  return new Date(unix * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
 // showCodes lists recovery codes one to an element, in groups of four, so
 // they can stand in columns; Copy still gives one code to a line.
 function showCodes(out, recovery) {
@@ -663,16 +667,38 @@ function theirsWords(p) {
   return ` · you see ${p.theirs} of their people`;
 }
 
-// mustUpdateLine says that a partner runs a Mohur older than this one, as its
-// last answer or request showed, and what that means here.
-function mustUpdateLine(p) {
-  if (!p.mustUpdate) return null;
+// versionLine says that a partner runs another Mohur than this one, as its
+// last certain answer or request showed, what that means here and who must
+// update. An older partner's admin is not told on their own pages, so the
+// words to send them come with it.
+function versionLine(p, i) {
+  if (p.version === 'newer') {
+    const what = p.state === 'outgoing'
+      ? ' Update Mohur on this server to the latest release; your request goes once it has.'
+      : ' Update Mohur on this server to the latest release. Messages wait meanwhile, at most 30 days.';
+    return [el('span', { class: 'must-update' }, glyph('i-up'),
+      el('span', {}, el('strong', {}, `${p.name} runs a newer version of Mohur that no longer takes this server's requests.`), what))];
+  }
+  if (p.version !== 'older') return [];
   const what = {
-    outgoing: ' Your request goes once its admin updates Mohur.',
-    incoming: ' You can accept now; messages between your people and theirs wait until its admin updates Mohur.',
-  }[p.state] || ' Messages between your people and theirs wait until its admin updates Mohur.';
-  return el('span', { class: 'must-update' }, glyph('i-wait'),
+    outgoing: ' Your request goes once its admin updates Mohur to the latest release.',
+    incoming: ' You can accept now. Messages between your people and theirs wait until its admin updates Mohur to the latest release, at most 30 days.',
+  }[p.state] || ' Ask its admin to update Mohur to the latest release. Until then messages between your people and theirs wait, at most 30 days, and on Mohur 0.1.5 or older, conversations its people already have with yours stop working after about a week.';
+  const line = el('span', { class: 'must-update' }, glyph('i-wait'),
     el('span', {}, el('strong', {}, `${p.name} runs an older version of Mohur.`), what));
+  if (!p.updateWords) return [line];
+  const id = `update-words-${i}`;
+  return [line, el('div', { class: 'pass-on' }, el('span', { class: 'help' }, 'Its own pages do not say so. Send its admin these words:'),
+    el('div', { class: 'copy-field' }, el('output', { id }, p.updateWords), copyButton(id)))];
+}
+
+// heldLine says since when mail waits here for a partner and when the first
+// of it is deleted, once it has waited longer than a few tries.
+function heldLine(p) {
+  if (!p.heldSince || Date.now() / 1000 - p.heldSince < 10 * 60) return null;
+  return el('span', { class: 'must-update', 'data-kind': 'quiet' }, glyph('i-wait'),
+    el('span', {}, el('strong', {}, `Messages for ${p.name} wait here since ${when(p.heldSince)}.`),
+      ` Any it has not taken within 30 days are deleted, the first on ${day(p.heldSince + 30 * 86400)}.`));
 }
 
 function accessWords(p, names) {
@@ -690,14 +716,17 @@ async function partners() {
   // What needs the admin comes first: a partner that must update Mohur
   // right after a changed key.
   const order = { incoming: 0, 'key-changed': 1, connected: 3, outgoing: 4 };
-  const rank = (p) => (p.state === 'connected' && p.mustUpdate ? 2 : order[p.state]);
+  // Mail waiting a day or more needs the admin too, whatever the cause.
+  const longHeld = (p) => p.heldSince > 0 && Date.now() / 1000 - p.heldSince >= 86400;
+  const rank = (p) => (p.state === 'connected' && (p.version || longHeld(p)) ? 2 : order[p.state]);
   list.sort((a, b) => rank(a) - rank(b) || a.domain.localeCompare(b.domain));
-  for (const p of list) {
-    const older = mustUpdateLine(p);
-    const [word, kind] = older && p.state === 'connected' ? ['Must update', 'warn'] : stateWords[p.state] || [p.state, 'none'];
+  for (const [i, p] of list.entries()) {
+    const version = versionLine(p, i);
+    const words = { older: ['Must update', 'warn'], newer: ['Update this server', 'warn'] }[p.version];
+    const [word, kind] = words && p.state === 'connected' ? words : stateWords[p.state] || [p.state, 'none'];
     const side = el('div', { class: 'row-side' }, pill(word, kind));
     const li = el('li', { class: 'row' });
-    if (older) li.dataset.attention = '';
+    if (version.length || longHeld(p)) li.dataset.attention = '';
     if (p.state === 'incoming') {
       li.dataset.attention = '';
       side.append(el('button', { type: 'button', class: 'small', onclick: () => accept(p) }, 'Accept'));
@@ -717,7 +746,7 @@ async function partners() {
       el('p', { class: 'help' }, 'Both admins see the same code. You do not need to compare it, but you can, on a call, for extra certainty.'),
       el('p', { class: 'code-groups' }, p.securityCode)) : null;
     li.append(el('span', { class: 'avatar org', 'aria-hidden': 'true' }, initials(p.name).slice(0, 1)),
-      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), older, access), side);
+      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), ...version, heldLine(p), access), side);
     if (details) li.append(details);
     ul.append(li);
   }

@@ -228,7 +228,7 @@ func TestAnOlderServersRequestIsKeptAndShown(t *testing.T) {
 	}
 	var list []map[string]any
 	alpha.adminCall("partners", nil, &list, 200)
-	if len(list) != 1 || list[0]["domain"] != gamma.domain || list[0]["state"] != store.Incoming || list[0]["mustUpdate"] != true {
+	if len(list) != 1 || list[0]["domain"] != gamma.domain || list[0]["state"] != store.Incoming || list[0]["version"] != store.VersionOlder {
 		t.Fatalf("the Partners page shows %v", list)
 	}
 	// The same request again is not taken.
@@ -257,7 +257,13 @@ func TestAKnownPartnerSigningTheOldWayIsMarked(t *testing.T) {
 		t.Fatalf("signed the old way: %d, marked %v", resp.StatusCode, beta.srv.mustUpdate(alpha.domain))
 	}
 	// alpha answers as this version; the same request again marks nothing.
-	beta.srv.answered(alpha.domain, &http.Response{StatusCode: http.StatusOK})
+	c, err := beta.st.Connection(alpha.domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := beta.srv.answered(c, &http.Response{StatusCode: http.StatusOK, Header: http.Header{hFed: {fedVersion}}}, ""); err != nil {
+		t.Fatal(err)
+	}
 	if resp, _ := signedV1Nonce(t, alpha, beta, "GET", "/fed/v1/directory", nil, nonce); resp.StatusCode != http.StatusServiceUnavailable || beta.srv.mustUpdate(alpha.domain) {
 		t.Fatalf("sent again: %d, marked %v", resp.StatusCode, beta.srv.mustUpdate(alpha.domain))
 	}

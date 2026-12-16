@@ -134,7 +134,7 @@ func TestPartnerAccessLimitsWhoCanWrite(t *testing.T) {
 	if people, _ := kamran.contacts(true); !slices.Contains(people, aylin.address) || slices.Contains(people, murad.address) {
 		t.Fatalf("kamran sees %v", people)
 	}
-	kamran.call("GET", "/api/v1/keys?address="+murad.address, nil, nil, 404)
+	kamran.call("GET", "/api/v1/keys?address="+murad.address, nil, nil, 403)
 	kamran.send(murad, 403)
 	kamran.send(aylin, 200)
 

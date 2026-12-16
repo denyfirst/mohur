@@ -45,7 +45,6 @@ type Server struct {
 	limits    map[string]*window
 	retries   map[string]retry // partners whose held mail waits for its next try
 	serving   map[string]bool  // partners whose held mail is being sent now
-	older     map[string]bool  // partners whose last answer came from an older Mohur
 	nonces    map[string]clientNonce
 	// directory changes whenever who can write to whom may have changed:
 	// people, partners or a partner's people. Apps read it with their mail.
@@ -97,7 +96,7 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]string{}, waiters: map[string][]chan struct{}{},
-		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, older: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, paying: map[string]bool{}, directory: time.Now().Unix()}
+		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, paying: map[string]bool{}, directory: time.Now().Unix()}
 	s.SetClock(time.Now)
 	s.setDirTimes(dirWait, dirTry)
 	s.setChangedGap(changedGap)

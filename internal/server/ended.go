@@ -56,9 +56,9 @@ func (s *Server) noConnection(w http.ResponseWriter, r *http.Request, f fedReque
 }
 
 // endedAnswer reports whether a partner's answer says it has no connection
-// with us.
+// with us. A later release says so as this one does.
 func endedAnswer(resp *http.Response) bool {
-	return resp.StatusCode == http.StatusForbidden && resp.Header.Get(hFed) == fedVersion && resp.Header.Get(hConnection) == connectionNone
+	return resp.StatusCode == http.StatusForbidden && fromMohur(resp) && resp.Header.Get(hConnection) == connectionNone
 }
 
 // endedThere reports whether a partner answered that it has no connection

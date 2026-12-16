@@ -200,10 +200,17 @@ release that brings several devices moves everything at once:
   An older server cannot check such a signature, so it refuses the request.
   Answers carry a `Mohur-Fed: 2` header, so a newer server can tell that
   refusal apart and its Partners page says "domain must update Mohur".
+  Only the older one's own refusal counts: a 403 without the header, as JSON
+  saying exactly `Refused.`. A firewall's 403 is not taken for it.
 - **Mail across the gap waits.** A newer server holds mail for an older one, as
   it does for a partner that cannot be reached. It answers an older server with
-  503 and the same words, so the older server holds its mail as well. Either
-  way, mail waits at most 30 days.
+  503 and the same words, so a 0.1.6 server holds its mail as well. Either
+  way, mail waits at most 30 days. Servers from 0.1.0 to 0.1.5 hold none:
+  their apps encrypt the message again at every try, and after about a week
+  the newer side can no longer open that conversation, until a new session
+  starts. Such a partner must update within days, straight to the latest
+  release. Its admin sees none of this on their own pages, so the newer side's
+  Partners page gives its admin the words to send them.
 
 Mohur has no users yet, so one clean step is simpler and safer than a period
 where both kinds of app have to work together.

@@ -411,8 +411,10 @@ copied it, and a saved file stays where it was saved.
 - A message that cannot go waits in the app's outbox while its own server
   cannot be reached or cannot take it, and also when it is the first to
   someone whose organization's server cannot give their keys now, because it
-  cannot be reached, is busy or runs an older Mohur: the sender's server
-  answers 503 for those keys, as for mail. The app encrypts it again at
+  cannot be reached, is busy or runs another Mohur: the sender's server
+  answers 503 for those keys, as for mail. Keys for someone the partner's
+  admin has not chosen, or who is not there, are refused with the words a
+  message to them gets. The app encrypts it again at
   each try, and libsignal opens a message at most 25,000 steps ahead in its
   chain, so tries come 5 seconds after one that failed, then twice as long
   each time, at most ten minutes apart; none is made while the server
@@ -423,7 +425,12 @@ copied it, and a saved file stays where it was saved.
   other reason (a partner no longer trusted, a refusal from the server) is
   shown as not sent, with the reason, while the rest go on. Nothing is
   refused while the app's own server cannot be reached or takes this app no
-  more for now (too old, not known, removed): everything waits.
+  more for now (too old, not known, removed): everything waits. The outbox
+  has no end of its own: a message there shows as waiting to send until it
+  goes, or until the person's own choice of how long messages are kept
+  takes it. Mail a server holds for a partner, by contrast, is shown as sent
+  and is deleted after 30 days if the partner has not taken it; the Partners
+  page says since when it waits.
 - A message, and each receipt, goes into the outbox, saved, before its first
   try, and leaves it once sent, so a try the app quits during goes at the
   next start; as it quits, the app waits up to three seconds for what it is
@@ -520,16 +527,39 @@ build the same bytes; there is no JSON canonicalization.
 Federation requests older than five minutes, or with a nonce already seen, are
 refused. Servers from before several devices per person signed under
 `mohur/fed/v1`. Such a request is answered with 503 and words that ask its
-admin to update, so that server keeps its mail and tries again; every
-federation answer carries `Mohur-Fed: 2`, and a refusal without it tells a
-server that its partner must update. Its Partners page then marks that
-partner **Must update**, says that messages between the two organizations'
-people wait until the partner's admin updates Mohur, and lists it right after
-partners whose key changed. The mark goes once the partner answers in any
-other way. A request signed under `mohur/fed/v1` with the partner's key, and a
-new nonce, sets it too, and a request to connect so signed, with the key the
-asker's domain shows, is kept: the Partners page shows it with the mark, and
-the admin can accept it now.
+admin to update, so that server keeps its mail and tries again (0.1.6 does;
+earlier ones leave it to their apps, which encrypt it again at each try, so
+conversations their people already have stop working after about a week).
+That server writes the words in its journal only: its admin sees nothing on
+their own pages.
+
+Every federation answer carries `Mohur-Fed: 2`, the signing this version
+uses, and `Mohur-Fed-Min: 2`, the oldest it takes, so a later release can say
+that it no longer takes this one's requests. A server reads a partner's
+version only from an answer that is certain: one with `Mohur-Fed` comes from
+this version or a later one, and a later one whose `Mohur-Fed-Min` is above
+its own means this server must update; a 403 without `Mohur-Fed`, as JSON
+saying exactly `Refused.`, is how every release before 0.2.0 refuses a
+signature it cannot check, so that partner must update. Any other answer,
+such as a firewall's or a proxy's page, says nothing of the version: the mail
+waits as for a partner that cannot be reached, and the mark stays as the last
+certain answer left it. The mark is kept with the connection, so it survives
+a restart; a new key starts without one. A request signed under
+`mohur/fed/v1` with the partner's key, and a new nonce, sets it too, and one
+signed as this version signs takes it away. A request to connect signed under
+`mohur/fed/v1`, with the key the asker's domain shows, is kept: the Partners
+page shows it with the mark, and the admin can accept it now.
+
+The Partners page marks a partner that must update **Must update** and one
+that no longer takes this server's requests **Update this server**, lists
+them right after partners whose key changed, and says what it means: messages
+between the two organizations' people wait, at most 30 days, and on Mohur
+0.1.5 or older the conversations its people already have stop working after
+about a week. For an older partner it gives the words to send its admin, with
+a Copy button: the same words its server wrote in its journal. A partner whose
+mail has waited here ten minutes shows since when, and the day the first of
+it is deleted unless the partner takes it; after a day it is listed with the
+partners that need the admin, whatever the cause.
 
 A request from a domain with no connection is checked against the key kept
 when its connection ended here. Signed with it, and with a new nonce, it is

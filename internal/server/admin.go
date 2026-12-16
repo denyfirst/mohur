@@ -720,9 +720,15 @@ type partnerView struct {
 	// the partner's people our people see.
 	People []string `json:"people"`
 	Theirs *int     `json:"theirs,omitempty"`
-	// MustUpdate says the partner's last answer came from a Mohur older
-	// than several devices; mail for it waits until its admin updates.
-	MustUpdate bool `json:"mustUpdate,omitempty"`
+	// Version is store.VersionOlder when the partner must update Mohur, with
+	// UpdateWords for our admin to pass on, as its own pages do not say so;
+	// store.VersionNewer when this server must. Mail waits meanwhile.
+	Version     string `json:"version,omitempty"`
+	UpdateWords string `json:"updateWords,omitempty"`
+	// HeldSince is when the oldest mail still waiting here for the partner
+	// came; it is deleted QueueLifetime after that unless the partner takes
+	// it first.
+	HeldSince int64 `json:"heldSince,omitempty"`
 	// Owner is the domain a request's domain is registered under: Decline
 	// refuses its requests for a while.
 	Owner string `json:"owner,omitempty"`
@@ -766,7 +772,13 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 	out := make([]partnerView, 0, len(conns))
 	for i, c := range conns {
 		v := partnerView{Domain: c.Domain, Name: c.Name, Server: c.Server, State: c.State, Created: c.Created, Updated: c.Updated,
-			People: append([]string{}, c.People...), Theirs: theirs[i], MustUpdate: s.mustUpdate(c.Domain)}
+			People: append([]string{}, c.People...), Theirs: theirs[i], Version: c.Version}
+		if c.Version == store.VersionOlder {
+			v.UpdateWords = s.updateWords()
+		}
+		if since, ok := s.st.HeldSince(c.Domain); ok {
+			v.HeldSince = since
+		}
 		if k, err := proto.PublicKey(c.Key); err == nil {
 			v.SecurityCode = proto.Fingerprint(o.Key(), k)
 		}
@@ -885,6 +897,8 @@ func connectNote(d, state string, err error) string {
 		return notReached(d)
 	case partnerOlder(err):
 		return "Request saved. " + d + " runs an older version of Mohur. Ask its admin to update Mohur; the request goes once it has."
+	case partnerNewer(err):
+		return "Request saved. " + d + " runs a newer version of Mohur that no longer takes this server's requests. Update Mohur on this server; the request goes once it has."
 	case requestsFull(err):
 		return "Request saved. " + d + " has too many connection requests waiting. Ask its admin to answer them; Mohur keeps sending the request meanwhile."
 	}
