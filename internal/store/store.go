@@ -57,8 +57,10 @@ var (
 	// bucketDeclined holds, per owner of domains, until when its connection
 	// requests are refused.
 	bucketDeclined = []byte("declined")
+	// bucketOwed holds, per partner, the notice we still owe it.
+	bucketOwed = []byte("owed")
 
-	allBuckets = [][]byte{bucketMeta, bucketAdmins, bucketPeople, bucketInvites, bucketConnections, bucketQueue, bucketBlobs, bucketNonces, bucketDirectory, bucketReports, bucketACME, bucketLeft, bucketHeld, bucketLinks, bucketDeclined}
+	allBuckets = [][]byte{bucketMeta, bucketAdmins, bucketPeople, bucketInvites, bucketConnections, bucketQueue, bucketBlobs, bucketNonces, bucketDirectory, bucketReports, bucketACME, bucketLeft, bucketHeld, bucketLinks, bucketDeclined, bucketOwed}
 )
 
 // Store is the server's database.
@@ -142,6 +144,7 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 		if !keyOpens(tx, aead) {
 			return &KeyError{Key: keyFile, Data: dir}
 		}
+		beforeOwed := tx.Bucket(bucketOwed) == nil && tx.Bucket(bucketConnections) != nil
 		for _, b := range allBuckets {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
@@ -149,6 +152,11 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 		}
 		if v := newest(last, running); v != last {
 			if err := put(tx, bucketMeta, releaseKey, v); err != nil {
+				return err
+			}
+		}
+		if beforeOwed {
+			if err := oweHandshakes(tx, time.Now().Unix()); err != nil {
 				return err
 			}
 		}

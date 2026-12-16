@@ -55,6 +55,17 @@ server.
    because too many requests wait is told so, and to ask the admin to answer
    them.
 
+   Both sides end up agreeing. The answer to Connect is read: if the partner
+   had asked first, both are connected at once. A request, acceptance,
+   decline or removal that cannot be delivered now is kept and sent again,
+   after 30 seconds and then twice as long each time, at most every ten
+   minutes, for 30 days; the Partners page says when one has not reached the
+   partner yet. A request the partner refuses for good (a decline) is taken
+   away here too. A notice goes only while it still fits this side's state,
+   so a newer step makes an older one moot. A database from an earlier
+   release sends this side's requests and acceptances once more on its first
+   start, so pairs left one-sided by a lost notice agree again.
+
 4. **Person.** An admin invites an employee. The invite is the domain plus a
    one-time code, valid for 72 hours. The desktop app verifies the domain as in
    2, creates the person's keys on the device and redeems the code. The server

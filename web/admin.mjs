@@ -706,7 +706,8 @@ async function partners() {
     } else {
       side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => removePartner(p, p.state === 'outgoing' ? 'Cancel request' : 'Disconnect') }, p.state === 'outgoing' ? 'Cancel' : 'Disconnect'));
     }
-    const sub = p.state === 'incoming' ? `${p.domain} · verified by its domain · asked ${when(p.updated)}` : `${p.domain}${theirsWords(p)} · since ${when(p.created)}`;
+    const sub = p.state === 'incoming' ? `${p.domain} · verified by its domain · asked ${when(p.updated)}`
+      : `${p.domain}${theirsWords(p)} · since ${when(p.created)}${p.unsent ? ' · not reached yet, Mohur keeps trying' : ''}`;
     const access = p.state === 'incoming' ? null : el('span', { class: 'access-line', 'data-kind': p.people.length ? 'some' : 'none' }, 'Who can write:', el('strong', {}, accessWords(p, names)),
       el('button', { type: 'button', class: 'link-button', onclick: () => openAccess(p, ppl) }, p.people.length ? 'Change' : 'Choose people'));
     const details = p.securityCode ? el('details', {}, el('summary', {}, 'Security code'),
@@ -721,8 +722,8 @@ async function partners() {
 
 async function accept(p) {
   try {
-    await api('partners/accept', { domain: p.domain });
-    notice($('page-partners'), `Connected with ${p.name}.`);
+    const res = await api('partners/accept', { domain: p.domain });
+    notice($('page-partners'), res.note ? `Connected with ${p.name} here. ${res.note}` : `Connected with ${p.name}.`);
     await partners();
     openAccess({ ...p, state: 'connected', people: [] }, await api('people'), true);
   } catch (e) { notice($('page-partners'), e.message, 'bad'); }
@@ -744,7 +745,8 @@ async function removePartner(p, verb) {
     : 'People in the two organizations can no longer write to each other. You can connect again later.';
   if (!await confirmAction(`${verb}: ${p.name}?`, text, verb)) return;
   try {
-    await api('partners/remove', { domain: p.domain });
+    const res = await api('partners/remove', { domain: p.domain });
+    if (res.note) notice($('page-partners'), res.note);
     await partners();
   } catch (e) { notice($('page-partners'), e.message, 'bad'); }
 }
@@ -1089,7 +1091,7 @@ function wire() {
       }
       const res = await api('partners/connect', { domain: found.domain });
       $('connect-dialog').close();
-      notice($('page-partners'), res.state === 'connected' ? `Connected with ${found.name}.` : `Request sent. ${found.name}'s admin will see it on their Partners page.`);
+      notice($('page-partners'), res.note || (res.state === 'connected' ? `Connected with ${found.name}.` : `Request sent. ${found.name}'s admin will see it on their Partners page.`));
       await partners();
       openAccess({ domain: found.domain, name: found.name, people: [] }, await api('people'), true);
     } catch (e) { notice($('connect-dialog'), e.message, 'bad'); }

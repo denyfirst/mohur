@@ -460,6 +460,7 @@ func prepareCopy(path string, blobs *os.Root, old *replaced, now time.Time, last
 	}
 	known := map[string]bool{}
 	err = db.Update(func(tx *bolt.Tx) error {
+		beforeOwed := tx.Bucket(bucketOwed) == nil && tx.Bucket(bucketConnections) != nil
 		for _, b := range allBuckets {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
@@ -467,6 +468,11 @@ func prepareCopy(path string, blobs *os.Root, old *replaced, now time.Time, last
 		}
 		if err := migrateQueue(tx); err != nil {
 			return err
+		}
+		if beforeOwed {
+			if err := oweHandshakes(tx, now.Unix()); err != nil {
+				return err
+			}
 		}
 		people := tx.Bucket(bucketPeople)
 		var changed []Person

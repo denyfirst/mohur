@@ -113,12 +113,14 @@ func (s *Server) holdLoop(ctx context.Context) {
 	t := time.NewTicker(holdTick)
 	defer t.Stop()
 	defer s.heldWork.Wait()
+	defer s.owedWork.Wait()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			s.startHeld(ctx)
+			s.startOwed(ctx)
 		}
 	}
 }

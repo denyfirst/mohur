@@ -102,8 +102,10 @@
   not agree, private addresses, untrusted certificates, reused invites, a
   removed person, a wrong device key, cross-site admin calls, a partner's
   request that is accepted after its key changed, a stranger's many names
-  that hold one waiting request while a real partner still gets in, and a
-  declined owner that asks again. Partner access is tested
+  that hold one waiting request while a real partner still gets in, a
+  declined owner that asks again, and requests, acceptances, declines and
+  removals that could not be delivered, which are sent again until both
+  sides agree. Partner access is tested
   end to end: no one crosses until both sides choose; a person who was not
   chosen cannot list, fetch keys of, send to or upload for the partner; a new
   person is shown to no partner unless their invite or the People page

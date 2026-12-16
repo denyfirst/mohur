@@ -351,6 +351,9 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.State == store.Connected {
+		// The answer says so, and an accept follows for an asker that does
+		// not read answers (Mohur 0.2.0) (C47).
+		s.owe(c, store.OweAccept, false)
 		s.changed()
 	}
 	s.log.Info("connection request received", "partner", f.from, "state", c.State)
