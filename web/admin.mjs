@@ -739,7 +739,10 @@ async function trust(p) {
 }
 
 async function removePartner(p, verb) {
-  if (!await confirmAction(`${verb}: ${p.name}?`, 'People in the two organizations can no longer write to each other. You can connect again later.', verb)) return;
+  const text = p.state === 'incoming'
+    ? `${p.owner || p.domain} cannot ask to connect again for 30 days. You can still connect to ${p.name} yourself.`
+    : 'People in the two organizations can no longer write to each other. You can connect again later.';
+  if (!await confirmAction(`${verb}: ${p.name}?`, text, verb)) return;
   try {
     await api('partners/remove', { domain: p.domain });
     await partners();

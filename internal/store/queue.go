@@ -567,6 +567,12 @@ func (s *Store) Sweep() error {
 		if freed, err = sweepHeld(tx, now); err != nil {
 			return err
 		}
+		if err := dropOldRequests(tx, now); err != nil {
+			return err
+		}
+		if err := dropEndedDeclines(tx, now); err != nil {
+			return err
+		}
 		if err := dropLinks(tx, func(l Link) bool { return l.Expires <= now }); err != nil {
 			return err
 		}

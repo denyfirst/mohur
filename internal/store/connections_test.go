@@ -65,9 +65,7 @@ func TestSetPartnersChangesOnePersonOnEveryList(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	for _, d := range []string{"beta.e2e.test", "gamma.e2e.test", "delta.e2e.test"} {
-		if _, err := s.Asked(proto.OrgDoc{Domain: d, Name: d, Server: "mohur." + d, Key: "k"}); err != nil {
-			t.Fatal(err)
-		}
+		connectedWith(t, s, d, Connected)
 	}
 	for _, u := range []string{"murad", "aylin"} {
 		if _, _, err := s.Invite(u, u); err != nil {

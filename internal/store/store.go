@@ -54,8 +54,11 @@ var (
 	bucketLeft        = []byte("left")
 	bucketHeld        = []byte("held")
 	bucketLinks       = []byte("links")
+	// bucketDeclined holds, per owner of domains, until when its connection
+	// requests are refused.
+	bucketDeclined = []byte("declined")
 
-	allBuckets = [][]byte{bucketMeta, bucketAdmins, bucketPeople, bucketInvites, bucketConnections, bucketQueue, bucketBlobs, bucketNonces, bucketDirectory, bucketReports, bucketACME, bucketLeft, bucketHeld, bucketLinks}
+	allBuckets = [][]byte{bucketMeta, bucketAdmins, bucketPeople, bucketInvites, bucketConnections, bucketQueue, bucketBlobs, bucketNonces, bucketDirectory, bucketReports, bucketACME, bucketLeft, bucketHeld, bucketLinks, bucketDeclined}
 )
 
 // Store is the server's database.

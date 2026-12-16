@@ -92,6 +92,13 @@ func partnerOlder(err error) bool {
 	return errors.As(err, &fe) && fe.older
 }
 
+// requestsFull reports whether a partner refused our connection request
+// because too many requests wait there.
+func requestsFull(err error) bool {
+	var fe *fedError
+	return errors.As(err, &fe) && fe.status == http.StatusTooManyRequests
+}
+
 // answered records what a partner's answer says of its version: the Partners
 // page says which partners must update Mohur.
 func (s *Server) answered(domain string, resp *http.Response) bool {
@@ -334,6 +341,11 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, err := s.st.Asked(doc)
+	if errors.Is(err, store.ErrTooMany) {
+		s.log.Info("connection request refused: too many waiting", "partner", f.from)
+		fail(w, http.StatusTooManyRequests, "Too many connection requests are waiting here.")
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusConflict, "Refused.")
 		return
