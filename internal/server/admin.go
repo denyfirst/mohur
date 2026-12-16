@@ -926,6 +926,11 @@ func (s *Server) partnersAccept(w http.ResponseWriter, r *http.Request, admin st
 	if !s.tell(r.Context(), c, store.OweAccept) {
 		note = notReached(d)
 	}
+	if _, err := s.st.Connection(d); errors.Is(err, store.ErrNotFound) {
+		// It answered that it has no connection with us (endHere).
+		fail(w, http.StatusConflict, d+" withdrew its request.")
+		return
+	}
 	s.log.Info("connection accepted", "admin", admin, "partner", d)
 	writeJSON(w, http.StatusOK, withNote(map[string]any{"state": c.State}, note))
 }

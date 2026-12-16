@@ -1,0 +1,85 @@
+package server
+
+import (
+	"crypto/sha256"
+	"errors"
+	"io"
+	"net/http"
+
+	"github.com/denyfirst/mohur/internal/proto"
+	"github.com/denyfirst/mohur/internal/store"
+)
+
+// A partner whose connection ended here, without hearing it, would be refused
+// like anyone unknown, which reads the same as a clock off by minutes: it
+// would hold mail for 30 days and stay connected. A request it signs with the
+// key it had is answered that there is no connection, with hConnection on
+// the 403 an older Mohur expects; anyone without that key is refused as
+// before, so no one else learns whom we were connected with.
+const (
+	hConnection    = "Mohur-Connection"
+	connectionNone = "none"
+)
+
+// noConnection answers a federation request from a domain we have no
+// connection with. body is at most limit bytes, the most the path takes.
+func (s *Server) noConnection(w http.ResponseWriter, r *http.Request, f fedRequest, limit int64) {
+	keys, err := s.st.EndedKeys(f.from)
+	if err != nil {
+		fail(w, http.StatusForbidden, "Refused.")
+		return
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(r.Body, limit+1))
+	if err != nil || n > limit {
+		fail(w, http.StatusForbidden, "Refused.")
+		return
+	}
+	hash := h.Sum(nil)
+	older := false
+	for _, k := range keys {
+		key, err := proto.PublicKey(k)
+		if err != nil {
+			continue
+		}
+		ok, old := s.fedSigned(r, f, key, hash)
+		if ok {
+			o, _, _ := s.org()
+			s.log.Info("told a former partner there is no connection", "partner", f.from)
+			w.Header().Set(hConnection, connectionNone)
+			fail(w, http.StatusForbidden, "There is no connection between "+o.Domain+" and "+f.from+".")
+			return
+		}
+		older = older || old
+	}
+	s.refuseSigned(w, older)
+}
+
+// endedAnswer reports whether a partner's answer says it has no connection
+// with us.
+func endedAnswer(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusForbidden && resp.Header.Get(hFed) == fedVersion && resp.Header.Get(hConnection) == connectionNone
+}
+
+// endedThere reports whether a partner answered that it has no connection
+// with us: the end of the connection never reached us. It is final.
+func endedThere(err error) bool {
+	var fe *fedError
+	return errors.As(err, &fe) && fe.ended
+}
+
+// endHere ends our side of a connection the partner no longer has, as its
+// notice would have, while it is still the connection the request went for.
+func (s *Server) endHere(c store.Connection) {
+	now, err := s.st.Connection(c.Domain)
+	if err != nil || now.State != store.Connected || now.Created != c.Created || now.Key != c.Key {
+		return
+	}
+	if err := s.st.Disconnect(c.Domain); err != nil {
+		return
+	}
+	s.retryDone(c.Domain)
+	s.readAgain(c.Domain)
+	s.changed()
+	s.log.Warn("connection removed: the partner has no connection with us", "partner", c.Domain)
+}

@@ -211,6 +211,9 @@ func (s *Server) sendHeld(ctx context.Context, conn store.Connection, hs []store
 	switch {
 	case err == nil:
 		return s.st.Release(conn.Domain, hs...) == nil
+	case endedThere(err):
+		// The connection and its held mail are gone (endHere).
+		return false
 	case waitable(err):
 		s.log.Info("partner still cannot be reached", "partner", conn.Domain, "err", err)
 		return false
