@@ -726,6 +726,9 @@ type partnerView struct {
 	// Owner is the domain a request's domain is registered under: Decline
 	// refuses its requests for a while.
 	Owner string `json:"owner,omitempty"`
+	// Unsent says our request or acceptance has not reached the partner
+	// yet; Mohur keeps sending it.
+	Unsent bool `json:"unsent,omitempty"`
 }
 
 func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) {
@@ -754,6 +757,12 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 		}()
 	}
 	wg.Wait()
+	owed := map[string]string{}
+	if all, err := s.st.OwedAll(); err == nil {
+		for _, o := range all {
+			owed[o.Conn.Domain] = o.What
+		}
+	}
 	out := make([]partnerView, 0, len(conns))
 	for i, c := range conns {
 		v := partnerView{Domain: c.Domain, Name: c.Name, Server: c.Server, State: c.State, Created: c.Created, Updated: c.Updated,
@@ -764,6 +773,7 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 		if c.State == store.Incoming {
 			v.Owner = store.Owner(c.Domain)
 		}
+		v.Unsent = owed[c.Domain] == store.OweConnect && c.State == store.Outgoing || owed[c.Domain] == store.OweAccept && c.State == store.Connected
 		if c.NewKey != "" {
 			v.NewKey, v.NewName = c.NewKey, c.NewName
 			if k, err := proto.PublicKey(c.NewKey); err == nil {
@@ -831,25 +841,62 @@ func (s *Server) partnersConnect(w http.ResponseWriter, r *http.Request, admin s
 		fail(w, http.StatusConflict, "There is already a connection with this organization.")
 		return
 	}
-	if err := s.fedCall(r.Context(), c, "POST", "/fed/v1/connect", struct{}{}, nil); err != nil {
-		s.log.Warn("connect request not delivered", "partner", d, "err", err)
-		if partnerOlder(err) {
-			fail(w, http.StatusBadGateway, "The request was saved but "+d+" runs an older version of Mohur. Ask its admin to update Mohur, then try Connect again.")
-			return
-		}
-		if requestsFull(err) {
-			fail(w, http.StatusBadGateway, "The request was saved but "+d+" has too many connection requests waiting. Ask its admin to answer them, then try Connect again.")
-			return
-		}
-		fail(w, http.StatusBadGateway, "The request was saved but "+d+" did not receive it. Try Connect again later.")
+	// Ask made us Connected when the partner had asked us first; its answer
+	// says whether it had (S8).
+	ctx, cancel := context.WithTimeout(r.Context(), tellTry)
+	state, err := s.askPartner(ctx, c)
+	cancel()
+	note := ""
+	switch {
+	case err == nil:
+		c.State = state
+	case noticeRefused(err) && c.State == store.Outgoing:
+		s.dropRequest(d)
+		s.log.Info("connection request refused", "admin", admin, "partner", d, "err", err)
+		fail(w, http.StatusConflict, d+" refused the request. Its admin can connect to you instead.")
 		return
+	case noticeRefused(err):
+		s.log.Info("connection request refused", "admin", admin, "partner", d, "err", err)
+		note = d + " did not take the connection. Ask its admin to look at its Partners page."
+	default:
+		s.log.Warn("connect request not delivered; it is sent again", "partner", d, "err", err)
+		what := store.OweConnect
+		if c.State == store.Connected {
+			what = store.OweAccept
+		}
+		s.owe(c, what, true)
+		note = connectNote(d, c.State, err)
 	}
 	if c.State == store.Connected {
-		_ = s.fedCall(r.Context(), c, "POST", "/fed/v1/accept", struct{}{}, nil)
 		s.changed()
 	}
 	s.log.Info("connection requested", "admin", admin, "partner", d, "state", c.State)
-	writeJSON(w, http.StatusOK, map[string]any{"state": c.State})
+	writeJSON(w, http.StatusOK, withNote(map[string]any{"state": c.State}, note))
+}
+
+// connectNote says why a request or acceptance has not reached the partner
+// yet, and that Mohur sends it on its own.
+func connectNote(d, state string, err error) string {
+	switch {
+	case state == store.Connected:
+		return notReached(d)
+	case partnerOlder(err):
+		return "Request saved. " + d + " runs an older version of Mohur. Ask its admin to update Mohur; the request goes once it has."
+	case requestsFull(err):
+		return "Request saved. " + d + " has too many connection requests waiting. Ask its admin to answer them; Mohur keeps sending the request meanwhile."
+	}
+	return "Request saved. " + d + " could not be reached now; Mohur sends the request when it can."
+}
+
+func notReached(d string) string {
+	return d + " could not be reached now; Mohur tells it when it can."
+}
+
+func withNote(out map[string]any, note string) map[string]any {
+	if note != "" {
+		out["note"] = note
+	}
+	return out
 }
 
 func (s *Server) partnersAccept(w http.ResponseWriter, r *http.Request, admin string) {
@@ -874,12 +921,13 @@ func (s *Server) partnersAccept(w http.ResponseWriter, r *http.Request, admin st
 		fail(w, http.StatusConflict, "There is no request from this organization to accept.")
 		return
 	}
-	if err := s.fedCall(r.Context(), c, "POST", "/fed/v1/accept", struct{}{}, nil); err != nil {
-		s.log.Warn("acceptance not delivered", "partner", d, "err", err)
-	}
 	s.changed()
+	note := ""
+	if !s.tell(r.Context(), c, store.OweAccept) {
+		note = notReached(d)
+	}
 	s.log.Info("connection accepted", "admin", admin, "partner", d)
-	writeJSON(w, http.StatusOK, map[string]any{"state": c.State})
+	writeJSON(w, http.StatusOK, withNote(map[string]any{"state": c.State}, note))
 }
 
 func (s *Server) partnersRemove(w http.ResponseWriter, r *http.Request, admin string) {
@@ -892,22 +940,24 @@ func (s *Server) partnersRemove(w http.ResponseWriter, r *http.Request, admin st
 		fail(w, http.StatusNotFound, "There is no connection with this organization.")
 		return
 	}
-	// Declining a request keeps its owner from asking again for a while.
+	// Declining a request keeps its owner from asking again for a while, and
+	// tells the asker, so it waits for nothing.
 	if c.State == store.Incoming {
 		if err := s.st.Decline(d); err != nil {
 			fail(w, http.StatusInternalServerError, "The request could not be declined.")
 			return
 		}
 		s.changed()
+		note := ""
+		if !s.tell(r.Context(), c, store.OweDisconnect) {
+			note = notReached(d)
+		}
 		s.log.Info("connection request declined", "admin", admin, "partner", d, "owner", store.Owner(d))
-		writeJSON(w, http.StatusOK, map[string]any{})
+		writeJSON(w, http.StatusOK, withNote(map[string]any{}, note))
 		return
 	}
-	if c.State == store.Connected || c.State == store.Outgoing {
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		_ = s.fedCall(ctx, c, "POST", "/fed/v1/disconnect", struct{}{}, nil)
-		cancel()
-	}
+	// Removed here first, which forgets what we owed the partner; then it is
+	// told, now or later.
 	if err := s.st.Disconnect(d); err != nil {
 		fail(w, http.StatusInternalServerError, "The connection could not be removed.")
 		return
@@ -915,8 +965,12 @@ func (s *Server) partnersRemove(w http.ResponseWriter, r *http.Request, admin st
 	s.retryDone(d)
 	s.readAgain(d)
 	s.changed()
+	note := ""
+	if (c.State == store.Connected || c.State == store.Outgoing) && !s.tell(r.Context(), c, store.OweDisconnect) {
+		note = notReached(d)
+	}
 	s.log.Info("connection removed", "admin", admin, "partner", d)
-	writeJSON(w, http.StatusOK, map[string]any{})
+	writeJSON(w, http.StatusOK, withNote(map[string]any{}, note))
 }
 
 // partnersTrust accepts a partner's new key, after verifying it again now.

@@ -83,6 +83,11 @@ const (
 	gateOld
 	// gateBad refuses every federation request as malformed.
 	gateBad
+	// gateFedCut cuts off federation requests only, and gateFedRefuse
+	// refuses them with 403, as a clock off by more than five minutes does:
+	// the server is found, but its partners' requests do not get through.
+	gateFedCut
+	gateFedRefuse
 )
 
 func newLab(t *testing.T) *lab {
@@ -200,6 +205,16 @@ func (l *lab) start(domain string) *org {
 			if strings.HasPrefix(r.URL.Path, "/fed/") {
 				w.Header().Set(hFed, fedVersion)
 				fail(w, http.StatusBadRequest, "Refused.")
+				return
+			}
+		case gateFedCut:
+			if strings.HasPrefix(r.URL.Path, "/fed/") {
+				panic(http.ErrAbortHandler)
+			}
+		case gateFedRefuse:
+			if strings.HasPrefix(r.URL.Path, "/fed/") {
+				w.Header().Set(hFed, fedVersion)
+				fail(w, http.StatusForbidden, "Refused.")
 				return
 			}
 		}

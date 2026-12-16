@@ -26,11 +26,12 @@ func requestsAt(t *testing.T, o *org) map[string]partnerView {
 	return out
 }
 
+// asks has from ask to connect, and returns what its admin is told when
+// the request did not reach to as it is.
 func asks(t *testing.T, from, to *org, want int) string {
 	t.Helper()
-	var p Problem
-	from.adminCall("partners/connect", map[string]any{"domain": to.domain}, &p, want)
-	return p.Error
+	a := from.partners("partners/connect", to.domain, want)
+	return a.Error + a.Note
 }
 
 func TestAStrangersNamesHoldOneRequestAndARealPartnerStillGetsIn(t *testing.T) {
@@ -41,7 +42,7 @@ func TestAStrangersNamesHoldOneRequestAndARealPartnerStillGetsIn(t *testing.T) {
 
 	asks(t, evil[0], alpha, http.StatusOK)
 	for _, o := range evil[1:] {
-		if msg := asks(t, o, alpha, http.StatusBadGateway); !strings.Contains(msg, "alpha.e2e.test has too many connection requests waiting. Ask its admin to answer them") {
+		if msg := asks(t, o, alpha, http.StatusOK); !strings.Contains(msg, "alpha.e2e.test has too many connection requests waiting. Ask its admin to answer them") {
 			t.Fatalf("%s was told %q", o.domain, msg)
 		}
 		if _, err := alpha.st.Connection(o.domain); !errors.Is(err, store.ErrNotFound) {
@@ -77,8 +78,11 @@ func TestADeclinedOwnerIsRefusedUntilWeConnectToIt(t *testing.T) {
 		t.Fatal("evil.test was not declined")
 	}
 	for _, o := range []*org{a1, a2} {
-		if msg := asks(t, o, alpha, http.StatusBadGateway); !strings.Contains(msg, "did not receive it") {
+		if msg := asks(t, o, alpha, http.StatusConflict); msg != "alpha.e2e.test refused the request. Its admin can connect to you instead." {
 			t.Fatalf("%s was told %q", o.domain, msg)
+		}
+		if _, err := o.st.Connection(alpha.domain); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%s keeps a refused request: %v", o.domain, err)
 		}
 		if got := requestsAt(t, alpha); len(got) != 0 {
 			t.Fatalf("after %s asked: %+v", o.domain, got)

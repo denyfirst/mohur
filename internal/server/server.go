@@ -52,6 +52,11 @@ type Server struct {
 	directory int64
 	// heldWork is the held mail being sent, one worker per partner.
 	heldWork sync.WaitGroup
+	// owedNext is when each partner's owed notice is next tried, paying the
+	// partners whose notice is being sent now, and owedWork those tries.
+	owedNext map[string]retry
+	paying   map[string]bool
+	owedWork sync.WaitGroup
 	// dirs are the partners whose people are being read, or whose last read
 	// failed; dirWork is those reads.
 	dirs    map[string]*dirRead
@@ -92,7 +97,7 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]string{}, waiters: map[string][]chan struct{}{},
-		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, older: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, directory: time.Now().Unix()}
+		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, older: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, paying: map[string]bool{}, directory: time.Now().Unix()}
 	s.SetClock(time.Now)
 	s.setDirTimes(dirWait, dirTry)
 	s.setChangedGap(changedGap)

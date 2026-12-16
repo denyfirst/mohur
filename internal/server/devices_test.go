@@ -437,15 +437,10 @@ func TestOlderServersAreToldToUpdate(t *testing.T) {
 		t.Fatal("the Partners page still says beta must update")
 	}
 
-	// Asking an older server to connect says what is wrong.
+	// Asking an older server to connect says what is wrong; the request is
+	// saved and sent once it has updated.
 	gamma.gate.Store(gateOld)
-	var p Problem
-	req, _ = http.NewRequest("POST", alpha.url("/admin/api/partners/connect"), strings.NewReader(`{"domain":"gamma.e2e.test"}`))
-	req.Header.Set("X-Mohur", "1")
-	req.Header.Set("Origin", "https://"+alpha.server)
-	req.Header.Set("Content-Type", "application/json")
-	alpha.do(req, &p, http.StatusBadGateway)
-	if !strings.Contains(p.Error, "gamma.e2e.test runs an older version of Mohur") {
-		t.Fatalf("connect said %q", p.Error)
+	if a := alpha.partners("partners/connect", "gamma.e2e.test", http.StatusOK); a.State != store.Outgoing || !strings.Contains(a.Note, "gamma.e2e.test runs an older version of Mohur") {
+		t.Fatalf("connect said %+v", a)
 	}
 }
