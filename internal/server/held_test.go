@@ -369,13 +369,15 @@ func TestKeysWaitForAPartnerThatCannotGiveThemNow(t *testing.T) {
 	if len(got.Bundles) != 1 || got.Bundles[0].Cert.Address != kamran.address {
 		t.Fatalf("keys once beta answers: %+v", got)
 	}
-	// No such person there, or one its admin has not chosen: nothing to wait for.
-	if code, msg := aylin.raw("GET", "/api/v1/keys?address=nobody@"+beta.domain, nil); code != http.StatusNotFound || msg != "That person has no device yet." {
+	// No such person there, or one its admin has not chosen: nothing to wait
+	// for, and the same words as a message to them gets (C165).
+	const notChosen = "That person at Beta LLC cannot receive messages from you. Their admin chooses who can."
+	if code, msg := aylin.raw("GET", "/api/v1/keys?address=nobody@"+beta.domain, nil); code != http.StatusForbidden || msg != notChosen {
 		t.Fatalf("someone not there: %d %q", code, msg)
 	}
 	beta.access(alpha.domain, []string{}, 200)
-	if code, _ := aylin.raw("GET", keys, nil); code != http.StatusNotFound {
-		t.Fatalf("someone beta has not chosen: %d", code)
+	if code, msg := aylin.raw("GET", keys, nil); code != http.StatusForbidden || msg != notChosen {
+		t.Fatalf("someone beta has not chosen: %d %q", code, msg)
 	}
 }
 

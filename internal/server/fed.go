@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"time"
@@ -28,18 +29,24 @@ const (
 )
 
 // hFed is on every federation answer of a server that signs under
-// proto.ContextFed (v2, several devices per person). A refusal without it
-// comes from an older server, which cannot check our signatures: its admin
-// must update Mohur, and our mail for it waits until then.
+// proto.ContextFed (v2, several devices per person), and hFedMin names the
+// oldest signing it takes, so a later release can say it no longer takes
+// ours. A refusal without hFed, in the words every release before 0.2.0
+// refuses with, comes from an older server, which cannot check our
+// signatures: its admin must update Mohur, and our mail for it waits until
+// then.
 const (
 	hFed       = "Mohur-Fed"
+	hFedMin    = "Mohur-Fed-Min"
 	fedVersion = "2"
+	fedMin     = "2"
 )
 
 // fedRoute marks a federation answer as this version's.
 func fedRoute(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(hFed, fedVersion)
+		w.Header().Set(hFedMin, fedMin)
 		h(w, r)
 	}
 }
@@ -71,10 +78,11 @@ type fedError struct {
 	partner string
 	status  int
 	msg     string
-	// older is set when the partner refused us without saying it signs
-	// as we do: it runs Mohur from before several devices. ended is set
-	// when it has no connection with us (endedThere).
+	// older is set when the partner refused us as Mohur from before
+	// several devices does; newer when it said it no longer takes our
+	// signing. ended is set when it has no connection with us (endedThere).
 	older bool
+	newer bool
 	ended bool
 }
 
@@ -94,6 +102,14 @@ func partnerOlder(err error) bool {
 	return errors.As(err, &fe) && fe.older
 }
 
+// partnerNewer reports whether a partner refused us because it no longer
+// takes requests signed as this version signs them: this server's admin must
+// update. The mail waits as for an older partner.
+func partnerNewer(err error) bool {
+	var fe *fedError
+	return errors.As(err, &fe) && fe.newer
+}
+
 // requestsFull reports whether a partner refused our connection request
 // because too many requests wait there.
 func requestsFull(err error) bool {
@@ -101,34 +117,95 @@ func requestsFull(err error) bool {
 	return errors.As(err, &fe) && fe.status == http.StatusTooManyRequests
 }
 
-// answered records what a partner's answer says of its version: the Partners
-// page says which partners must update Mohur.
-func (s *Server) answered(domain string, resp *http.Response) bool {
-	older := resp.StatusCode == http.StatusForbidden && resp.Header.Get(hFed) != fedVersion
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if older {
-		s.older[domain] = true
-	} else {
-		delete(s.older, domain)
+// answered reads a partner's answer: what it shows of the partner's Mohur is
+// kept for the Partners page, and anything but 200 comes back as a fedError.
+// msg names the refusal when its body does not.
+func (s *Server) answered(c store.Connection, resp *http.Response, msg string) error {
+	var body []byte
+	if resp.StatusCode != http.StatusOK {
+		body, _ = io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	}
-	return older
+	version, certain := answerVersion(resp, body)
+	if certain {
+		s.setVersion(c.Domain, version)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return nil
+	}
+	if msg == "" {
+		var p Problem
+		_ = json.Unmarshal(body, &p)
+		msg = p.Error
+	}
+	fe := &fedError{partner: c.Domain, status: resp.StatusCode, msg: msg, older: version == store.VersionOlder,
+		newer: version == store.VersionNewer, ended: endedAnswer(resp)}
+	if fe.ended {
+		s.endHere(c)
+	}
+	return fe
 }
 
-// markOlder records that a partner signed a request the way an older Mohur
-// does.
-func (s *Server) markOlder(domain string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.older[domain] = true
+// answerVersion says what an answer shows of the partner's Mohur, and
+// whether that is certain. An answer from this version or a later one says
+// so in hFed; a later one that no longer takes our signing says so in
+// hFedMin. An older Mohur refuses a signature it cannot check with 403 and
+// exactly {"error":"Refused."}, and has no hFed. Anything else, such as a
+// proxy's or a firewall's answer, shows nothing certain (C61, C155).
+func answerVersion(resp *http.Response, body []byte) (string, bool) {
+	if fromMohur(resp) {
+		least, err := strconv.Atoi(resp.Header.Get(hFedMin))
+		if ours, _ := strconv.Atoi(fedVersion); err == nil && least > ours {
+			return store.VersionNewer, true
+		}
+		return "", true
+	}
+	if resp.StatusCode != http.StatusForbidden || len(resp.Header.Values(hFed)) > 0 {
+		return "", false
+	}
+	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		return "", false
+	}
+	var p struct {
+		Error string `json:"error"`
+	}
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.DisallowUnknownFields()
+	if d.Decode(&p) != nil || p.Error != "Refused." || d.More() {
+		return "", false
+	}
+	return store.VersionOlder, true
 }
 
-// mustUpdate reports whether a partner's last answer, or a request it
-// signed, came from an older Mohur.
+// fromMohur reports whether an answer comes from this version of Mohur or a
+// later one, whatever number a later one gives (C155).
+func fromMohur(resp *http.Response) bool {
+	v, err := strconv.Atoi(resp.Header.Get(hFed))
+	ours, _ := strconv.Atoi(fedVersion)
+	return err == nil && v >= ours
+}
+
+// setVersion keeps what a partner's Mohur is, and says so in the journal when
+// that changes.
+func (s *Server) setVersion(domain, version string) {
+	changed, err := s.st.SetVersion(domain, version)
+	switch {
+	case err != nil:
+		s.log.Warn("partner version not kept", "partner", domain, "err", err)
+	case !changed:
+	case version == store.VersionOlder:
+		s.log.Warn("partner runs an older Mohur: its admin must update", "partner", domain)
+	case version == store.VersionNewer:
+		s.log.Warn("partner runs a newer Mohur that no longer takes this server's requests: update Mohur here", "partner", domain)
+	default:
+		s.log.Info("partner takes this server's requests", "partner", domain)
+	}
+}
+
+// mustUpdate reports whether a partner's last certain answer, or a request
+// it signed, came from an older Mohur.
 func (s *Server) mustUpdate(domain string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.older[domain]
+	c, err := s.st.Connection(domain)
+	return err == nil && c.Version == store.VersionOlder
 }
 
 // localError is a failure on this server before anything reached the partner,
@@ -192,15 +269,8 @@ func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path s
 		return err
 	}
 	defer resp.Body.Close()
-	older := s.answered(c.Domain, resp)
-	if resp.StatusCode != http.StatusOK {
-		var p Problem
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&p)
-		fe := &fedError{partner: c.Domain, status: resp.StatusCode, msg: p.Error, older: older, ended: endedAnswer(resp)}
-		if fe.ended {
-			s.endHere(c)
-		}
-		return fe
+	if err := s.answered(c, resp, ""); err != nil {
+		return err
 	}
 	if out == nil {
 		return nil
@@ -278,15 +348,7 @@ func (s *Server) putBlob(ctx context.Context, c store.Connection, id string) err
 		return err
 	}
 	defer resp.Body.Close()
-	older := s.answered(c.Domain, resp)
-	if resp.StatusCode != http.StatusOK {
-		fe := &fedError{partner: c.Domain, status: resp.StatusCode, msg: "a file was refused", older: older, ended: endedAnswer(resp)}
-		if fe.ended {
-			s.endHere(c)
-		}
-		return fe
-	}
-	return nil
+	return s.answered(c, resp, "a file was refused")
 }
 
 type fedRequest struct {
@@ -328,11 +390,18 @@ func (s *Server) fedSigned(r *http.Request, f fedRequest, key ed25519.PublicKey,
 // admin; anyone else is refused.
 func (s *Server) refuseSigned(w http.ResponseWriter, older bool) {
 	if older {
-		o, _, _ := s.org()
-		fail(w, http.StatusServiceUnavailable, o.Name+" ("+o.Domain+") runs a newer version of Mohur. Update Mohur on this server to keep writing with them; messages for them wait here until then.")
+		fail(w, http.StatusServiceUnavailable, s.updateWords())
 		return
 	}
 	fail(w, http.StatusForbidden, "Refused.")
+}
+
+// updateWords ask an older partner's admin to update. Its server writes them
+// in its journal only, so the Partners page here gives them to our admin to
+// pass on (C151); they read right in either place.
+func (s *Server) updateWords() string {
+	o, _, _ := s.org()
+	return o.Name + " (" + o.Domain + ") runs a newer version of Mohur. Update Mohur on your server to the latest release to keep writing with them. Until then, messages between your people and theirs wait at most 30 days."
 }
 
 // fedConnect receives a connection request. The sender is not yet known, so
@@ -385,8 +454,14 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 		s.changed()
 		s.log.Warn("partner asked with a new key; connection paused", "partner", f.from)
 	}
+	switch {
+	case older:
+		s.setVersion(c.Domain, store.VersionOlder)
+	case c.Version == store.VersionOlder:
+		// It signed as this version does: it updated.
+		s.setVersion(c.Domain, "")
+	}
 	if older {
-		s.markOlder(f.from)
 		s.log.Info("connection request from an older Mohur kept", "partner", f.from, "state", c.State)
 		o, _, _ := s.org()
 		fail(w, http.StatusServiceUnavailable, o.Name+" ("+o.Domain+") runs a newer version of Mohur and has your request. Update Mohur on this server to connect with them.")
@@ -427,10 +502,14 @@ func (s *Server) fed(h func(http.ResponseWriter, *http.Request, store.Connection
 		hash := sha256.Sum256(body)
 		if ok, older := s.fedSigned(r, f, key, hash[:]); !ok {
 			if older && s.st.FreshNonce(f.nonce) {
-				s.markOlder(f.from)
+				s.setVersion(c.Domain, store.VersionOlder)
 			}
 			s.refuseSigned(w, older)
 			return
+		}
+		// It signed as this version does: it updated.
+		if c.Version == store.VersionOlder {
+			s.setVersion(c.Domain, "")
 		}
 		h(w, r, c, body)
 	}

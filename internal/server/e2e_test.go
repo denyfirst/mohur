@@ -102,6 +102,14 @@ const (
 	// the server is found, but its partners' requests do not get through.
 	gateFedCut
 	gateFedRefuse
+	// gateNewer answers federation as a later release that no longer takes
+	// this version's signing; gateNewerRefuse as a later release that takes
+	// it but refuses the request for another reason.
+	gateNewer
+	gateNewerRefuse
+	// gateWall is a firewall in front of the server: it refuses federation
+	// with a page of its own, saying nothing of Mohur.
+	gateWall
 )
 
 func newLab(t *testing.T) *lab {
@@ -234,6 +242,27 @@ func (l *lab) start(domain string) *org {
 			if strings.HasPrefix(r.URL.Path, "/fed/") {
 				w.Header().Set(hFed, fedVersion)
 				fail(w, http.StatusForbidden, "Refused.")
+				return
+			}
+		case gateNewer:
+			if strings.HasPrefix(r.URL.Path, "/fed/") {
+				w.Header().Set(hFed, "3")
+				w.Header().Set(hFedMin, "3")
+				fail(w, http.StatusServiceUnavailable, "A newer version. Update Mohur on this server.")
+				return
+			}
+		case gateNewerRefuse:
+			if strings.HasPrefix(r.URL.Path, "/fed/") {
+				w.Header().Set(hFed, "3")
+				w.Header().Set(hFedMin, fedVersion)
+				fail(w, http.StatusForbidden, "Refused.")
+				return
+			}
+		case gateWall:
+			if strings.HasPrefix(r.URL.Path, "/fed/") {
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, "<html><body>Forbidden</body></html>")
 				return
 			}
 		}

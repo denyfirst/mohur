@@ -96,20 +96,25 @@ func TestAChangeNoticeReadsThePartnerOnceAndThenWakesTheApps(t *testing.T) {
 func TestChangeNoticesThatKeepComingReadAndWakeAtMostTwice(t *testing.T) {
 	_, alpha, partners, aylin, _, _ := partnersLab(t, "beta.e2e.test")
 	beta := partners[0]
-	alpha.srv.setChangedGap(500 * time.Millisecond)
+	const gap = time.Second
+	alpha.srv.setChangedGap(gap)
 	within(t, aylin, false, testDirWait+time.Second)
 	settle(t, alpha.srv)
 	hits, version := beta.dirHits.Load(), alpha.srv.directoryVersion()
+	began := time.Now()
 	for range 10 {
 		if s := fedRaw(t, beta, alpha, "POST", "/fed/v1/changed", []byte("{}"), nil); s != 200 {
 			t.Fatalf("change notice: %d", s)
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
+	// One read at once, then at most one a gap while notices keep coming:
+	// two, unless this machine took longer than a gap to send ten.
+	most := 2 + int64(time.Since(began)/gap)
 	settle(t, alpha.srv)
 	reads, wakes := beta.dirHits.Load()-hits, alpha.srv.directoryVersion()-version
-	if reads < 1 || reads > 2 || wakes < 1 || wakes > 2 {
-		t.Fatalf("ten notices gave %d reads and %d wakes", reads, wakes)
+	if reads < 1 || reads > most || wakes < 1 || wakes > most {
+		t.Fatalf("ten notices gave %d reads and %d wakes, at most %d", reads, wakes, most)
 	}
 }
 

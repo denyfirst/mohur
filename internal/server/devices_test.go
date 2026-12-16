@@ -417,20 +417,20 @@ func TestOlderServersAreToldToUpdate(t *testing.T) {
 	if got := heldBodies(t, alpha, beta.domain); len(got) != 1 || got[0] != waiting {
 		t.Fatalf("held = %v", got)
 	}
-	if !partner().MustUpdate {
+	if partner().Version != store.VersionOlder {
 		t.Fatal("the Partners page does not say beta must update")
 	}
 	// A current server that refuses is not mistaken for an older one.
 	beta.gate.Store(gateRefuse)
 	clock.Add(time.Minute)
 	alpha.srv.deliverHeld(ctx)
-	if partner().MustUpdate {
+	if partner().Version == store.VersionOlder {
 		t.Fatal("a current server's refusal reads as an older server")
 	}
 	beta.gate.Store(gateOld)
 	clock.Add(2 * time.Minute)
 	alpha.srv.deliverHeld(ctx)
-	if !partner().MustUpdate {
+	if partner().Version != store.VersionOlder {
 		t.Fatal("the older server's refusal was forgotten")
 	}
 	// Once beta updates, the mail goes and the page is quiet again.
@@ -440,7 +440,7 @@ func TestOlderServersAreToldToUpdate(t *testing.T) {
 	if got := inboxBodies(t, kamran); len(got) != 1 || got[0] != waiting {
 		t.Fatalf("kamran got %v", got)
 	}
-	if partner().MustUpdate {
+	if partner().Version == store.VersionOlder {
 		t.Fatal("the Partners page still says beta must update")
 	}
 

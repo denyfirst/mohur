@@ -111,7 +111,13 @@
   key is accepted; one that never asked, asked again; an earlier key that
   comes back; a key that changes again; our request paused; a check at
   start; and an older server's request, kept and shown, which no other key
-  or replay can make. Partner access is tested
+  or replay can make. What a partner's answers show of its version is
+  tested: only an older Mohur's own refusal marks it, never a firewall's
+  page or a later release's; a later release that no longer takes this
+  version's requests says this server must update; the mark survives a
+  restart and answers that show nothing, and goes once the partner signs as
+  this version does; and the Partners page says since when mail waits.
+  Partner access is tested
   end to end: no one crosses until both sides choose; a person who was not
   chosen cannot list, fetch keys of, send to or upload for the partner; a new
   person is shown to no partner unless their invite or the People page
