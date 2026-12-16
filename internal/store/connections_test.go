@@ -168,6 +168,10 @@ func TestSetDirectoryKeepsOnlyWhatTheCurrentKeyChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("k", "the old key after the new one was accepted")
+	refused("new", "asked again with the new key, not yet connected")
+	if _, err := s.Accepted("beta.e2e.test"); err != nil {
+		t.Fatal(err)
+	}
 	kept("new")
 	if err := s.Disconnect("beta.e2e.test"); err != nil {
 		t.Fatal(err)
