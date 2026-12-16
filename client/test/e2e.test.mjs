@@ -388,8 +388,10 @@ test('a person who joins a partner shows up without waiting for the minute', asy
   assert.equal(aylin.directoryChanged, false);
   leyla = await engine('leyla');
   await leyla.join(lab.invites['leyla@beta.e2e.test']);
-  // Beta tells Alpha; the next mail check of Aylin's app carries a new version.
-  for (let i = 0; i < 50 && !aylin.directoryChanged; i++) {
+  // Beta tells Alpha, which reads Beta again, then wakes its apps: the next
+  // mail check of Aylin's app carries a new version. Alpha reads a partner
+  // again at most once every ten seconds, so this waits up to fifteen.
+  for (let i = 0; i < 150 && !aylin.directoryChanged; i++) {
     await aylin.pollOnce();
     if (!aylin.directoryChanged) await new Promise((r) => setTimeout(r, 100));
   }

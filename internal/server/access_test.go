@@ -439,6 +439,9 @@ func TestFreshContactReadsAreLimitedPerPerson(t *testing.T) {
 	aylin := alpha.join(alpha.inviteFor("aylin", "Aylin", "beta.e2e.test"), 200)
 	murad := alpha.join(alpha.inviteFor("murad", "Murad", "beta.e2e.test"), 200)
 	kamran := beta.join(beta.inviteFor("kamran", "Kamran", "alpha.e2e.test"), 200)
+	// Beta told Alpha that Kamran joined, and Alpha read Beta again for it;
+	// that read ends first, so no Refresh below joins it.
+	quiet(t, alpha, beta)
 
 	start := time.Now()
 	clock := &testClock{t: start}
