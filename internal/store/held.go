@@ -103,6 +103,30 @@ func (s *Store) Holds(domain string) bool {
 	return found
 }
 
+// HeldSince returns when the oldest mail still waiting for a partner came,
+// and false when none waits.
+func (s *Store) HeldSince(domain string) (int64, bool) {
+	var since int64
+	found := false
+	now := s.now().Unix()
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketHeld).Bucket([]byte(domain))
+		if b == nil {
+			return nil
+		}
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var e proto.Envelope
+			if len(k) == 8 && json.Unmarshal(v, &e) == nil && heldUntil(e) > now {
+				since, found = e.Time, true
+				return nil
+			}
+		}
+		return nil
+	})
+	return since, found
+}
+
 // HeldFor returns up to limit envelopes waiting for a partner, oldest first,
 // leaving out any whose time is over.
 func (s *Store) HeldFor(domain string, limit int) ([]Held, error) {

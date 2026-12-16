@@ -37,6 +37,10 @@ type Connection struct {
 	// from before, or Outgoing, our request.
 	Paused  string `json:"paused,omitempty"`
 	Checked int64  `json:"checked"`
+	// Version is what the partner's answers or requests showed of its
+	// Mohur: empty when it takes our requests or nothing certain was seen,
+	// VersionOlder or VersionNewer.
+	Version string `json:"version,omitempty"`
 	// People are the usernames here who may write with this partner. No one
 	// may until an admin chooses them, so a new person is never shown to a
 	// partner by surprise. Each side decides only for its own people; the
@@ -366,6 +370,9 @@ func (s *Store) TrustNewKey(domain, key string) (Connection, error) {
 		}
 		c.Key, c.Name, c.Server = c.NewKey, c.NewName, c.NewServer
 		c.NewKey, c.NewName, c.NewServer, c.Paused, c.State = "", "", "", "", Outgoing
+		// Another key is another server: what the old one showed of its
+		// version says nothing of this one.
+		c.Version = ""
 		c.Updated, c.Checked = now, now
 		if err := put(tx, bucketConnections, domain, c); err != nil {
 			return err
@@ -374,6 +381,37 @@ func (s *Store) TrustNewKey(domain, key string) (Connection, error) {
 		return put(tx, bucketDirectory, domain, directoryEntry{Gen: d.Gen + 1})
 	})
 	return c, err
+}
+
+// What a partner's Mohur is, as far as this server can be sure.
+const (
+	// VersionOlder: it cannot check this server's requests; its admin must
+	// update Mohur.
+	VersionOlder = "older"
+	// VersionNewer: it no longer takes this server's requests; this
+	// server's admin must update Mohur.
+	VersionNewer = "newer"
+)
+
+// SetVersion records what a partner's Mohur is, and reports whether that
+// changed. It writes only then, and only for a partner that is still here.
+func (s *Store) SetVersion(domain, version string) (bool, error) {
+	if version != "" && version != VersionOlder && version != VersionNewer {
+		return false, ErrRefused
+	}
+	if c, err := s.Connection(domain); err != nil || c.Version == version {
+		return false, nil
+	}
+	changed := false
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		c, err := get[Connection](tx, bucketConnections, domain)
+		if changed = err == nil && c.Version != version; !changed {
+			return nil
+		}
+		c.Version = version
+		return put(tx, bucketConnections, domain, c)
+	})
+	return changed, err
 }
 
 // Checked records a successful re-check of a partner.
