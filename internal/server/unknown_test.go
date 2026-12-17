@@ -42,8 +42,9 @@ func sessionAnswer(t *testing.T, d *device) (int, map[string]any) {
 }
 
 // A server says plainly when it does not know a device at all, so its app
-// can offer to join again; a wrong key, a removed device or a known device
-// hear what they did before.
+// can offer to join again. A known device with the wrong key hears the
+// same, as nothing is proved (S13); a removed device or a known device hear
+// what they did before.
 func TestAServerSaysWhenItDoesNotKnowADevice(t *testing.T) {
 	l := newLab(t)
 	alpha := l.start("alpha.e2e.test")
@@ -65,10 +66,10 @@ func TestAServerSaysWhenItDoesNotKnowADevice(t *testing.T) {
 	nobody.address = "murad@alpha.e2e.test"
 	unknown("a person never here", &nobody)
 
-	// A known device with the wrong key is only refused.
+	// A known device with the wrong key proves nothing either.
 	wrong := *aylin
 	_, wrong.auth, _ = ed25519.GenerateKey(rand.Reader)
-	if status, out := sessionAnswer(t, &wrong); status != 401 || out["code"] != nil {
+	if status, out := sessionAnswer(t, &wrong); status != 401 || out["code"] != "unknown" {
 		t.Fatalf("the wrong key: %d %v", status, out)
 	}
 	// A device that is known signs in.

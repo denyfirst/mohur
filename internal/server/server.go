@@ -12,7 +12,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
+
 	"net/http"
 	"strings"
 	"sync"
@@ -42,10 +42,15 @@ type Server struct {
 	clients   map[[32]byte]clientSession
 	setupSeed map[[32]byte]pendingSeed // setup or reset code hash -> seed offered
 	waiters   map[string][]chan struct{}
-	limits    map[string]*window
+	limits    limiter
 	retries   map[string]retry // partners whose held mail waits for its next try
 	serving   map[string]bool  // partners whose held mail is being sent now
-	nonces    map[string]clientNonce
+	// challengeKey makes and checks app sign-in challenges; signedNow and
+	// signedBefore are the challenges that signed in since signedSince and
+	// in the minute before it.
+	challengeKey            [32]byte
+	signedNow, signedBefore map[string]bool
+	signedSince             time.Time
 	// directory changes whenever who can write to whom may have changed:
 	// people, partners or a partner's people. Apps read it with their mail.
 	directory int64
@@ -95,23 +100,15 @@ type clientSession struct {
 	expires time.Time
 }
 
-type clientNonce struct {
-	user    string
-	device  uint32
-	expires time.Time
-}
-
-type window struct {
-	start time.Time
-	n     int
-}
-
 // New makes a server over an open store.
 func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]pendingSeed{}, waiters: map[string][]chan struct{}{},
-		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
+		limits: limiter{windows: map[string]*window{}}, retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
+	if _, err := rand.Read(s.challengeKey[:]); err != nil {
+		panic("mohur: random source failed")
+	}
 	s.SetClock(time.Now)
 	s.setDirTimes(dirWait, dirTry)
 	s.setChangedGap(changedGap)
@@ -275,21 +272,12 @@ func (s *Server) expireSessions() {
 			delete(s.clients, k)
 		}
 	}
-	for k, v := range s.nonces {
-		if now.After(v.expires) {
-			delete(s.nonces, k)
-		}
-	}
 	for k, v := range s.setupSeed {
 		if now.After(v.expires) {
 			delete(s.setupSeed, k)
 		}
 	}
-	for k, v := range s.limits {
-		if now.Sub(v.start) > time.Minute {
-			delete(s.limits, k)
-		}
-	}
+	s.limits.drop(now)
 	for k, r := range s.refreshes {
 		if !r.running && time.Since(r.began) > time.Duration(s.changedGap.Load()) {
 			delete(s.refreshes, k)
@@ -336,30 +324,6 @@ func (s *Server) recheckPartners(ctx context.Context, since time.Duration) {
 			}
 		}
 	}
-}
-
-// sourceHost is the address a request came from.
-func sourceHost(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
-// allow is a small per-source limit for unauthenticated requests.
-func (s *Server) allow(r *http.Request, bucket string, perMinute int) bool {
-	key := bucket + "|" + sourceHost(r)
-	now := s.now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	w := s.limits[key]
-	if w == nil || now.Sub(w.start) >= time.Minute {
-		w = &window{start: now}
-		s.limits[key] = w
-	}
-	w.n++
-	return w.n <= perMinute
 }
 
 func (s *Server) org() (store.Org, ed25519.PrivateKey, bool) {

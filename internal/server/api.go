@@ -151,7 +151,7 @@ func (s *Server) sessionChallenge(w http.ResponseWriter, r *http.Request) {
 		Address string `json:"address"`
 		Device  uint32 `json:"device"`
 	}
-	if !s.allow(r, "session", 60) || readJSON(r, 4<<10, &in) != nil {
+	if !s.allow(r, "session", appSignInPerMinute) || readJSON(r, 4<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
@@ -161,11 +161,7 @@ func (s *Server) sessionChallenge(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
-	nonce := randomID()
-	s.mu.Lock()
-	s.nonces[nonce] = clientNonce{user: user, device: in.Device, expires: s.now().Add(time.Minute)}
-	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"nonce": nonce})
+	writeJSON(w, http.StatusOK, map[string]any{"nonce": s.challenge(user, in.Device, s.now().Add(challengeLife).Unix())})
 }
 
 func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +171,7 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 		Nonce   string `json:"nonce"`
 		Sig     string `json:"sig"`
 	}
-	if !s.allow(r, "session", 60) || readJSON(r, 4<<10, &in) != nil {
+	if !s.allow(r, "session", appSignInPerMinute) || readJSON(r, 4<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
@@ -183,36 +179,60 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 	if !appOK {
 		return
 	}
-	s.mu.Lock()
-	n, ok := s.nonces[in.Nonce]
-	delete(s.nonces, in.Nonce)
-	s.mu.Unlock()
 	user, domain, err := proto.Address(in.Address)
-	if !ok || err != nil || n.user != user || n.device != in.Device || s.now().After(n.expires) {
+	if err != nil || !s.challenged(in.Nonce, user, in.Device) {
 		fail(w, http.StatusUnauthorized, "Refused.")
 		return
 	}
 	p, err := s.st.Person(user)
-	if errors.Is(err, store.ErrNotFound) && s.removedDevice(w, user, domain, in.Address, in.Device, in.Nonce, in.Sig) {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fail(w, http.StatusServiceUnavailable, "The server could not check this computer. Try again in a minute.")
 		return
 	}
-	dev := p.Device(in.Device)
-	if err == nil && dev == nil && s.removedOwnDevice(w, p, domain, in.Address, in.Device, in.Nonce, in.Sig) {
-		return
+	// The key this sign-in must prove, and what it hears once it does: a
+	// device here now, one taken from someone still here, or one someone had
+	// when they left. Any other is checked against a key nobody holds, so
+	// every sign-in takes one signature check, and every one that proves no
+	// key hears the same (S13).
+	var (
+		dev  *store.Device
+		gone *store.GoneDevice
+		left *store.Departure
+		key  = nobodysKey
+	)
+	switch {
+	case err == nil && p.Device(in.Device) != nil:
+		dev = p.Device(in.Device)
+		key = dev.Cert.AuthKey
+	case err == nil:
+		if gone = p.Gone(in.Device); gone != nil {
+			key = gone.AuthKey
+		}
+	default:
+		if d, err := s.st.Departure(user); err == nil {
+			if gone = d.GoneDevice(in.Device); gone != nil {
+				left, key = &d, gone.AuthKey
+			}
+		}
 	}
-	// A person or a device number the server does not know at all: put back
-	// from a copy made before it joined, or never here. Its app offers to join
-	// again with a new invite; nothing is proved, so the app only asks.
-	if errors.Is(err, store.ErrNotFound) || (err == nil && dev == nil) {
+	if !sessionSigned(key, domain, in.Address, in.Device, in.Nonce, in.Sig) {
+		// Put back from a copy made before it joined, or never here: its app
+		// offers to join again with a new invite. Nothing is proved, so the
+		// app only asks.
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"code": "unknown", "error": notKnown})
 		return
 	}
-	if err != nil || p.State != store.Active || dev == nil {
+	switch {
+	case left != nil:
+		s.tellLeft(w, *left, gone)
+		return
+	case gone != nil:
+		tellRemoved(w, gone)
+		return
+	case p.State != store.Active:
 		fail(w, http.StatusUnauthorized, "This device is no longer part of the organization.")
 		return
-	}
-	auth, err := proto.PublicKey(dev.Cert.AuthKey)
-	if err != nil || !proto.Verify(auth, in.Sig, proto.ContextSession, domain, in.Address, strconv.FormatUint(uint64(in.Device), 10), in.Nonce) {
+	case !s.signedIn(in.Nonce):
 		fail(w, http.StatusUnauthorized, "Refused.")
 		return
 	}

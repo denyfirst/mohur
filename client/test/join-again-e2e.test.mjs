@@ -141,13 +141,18 @@ test('an app its server does not know says so, sets its conversations aside to j
   // An app still part of its organization does not join again.
   await assert.rejects(zaur.joinAgain(), /still part of its organization/);
 
-  // A key the server does not take is only refused, not unknown.
+  // A key the server does not take proves nothing, so it hears what a
+  // computer the server does not know hears: nobody learns who has Mohur.
+  // The right key signs in again and ends that.
   const auth = zaur.vault.data.me.auth;
   zaur.vault.data.me.auth = b64(crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }));
   zaur.token = null;
-  await assert.rejects(zaur.syncContacts(), /Refused\./);
-  assert.equal(zaur.snapshot().unknown, '');
+  await assert.rejects(zaur.syncContacts(), /Your server does not know this computer.*Join again\.$/);
+  assert.match(zaur.snapshot().unknown, /does not know this computer/);
   zaur.vault.data.me.auth = auth;
+  zaur.token = null;
+  await zaur.syncContacts();
+  assert.equal(zaur.snapshot().unknown, '');
 
   // A number its server never gave, as after a copy from before it joined.
   const forget = () => { zaur.vault.data.me.device = 90; zaur.token = null; };
