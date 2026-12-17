@@ -455,6 +455,14 @@ button.look-button[aria-pressed="true"], button.look-button[aria-pressed="true"]
 .who-text strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who-text span { font-size: 12px; color: var(--ink-faint); }
 .account button.icon { width: 36px; min-height: 36px; }
+/* The admin's name opens the Account page; a dot on the initial says it needs them. */
+.who { display: flex; flex: 1; gap: 10px; align-items: center; min-width: 0; margin: -6px 0 -6px -6px; padding: 6px; color: inherit; text-decoration: none; border-radius: var(--r-m); transition: background-color 0.15s; }
+.who:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.who[aria-current="page"] { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.who[aria-current="page"] .who-text span { color: var(--ink-soft); }
+.avatar-wrap { position: relative; flex: none; }
+.avatar-wrap .dot-warn { position: absolute; top: -2px; right: -2px; margin: 0; box-shadow: 0 0 0 2px var(--card); }
+.dot-warn[data-kind="bad"] { background: var(--bad); }
 .colophon { margin: 0; font-size: 12px; text-align: center; color: var(--ink-faint); }
 
 .page { width: 100%; max-width: 1104px; padding: 48px 32px 72px 48px; }
@@ -499,6 +507,22 @@ button.look-button[aria-pressed="true"], button.look-button[aria-pressed="true"]
 .update-banner:hover .go .glyph { transform: translateX(3px); }
 .alert-banner { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 24px; padding: 14px 18px; font-weight: 600; line-height: 1.5; color: var(--ink); background: color-mix(in srgb, var(--bad) 7%, var(--card)); border: 1px solid color-mix(in srgb, var(--bad) 38%, var(--rule)); border-radius: var(--r-l); }
 .alert-banner > .glyph { flex: none; margin-top: 1px; color: var(--bad); }
+/* A banner that is a link: its words, then where it goes, wrapping below them when narrow. */
+.warn-banner { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 24px; padding: 14px 18px; font-weight: 600; line-height: 1.5; color: var(--ink); background: color-mix(in srgb, var(--warn) 7%, var(--card)); border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--rule)); border-radius: var(--r-l); }
+.warn-banner > .glyph { flex: none; margin-top: 1px; color: var(--warn); }
+.warn-banner[data-kind="bad"] { background: color-mix(in srgb, var(--bad) 7%, var(--card)); border-color: color-mix(in srgb, var(--bad) 38%, var(--rule)); }
+.warn-banner[data-kind="bad"] > .glyph { color: var(--bad); }
+a.alert-banner, a.warn-banner { flex-wrap: wrap; text-decoration: none; transition: border-color 0.15s; }
+a.alert-banner > span:not(.go), a.warn-banner > span:not(.go) { flex: 1 1 24rem; min-width: 0; text-wrap: pretty; }
+a.alert-banner .go, a.warn-banner .go { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 14px; font-weight: 650; color: var(--ink-soft); white-space: nowrap; }
+a.alert-banner .go .glyph, a.warn-banner .go .glyph { width: 16px; height: 16px; transition: transform 0.15s; }
+a.alert-banner:hover { border-color: var(--bad); }
+a.warn-banner:hover { border-color: var(--warn); }
+a.warn-banner[data-kind="bad"]:hover { border-color: var(--bad); }
+a.alert-banner:hover .go .glyph, a.warn-banner:hover .go .glyph { transform: translateX(3px); }
+.account-alerts { display: grid; gap: 12px; margin: 0 0 24px; }
+.account-alerts > * { margin: 0; }
+.account-alerts:not(:has(> :not([hidden]))) { display: none; }
 
 .getting-started { margin-bottom: 24px; }
 .section-head { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
@@ -629,6 +653,25 @@ details[open] > summary::before { transform: rotate(45deg) translate(-2px, -1px)
 .backup-card .notice { box-shadow: none; }
 .toggle { display: inline-flex; gap: 12px; align-items: center; margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); cursor: pointer; }
 
+/* ── Account ──────────────────────────────────────────────────────────── */
+
+.way { display: grid; place-items: center; width: 44px; height: 44px; color: var(--ink-soft); background: var(--well); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--rule-strong); }
+.way .glyph { width: 22px; height: 22px; stroke-width: 1.7; }
+.row[data-attention] .way { color: var(--gold); background: color-mix(in srgb, var(--gold) 9%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold) 35%, transparent); }
+.row-note { grid-column: 2 / -1; margin: -4px 0 0; padding: 10px 14px; font-size: 14px; font-weight: 550; line-height: 1.5; color: var(--ink); background: color-mix(in srgb, var(--warn) 7%, var(--card)); border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--rule)); border-radius: var(--r-m); text-wrap: pretty; }
+.row-note[data-kind="bad"] { background: color-mix(in srgb, var(--bad) 7%, var(--card)); border-color: color-mix(in srgb, var(--bad) 30%, var(--rule)); }
+/* Ten marks, one for each recovery code; the ones left are filled. */
+.left-line { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 10px; font-size: 13px; font-weight: 650; color: var(--ink-soft); }
+.left-line [data-kind="warn"] { color: var(--warn); }
+.left-line [data-kind="bad"] { color: var(--bad); }
+.pips { display: inline-flex; gap: 4px; }
+.pips i { width: 14px; height: 6px; background: var(--well); border-radius: 3px; box-shadow: inset 0 0 0 1px var(--rule-strong); }
+.pips i[data-on] { background: var(--good); box-shadow: none; }
+.pips[data-kind="warn"] i[data-on] { background: var(--warn); }
+.pips[data-kind="bad"] i { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 45%, transparent); }
+#proof-dialog .step-icon { margin-bottom: 18px; }
+#proof-dialog .code-boxes, #app-dialog .code-boxes { margin-bottom: 4px; }
+
 /* ── Dialogs ──────────────────────────────────────────────────────────── */
 
 dialog { width: min(100% - 32px, 520px); max-height: calc(100vh - 48px); padding: 32px; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: var(--r-xl); box-shadow: var(--shadow-lg); }
@@ -691,6 +734,11 @@ fieldset.picker legend { padding: 0; font-size: 14px; font-weight: 600; color: v
   .row-side > * { order: 2; }
   .row-side > .pill { order: 0; }
   .row details { grid-column: 1 / -1; }
+  .row-note { grid-column: 1 / -1; margin: 0; }
+  /* What a row needs comes before its button. */
+  .ways .row-note { order: 1; }
+  .ways .row-side { order: 2; }
+  .row > .way { align-self: start; }
   .card { padding: 20px; }
   .verdict { flex-wrap: wrap; padding: 18px; }
   .verdict button { width: 100%; }

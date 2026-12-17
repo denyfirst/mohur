@@ -772,9 +772,21 @@ is "not accepted", the same as for an unknown name. The password's Argon2id
 runs outside any database transaction, two at a time, so sign-ins from
 anywhere can neither hold up mail nor take the server's memory. Every
 sign-in goes into the log with its source address, and the name only when
-it is an admin's. Wrong codes that came with the password are shown on
-Overview after the next sign-in, with what to do if they were not the
-admin's.
+it is an admin's. Wrong codes that came with the password are shown under
+every page's heading after the next sign-in, with a link to change the
+password.
+
+While signed in, the admin changes their own sign-in on the Account page: a
+new password, a new authenticator with new recovery codes, or new recovery
+codes alone. As in Keybash, each change needs the password and a code proved
+in the last ten minutes. Signing in counts, so an admin whose sign-in took
+the last recovery code can still set up a new authenticator; after that the
+page asks for the password and a code again, checked as a sign-in is, with
+the same waits for wrong codes. Five wrong tries in a row end the session.
+Each change ends the admin's other sessions and goes into the log. A new
+password ends the count of wrong codes that came with the old one. A session
+opened or confirmed with a recovery code says how many are left on every
+page, as do three or fewer left in any session.
 
 Setup and a reset offer a new authenticator key, kept only in memory and
 for an hour; after a restart or the hour, the page asks for the code again

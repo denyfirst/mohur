@@ -17,12 +17,19 @@ async function api(path, body) {
     const res = await fetch('/admin/api/' + path, init);
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && path !== 'signin') {
+      // The session ended: nothing stays open over the pages, and the
+      // sign-in page says why.
+      for (const d of document.querySelectorAll('dialog[open]')) d.close();
       await load();
-      throw new Error(data.error || 'Sign in again.');
+      const e = new Error(data.error || 'Sign in again.');
+      notice($('signin'), e.message, 'bad');
+      e.status = res.status;
+      throw e;
     }
     if (!res.ok) {
       const e = new Error(data.error || 'Something went wrong. Try again.');
       e.again = data.again === true;
+      e.status = res.status;
       throw e;
     }
     return data;
@@ -167,6 +174,16 @@ function forgetSecrets() {
   $('setup-recovery').hidden = true;
   $('reset-recovery').hidden = true;
   delete $('setup-server').dataset.touched;
+  for (const f of ['proof-form', 'password-form', 'app-form']) $(f).reset();
+  forgetAccountKey();
+  $('codes-list').textContent = '';
+}
+
+// forgetAccountKey empties the Account page's new authenticator key.
+function forgetAccountKey() {
+  clearCode($('app-totp'));
+  $('app-qr').replaceChildren();
+  $('app-seed').textContent = '';
 }
 
 function when(unix) {
@@ -200,7 +217,7 @@ function drawQR(svg, rows) {
 
 // ── Views ────────────────────────────────────────────────────────────────
 
-const pages = { '/': 'overview', '/people': 'people', '/partners': 'partners', '/reports': 'reports', '/domain': 'domain', '/server': 'server' };
+const pages = { '/': 'overview', '/people': 'people', '/partners': 'partners', '/reports': 'reports', '/domain': 'domain', '/server': 'server', '/account': 'account' };
 
 function showOnly(id) {
   for (const v of ['setup', 'signin', 'reset', 'workspace']) $(v).hidden = v !== id;
@@ -233,19 +250,26 @@ async function load() {
   $('rail-org-mono').textContent = state.org ? initials(state.org.name).slice(0, 1) : '';
   $('rail-admin').textContent = state.admin;
   $('rail-admin-mono').textContent = initials(state.admin).slice(0, 1);
+  // Password managers fill the Account page's forms for this name.
+  for (const f of document.querySelectorAll('[data-admin-name]')) f.defaultValue = state.admin;
   $('rail-domain-warn').hidden = Boolean(state.org && state.org.dnsChecked);
   openReports(state.openReports || 0);
   showUpdate(state.newerRelease || '');
-  showSignInAlert(state.codeFails || 0);
+  showAccountAlerts();
   await route();
 }
 
 async function route() {
   const page = pages[location.pathname] || 'overview';
   for (const p of Object.values(pages)) $('page-' + p).hidden = p !== page;
-  for (const a of document.querySelectorAll('.rail-item')) {
+  for (const a of document.querySelectorAll('.rail [data-page]')) {
     if (a.dataset.page === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
+  // What the admin's own sign-in needs stands under every page's heading;
+  // the Account page shows it in its own rows.
+  const alerts = $('account-alerts');
+  $('page-' + page).querySelector('header').after(alerts);
+  alerts.hidden = page === 'account';
   document.querySelector('.rail').removeAttribute('data-open');
   document.title = (page === 'overview' ? 'Overview' : page[0].toUpperCase() + page.slice(1)) + ' · Mohur';
   try {
@@ -255,9 +279,134 @@ async function route() {
     if (page === 'reports') await reports();
     if (page === 'domain') domain();
     if (page === 'server') await server();
+    if (page === 'account') account();
   } catch (e) {
     notice($('page-' + page), e.message, 'bad');
   }
+}
+
+// ── Account: the admin's own sign-in (C114) ─────────────────────────────
+
+// wrongCodesWords tells of wrong authenticator codes that came with the
+// admin's password, at the sign-in page or a confirm.
+function wrongCodesWords(n) {
+  return n === 1
+    ? 'Since your previous sign-in, your password came with a wrong authenticator code. If it was not yours, someone knows your password.'
+    : `Since your previous sign-in, your password came with ${n} wrong authenticator codes. If they were not all yours, someone knows your password.`;
+}
+
+// codesAlert says what the recovery codes left call for: the words, the
+// link's words and how urgent it is, or null when nothing.
+function codesAlert(left, used) {
+  if (used && left === 0) return ['That was your last recovery code. Set up a new authenticator now: it makes new codes, and within ten minutes of signing in it asks for no code.', 'Set up a new authenticator', 'bad'];
+  if (used) return [`You signed in with a recovery code, and ${left === 1 ? '1 is' : left + ' are'} left. If your phone is lost, set up a new authenticator, which makes new codes too.`, 'Set up a new authenticator', 'warn'];
+  if (left === 0) return ['No recovery codes are left. If you lose your phone, only whoever runs the server can let you back in.', 'Make new codes', 'bad'];
+  if (left <= 3) return [`Only ${left === 1 ? '1 recovery code is' : left + ' recovery codes are'} left. Make new ones before they run out.`, 'Make new codes', 'warn'];
+  return null;
+}
+
+// showAccountAlerts marks what the admin's own sign-in needs: under each
+// page's heading, and on the rail beside the admin's name.
+function showAccountAlerts() {
+  const fails = state.codeFails || 0;
+  const codes = codesAlert(state.recoveryLeft || 0, Boolean(state.recoveryUsed));
+  $('alert-password').hidden = !fails;
+  $('alert-password-text').textContent = fails ? wrongCodesWords(fails) : '';
+  $('alert-codes').hidden = !codes;
+  $('alert-codes-text').textContent = codes ? codes[0] : '';
+  $('alert-codes-go').textContent = codes ? codes[1] : '';
+  $('alert-codes').dataset.kind = codes ? codes[2] : '';
+  const dot = $('rail-account-warn');
+  dot.hidden = !fails && !codes;
+  dot.dataset.kind = fails || (codes && codes[2] === 'bad') ? 'bad' : 'warn';
+  dot.title = fails ? 'Wrong codes came with your password' : codes ? 'Your recovery codes need you' : '';
+}
+
+// account draws the Account page: each way of signing in, with what it
+// needs now.
+function account() {
+  const fails = state.codeFails || 0;
+  const left = state.recoveryLeft || 0;
+  const used = Boolean(state.recoveryUsed);
+  notice($('page-account'), '');
+  $('acct-title').textContent = state.admin;
+  $('acct-password').toggleAttribute('data-attention', fails > 0);
+  $('acct-password-note').hidden = !fails;
+  $('acct-password-note').textContent = fails ? wrongCodesWords(fails) + ' Change it now.' : '';
+  $('acct-password-note').dataset.kind = 'bad';
+  $('acct-app').toggleAttribute('data-attention', used);
+  $('acct-app-note').hidden = !used;
+  $('acct-app-note').dataset.kind = left === 0 ? 'bad' : 'warn';
+  $('acct-app-note').textContent = !used ? '' : left === 0
+    ? 'That was your last recovery code. Set up a new authenticator now: within ten minutes of signing in it asks for no code.'
+    : 'You signed in with a recovery code. If your phone is lost, set up a new authenticator: it makes new recovery codes too.';
+  const kind = left === 0 ? 'bad' : left <= 3 ? 'warn' : 'good';
+  $('acct-codes').toggleAttribute('data-attention', left <= 3);
+  $('acct-pips').dataset.kind = kind;
+  $('acct-pips').replaceChildren(...Array.from({ length: 10 }, (_, i) => el('i', i < left ? { 'data-on': '' } : {})));
+  $('acct-left').textContent = `${left} of 10 left`;
+  $('acct-left').dataset.kind = kind;
+}
+
+// fresh sends a change to the admin's own sign-in. When the server wants
+// the password and a code first (428), it asks for them and sends the
+// change again. It returns null when the admin cancels.
+async function fresh(path, body) {
+  try {
+    return await api(path, body);
+  } catch (e) {
+    if (e.status !== 428) throw e;
+    if (!(await proveItIsYou())) return null;
+    return api(path, body);
+  }
+}
+
+// proveItIsYou asks for the password and a code, and is true once the
+// server took them.
+function proveItIsYou() {
+  const d = $('proof-dialog');
+  const form = $('proof-form');
+  form.reset();
+  codeMode(form, 'phone');
+  notice(d, '');
+  return new Promise((resolve) => {
+    d.onclose = () => {
+      form.reset();
+      codeMode(form, 'phone');
+      resolve(d.returnValue === 'yes');
+    };
+    d.returnValue = '';
+    d.showModal();
+    $('proof-password').focus();
+  });
+}
+
+// newAuthenticator shows a new authenticator key to add, a new one each
+// time it runs; nothing changes until a code from it is entered.
+async function newAuthenticator(why) {
+  const d = $('app-dialog');
+  try {
+    const res = await fresh('account/authenticator', {});
+    if (!res) return;
+    showKey('app', res);
+    clearCode($('app-totp'));
+    notice(d, why || '', why ? 'warn' : undefined);
+    if (!d.open) d.showModal();
+    $('app-totp').focus();
+  } catch (e) {
+    if (d.open) notice(d, e.message, 'bad'); else notice($('page-account'), e.message, 'bad');
+  }
+}
+
+// showNewCodes shows recovery codes that were just made, once, and says on
+// the Account page what changed.
+async function showNewCodes(codes, done, ended) {
+  await load();
+  const others = !ended ? '' : ended === 1 ? ' Another computer signed in as you was signed out.' : ` ${ended} other computers signed in as you were signed out.`;
+  notice($('page-account'), done + others, 'good');
+  if (!codes) return;
+  showCodes($('codes-list'), codes);
+  $('codes-dialog').showModal();
 }
 
 // ── This server: version and updates ────────────────────────────────────
@@ -269,13 +418,6 @@ function showUpdate(latest) {
   $('ov-update-text').textContent = latest ? `Mohur ${latest} is out.` : '';
 }
 
-// showSignInAlert tells the admin of wrong codes that came with their
-// password before this sign-in, for the session.
-function showSignInAlert(n) {
-  $('ov-signin-alert').hidden = !n;
-  $('ov-signin-alert-text').textContent = !n ? '' : (n === 1 ? 'Before you signed in, a wrong authenticator code came with your password. If it was not yours' : `Before you signed in, ${n} wrong authenticator codes in a row came with your password. If they were not all yours`) +
-    ', someone knows your password: ask whoever runs the server for a reset code (sudo mohurd reset-admin), sign out, and choose Forgot your password? to set a new one.';
-}
 
 function drawServer(u) {
   const page = $('page-server');
@@ -1146,10 +1288,84 @@ function wire() {
   fillCipher();
   $('signout').addEventListener('click', async () => {
     await api('signout', {}).catch(() => {});
+    for (const d of document.querySelectorAll('dialog[open]')) d.close();
     forgetSecrets();
     signin.reset();
     signinStep(1);
     await load();
+  });
+
+  // Account: each change goes to the server as it is; fresh() asks for the
+  // password and a code first when the server wants them. What a dialog
+  // showed or had typed in it goes when it closes.
+  $('proof-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const d = $('proof-dialog');
+    try {
+      await api('account/confirm', { password: $('proof-password').value, code: $('proof-code').value.trim() });
+      d.close('yes');
+    } catch (e) {
+      if (e.status === 401) return; // the session ended; the sign-in page says why
+      notice(d, e.message, 'bad');
+      clearCode($('proof-code'));
+      // After a wrong password, the next six digits would send it again.
+      const field = e.message.startsWith('That password') ? $('proof-password') : $('proof-code');
+      if (field.type === 'password') field.value = '';
+      field.focus();
+    }
+  });
+  $('password-dialog').addEventListener('close', () => $('password-form').reset());
+  $('app-dialog').addEventListener('close', forgetAccountKey);
+  $('codes-dialog').addEventListener('close', () => { $('codes-list').textContent = ''; });
+
+  $('acct-password-open').addEventListener('click', () => {
+    notice($('password-dialog'), '');
+    $('password-dialog').showModal();
+    $('password-new').focus();
+  });
+  $('password-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const d = $('password-dialog');
+    if ($('password-new').value !== $('password-again').value) {
+      notice(d, 'The two passwords differ. Type the new one again.', 'bad');
+      $('password-again').value = '';
+      $('password-again').focus();
+      return;
+    }
+    try {
+      const res = await fresh('account/password', { password: $('password-new').value });
+      if (!res) return;
+      d.close();
+      await showNewCodes(null, 'Your password is changed.', res.ended);
+    } catch (e) { notice(d, e.message, 'bad'); }
+  });
+
+  $('acct-app-open').addEventListener('click', () => newAuthenticator());
+  $('app-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const d = $('app-dialog');
+    try {
+      const res = await fresh('account/authenticator/finish', { totp: $('app-totp').value.trim() });
+      if (!res) return;
+      d.close();
+      await showNewCodes(res.recovery, 'Your new authenticator works. Delete the entry before it from your app.', res.ended);
+    } catch (e) {
+      if (e.again) {
+        await newAuthenticator(e.message);
+        return;
+      }
+      notice(d, e.message, 'bad');
+      clearCode($('app-totp'));
+      $('app-totp').focus();
+    }
+  });
+
+  $('acct-codes-open').addEventListener('click', async () => {
+    if (!(await confirmAction('Make new recovery codes?', 'The codes you have now stop working, used or not, and every other computer signed in as you is signed out.', 'Make new codes'))) return;
+    try {
+      const res = await fresh('account/recovery', {});
+      if (res) await showNewCodes(res.recovery, 'You have ten new recovery codes.', res.ended);
+    } catch (e) { notice($('page-account'), e.message, 'bad'); }
   });
 
   $('invite-open').addEventListener('click', () => openInvite());
