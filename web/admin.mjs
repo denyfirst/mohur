@@ -20,7 +20,11 @@ async function api(path, body) {
       await load();
       throw new Error(data.error || 'Sign in again.');
     }
-    if (!res.ok) throw new Error(data.error || 'Something went wrong. Try again.');
+    if (!res.ok) {
+      const e = new Error(data.error || 'Something went wrong. Try again.');
+      e.again = data.again === true;
+      throw e;
+    }
     return data;
   } finally {
     delete document.body.dataset.busy;
@@ -114,6 +118,55 @@ function codeMode(holder, mode) {
 function clearCode(field) {
   field.value = '';
   field.parentElement.dataset.filled = '0';
+}
+
+// showKey puts a new authenticator key on the setup or reset page, with its
+// QR code when the server could draw one, and on its own to type when not
+// (C112).
+function showKey(step, res) {
+  const qr = $(step + '-qr');
+  const rows = Array.isArray(res.qr) ? res.qr : [];
+  if (rows.length) drawQR(qr, rows); else qr.replaceChildren();
+  qr.toggleAttribute('hidden', !rows.length);
+  for (const el of $(step + '-details').querySelectorAll('[data-qr]')) el.hidden = !rows.length;
+  for (const el of $(step + '-details').querySelectorAll('[data-no-qr]')) el.hidden = rows.length > 0;
+  qr.parentElement.querySelector('.seed-label').textContent = rows.length ? 'Cannot scan it? Type this key:' : 'Type this key into your authenticator app:';
+  $(step + '-seed').textContent = res.seed.match(/.{1,4}/g).join(' ');
+}
+
+// backToCode shows a setup or reset step's code card again when the server
+// needs the code once more, keeping what was typed below (C121). The key
+// shown goes: a new one comes with the code.
+function backToCode(step) {
+  if (step === 'setup') setupCode = ''; else resetCode = '';
+  $(step + '-qr').replaceChildren();
+  $(step + '-seed').textContent = '';
+  clearCode($(step + '-totp'));
+  $(step + '-details').hidden = true;
+  $(step + '-code').hidden = false;
+  $(step + '-code-input').value = '';
+  $(step + '-code-input').focus();
+}
+
+// forgetSecrets empties what setup and a reset put on the page: the codes
+// entered, the new password, the authenticator key and its QR code, and the
+// recovery codes. It runs when either is done and on signing out, so none
+// of it stays in an open tab (C119, C180).
+function forgetSecrets() {
+  setupCode = '';
+  resetCode = '';
+  for (const f of ['setup-code-form', 'setup-form', 'reset-code-form', 'reset-form']) $(f).reset();
+  for (const step of ['setup', 'reset']) {
+    clearCode($(step + '-totp'));
+    $(step + '-qr').replaceChildren();
+    $(step + '-seed').textContent = '';
+    $(step + '-code').hidden = false;
+    $(step + '-details').hidden = true;
+  }
+  for (const id of ['recovery-list', 'reset-recovery-list']) $(id).textContent = '';
+  $('setup-recovery').hidden = true;
+  $('reset-recovery').hidden = true;
+  delete $('setup-server').dataset.touched;
 }
 
 function when(unix) {
@@ -935,8 +988,7 @@ function wire() {
     try {
       setupCode = $('setup-code-input').value.trim();
       const res = await api('setup/start', { code: setupCode });
-      drawQR($('setup-qr'), res.qr);
-      $('setup-seed').textContent = res.seed.match(/.{1,4}/g).join(' ');
+      showKey('setup', res);
       $('setup-code').hidden = true;
       $('setup-details').hidden = false;
       notice($('setup'), '');
@@ -944,12 +996,15 @@ function wire() {
     } catch (e) { notice($('setup'), e.message, 'bad'); }
   });
   $('setup-domain').addEventListener('input', () => {
-    const d = $('setup-domain').value.trim().toLowerCase();
+    const typed = $('setup-domain').value.trim().toLowerCase();
     // The name this page was opened at is the server's, when it is under the
-    // domain: its certificate is for that name.
+    // domain: its certificate is for that name. The two are compared as DNS
+    // has them, as the page's own name is (C163).
+    let d = typed;
+    try { d = typed ? new URL('https://' + typed).hostname : ''; } catch { d = typed; }
     const here = location.hostname;
-    const server = here === d || here.endsWith('.' + d) ? location.host : 'mohur.' + d;
-    if (!$('setup-server').dataset.touched) $('setup-server').value = d ? server : '';
+    const server = d && (here === d || here.endsWith('.' + d)) ? location.host : 'mohur.' + typed;
+    if (!$('setup-server').dataset.touched) $('setup-server').value = typed ? server : '';
   });
   $('setup-server').addEventListener('input', () => { $('setup-server').dataset.touched = '1'; });
   $('setup-form').addEventListener('submit', async (ev) => {
@@ -961,9 +1016,12 @@ function wire() {
       $('setup-recovery').hidden = false;
       showCodes($('recovery-list'), res.recovery);
       notice($('setup'), '');
-    } catch (e) { notice($('setup'), e.message, 'bad'); }
+    } catch (e) {
+      if (e.again) backToCode('setup');
+      notice($('setup'), e.message, 'bad');
+    }
   });
-  $('recovery-done').addEventListener('click', () => { history.replaceState(null, '', '/domain'); load(); });
+  $('recovery-done').addEventListener('click', () => { forgetSecrets(); history.replaceState(null, '', '/domain'); load(); });
 
   for (const field of document.querySelectorAll('.code-boxes > input')) {
     field.addEventListener('input', (ev) => {
@@ -1043,8 +1101,7 @@ function wire() {
       resetCode = $('reset-code-input').value.trim();
       const res = await api('reset/start', { code: resetCode });
       $('reset-user').value = res.admin;
-      drawQR($('reset-qr'), res.qr);
-      $('reset-seed').textContent = res.seed.match(/.{1,4}/g).join(' ');
+      showKey('reset', res);
       $('reset-code').hidden = true;
       $('reset-details').hidden = false;
       notice($('reset'), '');
@@ -1061,17 +1118,13 @@ function wire() {
       showCodes($('reset-recovery-list'), res.recovery);
       notice($('reset'), '');
     } catch (e) {
+      if (e.again) backToCode('reset');
       notice($('reset'), e.message, 'bad');
       clearCode($('reset-totp'));
     }
   });
   $('reset-done').addEventListener('click', () => {
-    resetCode = '';
-    for (const f of ['reset-code-form', 'reset-form']) $(f).reset();
-    clearCode($('reset-totp'));
-    $('reset-recovery-list').textContent = '';
-    $('reset-recovery').hidden = true;
-    $('reset-code').hidden = false;
+    forgetSecrets();
     history.replaceState(null, '', '/');
     load();
   });
@@ -1093,6 +1146,7 @@ function wire() {
   fillCipher();
   $('signout').addEventListener('click', async () => {
     await api('signout', {}).catch(() => {});
+    forgetSecrets();
     signin.reset();
     signinStep(1);
     await load();

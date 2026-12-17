@@ -112,7 +112,8 @@ one-time setup code. Open the server's name in a browser, such as
 `https://mohur.example.com/`, enter the code, and follow the page: your
 organization, your admin account and an authenticator app. Then the Domain
 page shows the one DNS record to add. Until setup is done,
-`sudo cat /var/lib/mohur/setup-code` shows the code again. It is never
+`sudo cat /var/lib/mohur/setup-code` shows the code again. A code works for
+24 hours, then the server puts a new one in its place. It is never
 written to the log, so log lines can be shared when asking for help. Nothing
 in the `~/mohur-V` folder is needed afterwards.
 

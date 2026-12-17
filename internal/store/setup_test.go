@@ -151,3 +151,73 @@ func TestCodesAreGroupedInFours(t *testing.T) {
 		}
 	}
 }
+
+// An expired setup code is replaced, so the file always holds one that works
+// until setup is done, without a restart (C84). Setup tells a code that no
+// longer works from a wrong authenticator code, so the page knows which to
+// ask for again (C121).
+func TestAnExpiredSetupCodeIsReplacedUntilSetupIsDone(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, filepath.Join(dir, "instance.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now()
+	s.SetClock(func() time.Time { return now })
+	fromFile := func() string { return NormalizeCode(strings.TrimSpace(readSetupCode(t, s))) }
+
+	// None yet: one is made.
+	if renewed, err := s.RenewSetupCode(); !renewed || err != nil {
+		t.Fatalf("no code: %v %v", renewed, err)
+	}
+	first := fromFile()
+	if !s.CheckSetupCode(first) {
+		t.Fatal("the code made does not work")
+	}
+	// Until it expires, it stays.
+	now = now.Add(SetupCodeLifetime - time.Second)
+	if renewed, err := s.RenewSetupCode(); renewed || err != nil || fromFile() != first {
+		t.Fatalf("a code that works was replaced: %v %v", renewed, err)
+	}
+	now = now.Add(time.Second)
+	if renewed, err := s.RenewSetupCode(); !renewed || err != nil {
+		t.Fatalf("an expired code: %v %v", renewed, err)
+	}
+	second := fromFile()
+	if second == first || s.CheckSetupCode(first) || !s.CheckSetupCode(second) {
+		t.Fatal("the expired code was not replaced by one that works")
+	}
+
+	seed := NewSeed()
+	in := Setup{Code: first, OrgName: "Alpha LLC", Domain: "alpha.e2e.test", Server: "mohur.alpha.e2e.test",
+		Username: "admin", Password: "a long enough password", Seed: seed, TOTP: TOTP(seed, now)}
+	if _, err := s.FinishSetup(in); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the expired code: %v", err)
+	}
+	in.Code = "AAAA-BBBB-CCCC-DDDD"
+	if _, err := s.FinishSetup(in); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a wrong code: %v", err)
+	}
+	in.Code, in.TOTP = second, TOTP(seed, now.Add(-10*time.Minute))
+	if _, err := s.FinishSetup(in); !errors.Is(err, ErrRefused) || errors.Is(err, ErrNotFound) {
+		t.Fatalf("a wrong authenticator code: %v", err)
+	}
+	if !s.CheckSetupCode(second) {
+		t.Fatal("a wrong authenticator code spent the setup code")
+	}
+	in.TOTP = TOTP(seed, now)
+	if _, err := s.FinishSetup(in); err != nil {
+		t.Fatal(err)
+	}
+
+	// Set up: nothing is made again, however long it waits.
+	now = now.Add(2 * SetupCodeLifetime)
+	if renewed, err := s.RenewSetupCode(); renewed || err != nil || readSetupCode(t, s) != "" {
+		t.Fatalf("a code after setup: %v %v", renewed, err)
+	}
+	in.TOTP = TOTP(seed, now)
+	if _, err := s.FinishSetup(in); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("setup again: %v", err)
+	}
+}

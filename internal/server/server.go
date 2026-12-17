@@ -40,7 +40,7 @@ type Server struct {
 	mu        sync.Mutex
 	admins    map[[32]byte]adminSession
 	clients   map[[32]byte]clientSession
-	setupSeed map[[32]byte]string // setup code hash -> seed offered
+	setupSeed map[[32]byte]pendingSeed // setup or reset code hash -> seed offered
 	waiters   map[string][]chan struct{}
 	limits    map[string]*window
 	retries   map[string]retry // partners whose held mail waits for its next try
@@ -101,7 +101,7 @@ type window struct {
 func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
-		setupSeed: map[[32]byte]string{}, waiters: map[string][]chan struct{}{},
+		setupSeed: map[[32]byte]pendingSeed{}, waiters: map[string][]chan struct{}{},
 		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
 	s.SetClock(time.Now)
 	s.setDirTimes(dirWait, dirTry)
@@ -214,6 +214,16 @@ func secureHeaders(h http.Handler) http.Handler {
 	})
 }
 
+// tidy is the ten-minute sweep: old data, ended sessions and offered keys go,
+// and an expired setup code is replaced.
+func (s *Server) tidy() {
+	if err := s.st.Sweep(); err != nil {
+		s.log.Warn("sweep failed", "err", err)
+	}
+	s.expireSessions()
+	s.renewSetupCode()
+}
+
 // Run starts background work: sweeping old data, re-checking partners and
 // trying again the mail held for partners that could not be reached.
 func (s *Server) Run(ctx context.Context) {
@@ -230,10 +240,7 @@ func (s *Server) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-sweep.C:
-			if err := s.st.Sweep(); err != nil {
-				s.log.Warn("sweep failed", "err", err)
-			}
-			s.expireSessions()
+			s.tidy()
 		case <-recheck.C:
 			s.recheckPartners(ctx, 0)
 		}
@@ -257,6 +264,11 @@ func (s *Server) expireSessions() {
 	for k, v := range s.nonces {
 		if now.After(v.expires) {
 			delete(s.nonces, k)
+		}
+	}
+	for k, v := range s.setupSeed {
+		if now.After(v.expires) {
+			delete(s.setupSeed, k)
 		}
 	}
 	for k, v := range s.limits {
@@ -542,6 +554,9 @@ func randomToken() (string, [32]byte) {
 // Problem is the JSON error body. Message is safe to show to a person.
 type Problem struct {
 	Error string `json:"error"`
+	// Again means the step needs its code entered again: the page asks for
+	// it and keeps the rest (C121).
+	Again bool `json:"again,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -552,6 +567,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func fail(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, Problem{Error: msg})
+}
+
+// failAgain refuses a step of setup or a reset that has to start again from
+// its code.
+func failAgain(w http.ResponseWriter, msg string) {
+	writeJSON(w, http.StatusForbidden, Problem{Error: msg, Again: true})
 }
 
 // readJSON decodes a bounded JSON body that must contain exactly one value of

@@ -357,6 +357,9 @@ const SetupCodeFile = "setup-code"
 // SetupCodePath is where NewSetupCode writes the code.
 func (s *Store) SetupCodePath() string { return filepath.Join(s.dir, SetupCodeFile) }
 
+// SetupCodeLifetime is how long a setup code works.
+const SetupCodeLifetime = 24 * time.Hour
+
 // NewSetupCode replaces any setup code with a new one valid for a day and
 // writes it to SetupCodePath. It is refused once an admin exists.
 func (s *Store) NewSetupCode() (string, error) {
@@ -365,7 +368,7 @@ func (s *Store) NewSetupCode() (string, error) {
 		if k, _ := tx.Bucket(bucketAdmins).Cursor().First(); k != nil {
 			return ErrRefused
 		}
-		return put(tx, bucketMeta, "setup", SetupCode{Hash: sha256.Sum256([]byte(code)), Expires: s.now().Add(24 * time.Hour).Unix()})
+		return put(tx, bucketMeta, "setup", SetupCode{Hash: sha256.Sum256([]byte(code)), Expires: s.now().Add(SetupCodeLifetime).Unix()})
 	})
 	if err != nil {
 		return "", err
@@ -374,6 +377,31 @@ func (s *Store) NewSetupCode() (string, error) {
 		return "", err
 	}
 	return code, nil
+}
+
+// RenewSetupCode replaces the setup code once it has expired, until setup is
+// done, and reports whether it did: the file then always holds a code that
+// works, without a restart (C84).
+func (s *Store) RenewSetupCode() (bool, error) {
+	stale := false
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		if k, _ := tx.Bucket(bucketAdmins).Cursor().First(); k != nil {
+			return nil
+		}
+		sc, err := get[SetupCode](tx, bucketMeta, "setup")
+		stale = err != nil || sc.Expires <= s.now().Unix()
+		return nil
+	})
+	if !stale {
+		return false, nil
+	}
+	switch _, err := s.NewSetupCode(); {
+	case errors.Is(err, ErrRefused):
+		return false, nil // set up meanwhile
+	case err != nil:
+		return false, err
+	}
+	return true, nil
 }
 
 // GroupCode splits a code into groups of four for reading and typing.

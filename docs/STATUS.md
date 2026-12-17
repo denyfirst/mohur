@@ -179,6 +179,15 @@
   slots, and a password replaced meanwhile does not sign in. Every sign-in
   is logged with where it came from, never with a name that is not an
   admin's, and wrong codes that came with the password show on Overview.
+  Setup and a reset keep the key they offer for an hour, in memory only;
+  after that, a restart or a code replaced meanwhile, the page asks for the
+  code again and keeps the rest, and a wrong authenticator code asks only
+  for another. The authenticator entry names the server and always fits a
+  QR code. An expired setup code is replaced within ten minutes, or at once
+  when the page meets it, and the log says where. Setup, a reset and
+  signing out leave no code, key or recovery code on the page. A server
+  name and an invite's domain with letters beyond ASCII are read as DNS
+  has them, and nothing that would read as another name is let in.
   The admin's colour scheme is kept with the account and the page is drawn
   in it; before sign-in the browser's copy draws it only when it is one
   cookie holding `light` or `dark`, and an unknown word, two cookies or

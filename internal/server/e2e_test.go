@@ -170,6 +170,13 @@ func (l *lab) client(jar http.CookieJar) *http.Client {
 
 // start runs a mohurd for domain, finishes setup and publishes its DNS record.
 func (l *lab) start(domain string) *org {
+	o := l.boot(domain)
+	o.setUp()
+	return o
+}
+
+// boot runs a mohurd for domain that is not set up yet.
+func (l *lab) boot(domain string) *org {
 	t := l.t
 	host := "mohur." + domain
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -300,7 +307,14 @@ func (l *lab) start(domain string) *org {
 
 	jar, _ := cookiejar.New(nil)
 	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", logs: logs, gate: gate, mailHits: mailHits, onMail: onMail, dirHits: dirHits, dirSlow: dirSlow, dirHold: dirHold}
-	code, err := st.NewSetupCode()
+	return o
+}
+
+// setUp finishes setup as an admin would and publishes the DNS record.
+func (o *org) setUp() {
+	t := o.lab.t
+	domain := o.domain
+	code, err := o.st.NewSetupCode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,8 +332,7 @@ func (l *lab) start(domain string) *org {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.dns.SetTXT("_mohur."+domain, proto.TXTValue(o.server, o.key))
-	return o
+	o.lab.dns.SetTXT("_mohur."+domain, proto.TXTValue(o.server, o.key))
 }
 
 func (o *org) url(path string) string { return "https://" + o.server + path }

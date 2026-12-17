@@ -120,10 +120,27 @@ func RandomCode(n int) string {
 // NewSeed returns a fresh authenticator seed.
 func NewSeed() string { return RandomCode(20) }
 
-// SeedURI is the authenticator key URI for a seed.
-func SeedURI(org, username, seed string) string {
-	label := strings.NewReplacer(":", "", "?", "", "&", "", "#", "", "/", "").Replace(org)
-	return "otpauth://totp/Mohur%20" + pathEscape(label) + ":" + pathEscape(username) + "?secret=" + seed + "&issuer=Mohur"
+// qrBytes is the most a QR code of the largest version drawn (10, level M)
+// holds.
+const qrBytes = 213
+
+// SeedURI is the authenticator key URI for a seed: its entry is Mohur and
+// account, the server's name. A server has one admin, so the name tells
+// one server's entry from another's (C124). The name is cut to what a QR
+// code holds, whatever it is (C112).
+func SeedURI(account, seed string) string {
+	head, tail := "otpauth://totp/Mohur:", "?secret="+seed+"&issuer=Mohur"
+	room := qrBytes - len(head) - len(tail)
+	var label strings.Builder
+	// Whole letters only: never half of one, or of its escape.
+	for _, r := range account {
+		e := pathEscape(string(r))
+		if label.Len()+len(e) > room {
+			break
+		}
+		label.WriteString(e)
+	}
+	return head + label.String() + tail
 }
 
 func pathEscape(s string) string {
@@ -234,7 +251,9 @@ type Setup struct {
 
 // FinishSetup creates the organization and the first admin in one
 // transaction, after checking the setup code and the first authenticator code,
-// and spends the setup code. It returns the admin's ten recovery codes.
+// and spends the setup code. It returns the admin's ten recovery codes, or
+// ErrNotFound when the setup code is spent, expired or replaced and
+// ErrRefused when the password or the authenticator code is not accepted.
 func (s *Store) FinishSetup(in Setup) ([]string, error) {
 	if !PasswordOK(in.Password) {
 		return nil, ErrRefused
@@ -261,12 +280,12 @@ func (s *Store) FinishSetup(in Setup) ([]string, error) {
 	o := Org{Name: in.OrgName, Domain: in.Domain, Server: in.Server, Pub: pub, Priv: s.seal("org", priv.Seed()), Created: now.Unix()}
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		if k, _ := tx.Bucket(bucketAdmins).Cursor().First(); k != nil {
-			return ErrRefused
+			return ErrNotFound
 		}
 		sc, err := get[SetupCode](tx, bucketMeta, "setup")
 		h := sha256.Sum256([]byte(in.Code))
 		if err != nil || sc.Expires <= now.Unix() || subtle.ConstantTimeCompare(h[:], sc.Hash[:]) != 1 {
-			return ErrRefused
+			return ErrNotFound
 		}
 		if err := tx.Bucket(bucketMeta).Delete([]byte("setup")); err != nil {
 			return err
