@@ -59,12 +59,7 @@ func TXTValue(server string, key ed25519.PublicKey) string {
 // ParseTXT reads the record for domain. Exactly one record must start with
 // v=mohur1; two would leave the choice to whoever answers DNS.
 func ParseTXT(records []string, domain string) (TXT, error) {
-	var found []string
-	for _, r := range records {
-		if r == "v=mohur1" || strings.HasPrefix(r, "v=mohur1 ") {
-			found = append(found, r)
-		}
-	}
+	found := MohurRecords(records)
 	if len(found) != 1 {
 		return TXT{}, ErrInvalid
 	}
@@ -98,6 +93,18 @@ func ParseTXT(records []string, domain string) (TXT, error) {
 		return TXT{}, ErrInvalid
 	}
 	return out, nil
+}
+
+// MohurRecords picks the TXT records that are Mohur's: those that start
+// v=mohur1. A name may hold other TXT records too.
+func MohurRecords(records []string) []string {
+	var found []string
+	for _, r := range records {
+		if r == "v=mohur1" || strings.HasPrefix(r, "v=mohur1 ") {
+			found = append(found, r)
+		}
+	}
+	return found
 }
 
 // DeviceCert is the organization's statement that a device belongs to a person.

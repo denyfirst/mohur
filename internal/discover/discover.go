@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,7 +24,10 @@ import (
 
 // Errors a person can act on. Every other failure is ErrUnreachable.
 var (
-	ErrNoRecord    = errors.New("the domain has no valid Mohur DNS record")
+	ErrNoRecord    = errors.New("the domain has no Mohur DNS record")
+	ErrRecords     = errors.New("the domain has more than one Mohur DNS record")
+	ErrBadRecord   = errors.New("the domain's Mohur DNS record cannot be read")
+	ErrLookup      = errors.New("DNS did not answer")
 	ErrUnreachable = errors.New("the organization's server could not be reached securely")
 	ErrMismatch    = errors.New("the server's signed details do not match the domain's DNS record")
 )
@@ -137,17 +141,39 @@ func (v *Verifier) TXT(ctx context.Context, domain string) (proto.TXT, error) {
 }
 
 // TXTAt reads and parses a _mohur record for domain kept under another
-// name, such as one a DNS provider put the domain on twice.
+// name, such as one a DNS provider put the domain on twice. Each way it can
+// fail has its own error, as each asks something else of the domain's admin
+// (C60).
 func (v *Verifier) TXTAt(ctx context.Context, name, domain string) (proto.TXT, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	records, err := v.resolver.LookupTXT(ctx, name)
 	if err != nil {
+		// Only DNS saying the name, or a TXT record under it, does not
+		// exist is no record. A failure, a timeout or a refusal says
+		// nothing of the record.
+		var de *net.DNSError
+		if errors.As(err, &de) && de.IsNotFound {
+			return proto.TXT{}, ErrNoRecord
+		}
+		return proto.TXT{}, ErrLookup
+	}
+	switch found := proto.MohurRecords(records); {
+	case len(found) > 1:
+		return proto.TXT{}, ErrRecords
+	case len(found) == 0:
+		// A value with v=mohur1 inside but not at its start is the record
+		// pasted with something around it, such as quotes.
+		for _, r := range records {
+			if strings.Contains(r, "v=mohur1") {
+				return proto.TXT{}, ErrBadRecord
+			}
+		}
 		return proto.TXT{}, ErrNoRecord
 	}
 	t, err := proto.ParseTXT(records, domain)
 	if err != nil {
-		return proto.TXT{}, ErrNoRecord
+		return proto.TXT{}, ErrBadRecord
 	}
 	return t, nil
 }
@@ -183,6 +209,12 @@ func (v *Verifier) Lookup(ctx context.Context, domain string) (proto.OrgDoc, err
 	if err != nil {
 		return proto.OrgDoc{}, err
 	}
+	return v.Verify(ctx, domain, t)
+}
+
+// Verify checks an organization against the record already read for its
+// domain: its server's signed document must name the same key.
+func (v *Verifier) Verify(ctx context.Context, domain string, t proto.TXT) (proto.OrgDoc, error) {
 	d, err := v.Document(ctx, t.Server)
 	if err != nil {
 		return proto.OrgDoc{}, err

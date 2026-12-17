@@ -177,7 +177,10 @@
   The Domain page offers the record's name for each zone the domain can be
   managed in, the registrable domain first; Check finds a record a provider
   put the domain on twice, says which name to type instead, and does not take
-  another organization's record there for this one's.
+  another organization's record there for this one's. Each way a record can
+  be wrong is told apart, on the Domain page and to a partner connecting: no
+  record, more than one, one that cannot be read, DNS that did not answer
+  (which keeps the mark), and another server answering at the name.
   The app's end-to-end test
   runs two real servers and two engines with libsignal: joining, contacts,
   messages and receipts, a 3 MB file, a restart, unread counts and their

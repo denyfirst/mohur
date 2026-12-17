@@ -1192,8 +1192,9 @@ function wire() {
       const res = await api('domain/check', {});
       state = await api('state');
       domain();
-      $('rail-domain-warn').hidden = res.ok;
-      notice($('page-domain'), res.ok ? 'Verified. Partners can find you now.' : res.problem, res.ok ? '' : 'bad');
+      // A check DNS gave no answer to changes nothing, the mark included.
+      $('rail-domain-warn').hidden = Boolean(state.org && state.org.dnsChecked);
+      notice($('page-domain'), res.ok ? 'Verified. Partners can find you now.' : res.problem, res.ok ? '' : res.unsure ? 'warn' : 'bad');
     } catch (e) { notice($('page-domain'), e.message, 'bad'); }
   });
 }
