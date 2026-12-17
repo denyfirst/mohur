@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -273,7 +274,7 @@ func TestRestorePutsTheCopyBackAndKeepsTheDatabaseItReplaced(t *testing.T) {
 	if err != nil || !bytes.Equal(got.Pub, org.Pub) {
 		t.Fatalf("the organization after the restore: %+v, %v", got, err)
 	}
-	if err := back.SignIn("admin", "a long enough admin password", "nothing"); err == nil {
+	if _, err := back.SignIn(context.Background(), "admin", "a long enough admin password", "nothing"); err == nil {
 		t.Fatal("a sign-in with a wrong code worked")
 	}
 	p, err := back.Person("aylin")

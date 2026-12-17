@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -74,7 +75,7 @@ func TestResetCodeLetsTheAdminBackInOnce(t *testing.T) {
 	if !s.CheckResetCode(code) {
 		t.Fatal("a refused attempt spent the code")
 	}
-	if err := s.SignIn("admin", oldPassword, oldRecovery[0]); err != nil {
+	if _, err := s.SignIn(context.Background(), "admin", oldPassword, oldRecovery[0]); err != nil {
 		t.Fatalf("old access before the reset: %v", err)
 	}
 
@@ -88,17 +89,17 @@ func TestResetCodeLetsTheAdminBackInOnce(t *testing.T) {
 	if _, err := s.ResetAdmin(in); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second use: %v", err)
 	}
-	if err := s.SignIn("admin", oldPassword, oldRecovery[1]); err == nil {
+	if _, err := s.SignIn(context.Background(), "admin", oldPassword, oldRecovery[1]); err == nil {
 		t.Fatal("the old password still works")
 	}
-	if err := s.SignIn("admin", newPassword, oldRecovery[2]); err == nil {
+	if _, err := s.SignIn(context.Background(), "admin", newPassword, oldRecovery[2]); err == nil {
 		t.Fatal("an old recovery code still works")
 	}
-	if err := s.SignIn("admin", newPassword, recovery[0]); err != nil {
+	if _, err := s.SignIn(context.Background(), "admin", newPassword, recovery[0]); err != nil {
 		t.Fatalf("new password and recovery code: %v", err)
 	}
 	now = now.Add(31 * time.Second)
-	if err := s.SignIn("admin", newPassword, TOTP(seed, now)); err != nil {
+	if _, err := s.SignIn(context.Background(), "admin", newPassword, TOTP(seed, now)); err != nil {
 		t.Fatalf("new password and authenticator: %v", err)
 	}
 }

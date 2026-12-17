@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -40,9 +41,15 @@ func sameOrigin(r *http.Request) bool {
 }
 
 func (s *Server) adminSession(r *http.Request) (string, bool) {
+	a, ok := s.session(r)
+	return a.username, ok
+}
+
+// session is the admin's session the request's cookie names.
+func (s *Server) session(r *http.Request) (adminSession, bool) {
 	c, err := r.Cookie(adminCookie)
 	if err != nil {
-		return "", false
+		return adminSession{}, false
 	}
 	h := sha256.Sum256([]byte(c.Value))
 	s.mu.Lock()
@@ -50,9 +57,9 @@ func (s *Server) adminSession(r *http.Request) (string, bool) {
 	a, ok := s.admins[h]
 	if !ok || s.now().After(a.expires) {
 		delete(s.admins, h)
-		return "", false
+		return adminSession{}, false
 	}
-	return a.username, true
+	return a, true
 }
 
 func (s *Server) admin(h func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
@@ -70,10 +77,11 @@ func (s *Server) admin(h func(http.ResponseWriter, *http.Request, string)) http.
 	}
 }
 
-func (s *Server) startAdminSession(w http.ResponseWriter, username string) {
+func (s *Server) startAdminSession(w http.ResponseWriter, a adminSession) {
 	token, h := randomToken()
+	a.expires = s.now().Add(AdminLifetime)
 	s.mu.Lock()
-	s.admins[h] = adminSession{username: username, expires: s.now().Add(AdminLifetime)}
+	s.admins[h] = a
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: adminCookie, Value: token, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(AdminLifetime.Seconds())})
 }
@@ -125,8 +133,12 @@ func (s *Server) adminState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"setup": !s.st.HasAdmin()}
-	if user, ok := s.adminSession(r); ok {
+	if a, ok := s.session(r); ok {
+		user := a.username
 		out["admin"] = user
+		if a.codeFails > 0 {
+			out["codeFails"] = a.codeFails
+		}
 		out["look"] = s.st.AdminLook(user)
 		out["recoveryLeft"] = s.st.RecoveryLeft(user)
 		out["openReports"] = s.openReports()
@@ -228,6 +240,10 @@ func (s *Server) setupFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	codes, err := s.st.FinishSetup(store.Setup{Code: code, OrgName: name, Domain: domain, Server: server, Username: user, Password: in.Password, Seed: seed, TOTP: strings.TrimSpace(in.TOTP)})
+	if errors.Is(err, store.ErrBusy) {
+		fail(w, http.StatusServiceUnavailable, "The server is busy with other sign-ins. Try again in a minute.")
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusForbidden, "The authenticator code was not accepted. Wait for a new code and try again.")
 		return
@@ -235,10 +251,12 @@ func (s *Server) setupFinish(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	delete(s.setupSeed, h)
 	s.mu.Unlock()
-	s.log.Info("setup finished", "domain", domain, "admin", user)
-	s.startAdminSession(w, user)
+	s.log.Info("setup finished", "domain", domain, "admin", user, "from", sourceHost(r))
+	s.startAdminSession(w, adminSession{username: user})
 	writeJSON(w, http.StatusOK, map[string]any{"recovery": codes})
 }
+
+const notAccepted = "The name, password or code was not accepted."
 
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -251,17 +269,81 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := strings.ToLower(strings.TrimSpace(in.Username))
-	err := s.st.SignIn(user, in.Password, strings.TrimSpace(in.Code))
-	if errors.Is(err, store.ErrMustReset) {
+	// Every sign-in goes into the log with where it came from (S20); the
+	// name only when it is an admin's, as anything else typed there may be
+	// a password.
+	who := "(not an admin)"
+	if s.st.IsAdmin(user) {
+		who = user
+	}
+	refused := func(why string) { s.log.Warn("admin sign-in refused", "admin", who, "from", sourceHost(r), "why", why) }
+	got, err := s.st.SignIn(r.Context(), user, in.Password, strings.TrimSpace(in.Code))
+	var wait *store.CodeWaitError
+	var off *store.ClockOffError
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrBusy):
+		refused("too many sign-ins being checked")
+		fail(w, http.StatusServiceUnavailable, "The server is busy with other sign-ins. Try again in a minute.")
+		return
+	case errors.Is(err, store.ErrMustReset):
+		refused("put back from a copy; a reset comes first")
 		fail(w, http.StatusUnauthorized, "This server was put back from a copy, and the password and authenticator in the copy may be ones replaced since. Sign in with a reset code: whoever runs the server makes one with sudo mohurd reset-admin, then choose Forgot your password?.")
 		return
-	}
-	if err != nil {
-		fail(w, http.StatusUnauthorized, "The name, password or code was not accepted.")
+	case errors.As(err, &wait):
+		refused("codes wait after wrong ones with the right password")
+		fail(w, http.StatusTooManyRequests, codeWaitWords(wait.Until.Sub(s.now())))
+		return
+	case errors.As(err, &off):
+		refused("a code for another time: a clock is off")
+		fail(w, http.StatusUnauthorized, clockOffWords(off.Off))
+		return
+	case errors.Is(err, store.ErrCodeUsed):
+		refused("a code that signed in already")
+		fail(w, http.StatusUnauthorized, "That code has signed in already. Wait for the next one, then enter it.")
+		return
+	case errors.Is(err, store.ErrWrongCode):
+		refused("a wrong code with the right password")
+		fail(w, http.StatusUnauthorized, notAccepted)
+		return
+	default:
+		refused("a wrong name or password")
+		fail(w, http.StatusUnauthorized, notAccepted)
 		return
 	}
-	s.startAdminSession(w, user)
+	if got.CodeFails > 0 {
+		s.log.Warn("admin signed in after wrong codes with the right password", "admin", user, "from", sourceHost(r), "wrongCodes", got.CodeFails)
+	} else {
+		s.log.Info("admin signed in", "admin", user, "from", sourceHost(r))
+	}
+	s.startAdminSession(w, adminSession{username: user, codeFails: got.CodeFails})
 	writeJSON(w, http.StatusOK, map[string]any{"admin": user})
+}
+
+// codeWaitWords says how long codes wait, to someone who gave the right
+// password: they are the admin, or someone who knows the admin's password.
+func codeWaitWords(left time.Duration) string {
+	n := max(int((left+time.Minute-1)/time.Minute), 1)
+	more := "1 more minute"
+	if n > 1 {
+		more = fmt.Sprintf("%d more minutes", n)
+	}
+	return "Too many wrong codes in a row came with this password, so codes are refused for " + more + ". If they were not all yours, someone knows your password: ask whoever runs the server for a reset code (sudo mohurd reset-admin), then choose Forgot your password? to set a new one."
+}
+
+// clockOffWords says that a code is the one for another time (C125). Phones
+// set their clocks themselves, so the server's is the likely one.
+func clockOffWords(off time.Duration) string {
+	n := max(int((off.Abs()+30*time.Second)/time.Minute), 1)
+	about := "about a minute"
+	if n > 1 {
+		about = fmt.Sprintf("about %d minutes", n)
+	}
+	when := "This code would be right " + about + " from now by this server's clock"
+	if off < 0 {
+		when = "This code was right " + about + " ago by this server's clock"
+	}
+	return when + ", so the server's clock and your authenticator's differ. Phones set their clocks themselves, so it is most likely the server's: on the server, timedatectl shows whether it keeps time, and sudo timedatectl set-ntp true makes it."
 }
 
 func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
@@ -341,6 +423,9 @@ func (s *Server) resetFinish(w http.ResponseWriter, r *http.Request) {
 	user := strings.ToLower(strings.TrimSpace(in.Username))
 	codes, err := s.st.ResetAdmin(store.Reset{Code: code, Username: user, Password: in.Password, Seed: seed, TOTP: strings.TrimSpace(in.TOTP)})
 	switch {
+	case errors.Is(err, store.ErrBusy):
+		fail(w, http.StatusServiceUnavailable, "The server is busy with other sign-ins. Try again in a minute.")
+		return
 	case errors.Is(err, store.ErrRefused):
 		fail(w, http.StatusForbidden, "The authenticator code was not accepted. Wait for a new code and try again.")
 		return
@@ -356,8 +441,8 @@ func (s *Server) resetFinish(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mu.Unlock()
-	s.log.Info("admin access reset", "admin", user)
-	s.startAdminSession(w, user)
+	s.log.Info("admin access reset", "admin", user, "from", sourceHost(r))
+	s.startAdminSession(w, adminSession{username: user})
 	writeJSON(w, http.StatusOK, map[string]any{"admin": user, "recovery": codes})
 }
 

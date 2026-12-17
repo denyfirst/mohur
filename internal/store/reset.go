@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
@@ -167,9 +168,12 @@ func (s *Store) ResetAdmin(in Reset) ([]string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	sum := passwordKey(in.Password, salt)
+	sum, err := s.passwordKey(context.Background(), in.Password, salt)
+	if err != nil {
+		return nil, err
+	}
 	codes, hashes := s.newRecovery(in.Username)
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err = s.db.Update(func(tx *bolt.Tx) error {
 		sp, err := spentCodes(tx)
 		if err != nil {
 			return err
@@ -185,7 +189,7 @@ func (s *Store) ResetAdmin(in Reset) ([]string, error) {
 		a.Salt, a.Sum = salt, sum
 		a.Seed = s.seal("admin/"+a.Username, []byte(in.Seed))
 		a.LastCounter, a.Recovery = counter, hashes
-		a.FactorWindow, a.FactorCount = 0, 0
+		a.CodeFails, a.CodeWait = 0, 0
 		a.MustReset = false
 		for k, until := range sp {
 			if until <= now.Unix() {

@@ -760,6 +760,22 @@ for an hour, once, at ten tries a minute, and only to set a new password,
 authenticator and recovery codes. Whoever can read the instance key can
 already open every sealed secret, so the code gives the operator nothing new.
 
+A wrong password changes nothing kept with the account, so only someone who
+knows the password can spend its code attempts; wrong passwords are limited
+per source address. After four wrong codes in a row with the right
+password, codes wait a minute, then twice as long each time up to an hour:
+about 35 guesses a day, so six digits take years to guess. A wait never
+outlasts its own length, even when the clock goes back. Only the right
+password hears why a code was refused: codes wait, the code is the one for
+another time so the clocks differ, or it signed in already. Anything else
+is "not accepted", the same as for an unknown name. The password's Argon2id
+runs outside any database transaction, two at a time, so sign-ins from
+anywhere can neither hold up mail nor take the server's memory. Every
+sign-in goes into the log with its source address, and the name only when
+it is an admin's. Wrong codes that came with the password are shown on
+Overview after the next sign-in, with what to do if they were not the
+admin's.
+
 ## Out of scope for the first version
 
 Groups, calls, guests, reactions, previews, history transfer, cloud backup,
