@@ -117,6 +117,10 @@
   version's requests says this server must update; the mark survives a
   restart and answers that show nothing, and goes once the partner signs as
   this version does; and the Partners page says since when mail waits.
+  A partner's clock is tested: how far off it is, read only from Mohur's
+  own answers with a time; a request too far out told why on every way in;
+  the app told why its message waits; and the page showing it until the
+  clocks agree.
   Partner access is tested
   end to end: no one crosses until both sides choose; a person who was not
   chosen cannot list, fetch keys of, send to or upload for the partner; a new

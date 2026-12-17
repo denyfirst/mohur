@@ -729,6 +729,11 @@ type partnerView struct {
 	// came; it is deleted QueueLifetime after that unless the partner takes
 	// it first.
 	HeldSince int64 `json:"heldSince,omitempty"`
+	// Clock is how far the partner's clock was from ours at its last answer,
+	// in seconds, when a minute or more; Now is our time then, so the page
+	// can tell which clock is off against the admin's computer (C162).
+	Clock int64 `json:"clock,omitempty"`
+	Now   int64 `json:"now,omitempty"`
 	// Owner is the domain a request's domain is registered under: Decline
 	// refuses its requests for a while.
 	Owner string `json:"owner,omitempty"`
@@ -778,6 +783,9 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 		}
 		if since, ok := s.st.HeldSince(c.Domain); ok {
 			v.HeldSince = since
+		}
+		if off, ok := s.clockOffBy(c.Domain); ok {
+			v.Clock, v.Now = off, s.now().Unix()
 		}
 		if k, err := proto.PublicKey(c.Key); err == nil {
 			v.SecurityCode = proto.Fingerprint(o.Key(), k)
@@ -897,6 +905,8 @@ func connectNote(d, state string, err error) string {
 		return notReached(d)
 	case partnerOlder(err):
 		return "Request saved. " + d + " runs an older version of Mohur. Ask its admin to update Mohur; the request goes once it has."
+	case clockOff(err):
+		return "Request saved. The clocks of this server and " + d + " differ by more than five minutes, so it refused the request. It goes once they agree; the Partners page says which clock is off."
 	case partnerNewer(err):
 		return "Request saved. " + d + " runs a newer version of Mohur that no longer takes this server's requests. Update Mohur on this server; the request goes once it has."
 	case requestsFull(err):

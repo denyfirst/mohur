@@ -55,6 +55,12 @@ the name points at the server and port 443 reaches it.
   domain can stay:
   `mohur.example.com. CAA 0 issue "letsencrypt.org; validationmethods=tls-alpn-01"`.
 - `curl` and `ssh-keygen` on the server, which Ubuntu has.
+- The server's clock kept right. Mohur servers refuse each other's requests
+  when their clocks differ by more than five minutes; time zones do not
+  matter. `timedatectl` should say `System clock synchronized: yes`; if it
+  does not, `sudo timedatectl set-ntp true` turns time synchronisation on.
+  On a virtual machine, check again after it was paused or restored: its
+  clock can be left behind.
 
 ## Install
 

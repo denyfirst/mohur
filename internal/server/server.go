@@ -54,6 +54,9 @@ type Server struct {
 	// owedNext is when each partner's owed notice is next tried, paying the
 	// partners whose notice is being sent now, and owedWork those tries.
 	owedNext map[string]retry
+	// clocks is how far each partner's clock is from ours, in seconds,
+	// where its last answer showed a minute or more (clockSeen).
+	clocks   map[string]int64
 	paying   map[string]bool
 	owedWork sync.WaitGroup
 	// dirs are the partners whose people are being read, or whose last read
@@ -96,7 +99,7 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]string{}, waiters: map[string][]chan struct{}{},
-		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, paying: map[string]bool{}, directory: time.Now().Unix()}
+		limits: map[string]*window{}, nonces: map[string]clientNonce{}, retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
 	s.SetClock(time.Now)
 	s.setDirTimes(dirWait, dirTry)
 	s.setChangedGap(changedGap)
@@ -180,14 +183,14 @@ func (s *Server) Handler() http.Handler {
 
 	// The paths keep v1: the version is in what is signed (proto.ContextFed)
 	// and in the Mohur-Fed header of every answer.
-	mux.HandleFunc("POST /fed/v1/connect", fedRoute(s.fedConnect))
-	mux.HandleFunc("POST /fed/v1/accept", fedRoute(s.fed(s.fedAccept)))
-	mux.HandleFunc("POST /fed/v1/disconnect", fedRoute(s.fed(s.fedDisconnect)))
-	mux.HandleFunc("GET /fed/v1/directory", fedRoute(s.fed(s.fedDirectory)))
-	mux.HandleFunc("GET /fed/v1/keys", fedRoute(s.fed(s.fedKeys)))
-	mux.HandleFunc("POST /fed/v1/deliver", fedRoute(s.fed(s.fedDeliver)))
-	mux.HandleFunc("POST /fed/v1/changed", fedRoute(s.fed(s.fedChanged)))
-	mux.HandleFunc("PUT /fed/v1/blobs/{id}", fedRoute(s.fedBlob))
+	mux.HandleFunc("POST /fed/v1/connect", s.fedRoute(s.fedConnect))
+	mux.HandleFunc("POST /fed/v1/accept", s.fedRoute(s.fed(s.fedAccept)))
+	mux.HandleFunc("POST /fed/v1/disconnect", s.fedRoute(s.fed(s.fedDisconnect)))
+	mux.HandleFunc("GET /fed/v1/directory", s.fedRoute(s.fed(s.fedDirectory)))
+	mux.HandleFunc("GET /fed/v1/keys", s.fedRoute(s.fed(s.fedKeys)))
+	mux.HandleFunc("POST /fed/v1/deliver", s.fedRoute(s.fed(s.fedDeliver)))
+	mux.HandleFunc("POST /fed/v1/changed", s.fedRoute(s.fed(s.fedChanged)))
+	mux.HandleFunc("PUT /fed/v1/blobs/{id}", s.fedRoute(s.fedBlob))
 
 	return secureHeaders(mux)
 }

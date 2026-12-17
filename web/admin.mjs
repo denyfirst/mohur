@@ -692,6 +692,29 @@ function versionLine(p, i) {
     el('div', { class: 'copy-field' }, el('output', { id }, p.updateWords), copyButton(id)))];
 }
 
+// clockLine says how far a partner's clock is from this server's, as its last
+// answer showed, and which one is likely wrong, against this computer's
+// clock. Times are Unix seconds, so time zones never count; only a clock that
+// is wrong does.
+function clockLine(p) {
+  if (!p.clock) return null;
+  const span = (s) => { const m = Math.max(1, Math.round(Math.abs(s) / 60)); return m === 1 ? 'a minute' : `${m} minutes`; };
+  const refused = Math.abs(p.clock) > 300;
+  // This server's clock against this computer's, and the partner's.
+  const here = p.now - Date.now() / 1000;
+  const there = here + p.clock;
+  const which = Math.abs(here) < 60
+    ? ` This server's clock agrees with this computer's, so ${p.name}'s is likely wrong: ask its admin to turn on time synchronisation.`
+    : Math.abs(there) < 60
+      ? ` ${p.name}'s clock agrees with this computer's, so this server's is likely ${span(here)} ${here > 0 ? 'fast' : 'slow'}: turn on time synchronisation here.`
+      : ' Check that time synchronisation runs on both servers.';
+  const head = refused
+    ? `The clocks of this server and ${p.name} differ by ${span(p.clock)}, so the two refuse each other's requests.`
+    : `${p.name}'s clock is ${span(p.clock)} ${p.clock > 0 ? 'ahead of' : 'behind'} this server's.`;
+  const what = refused ? ' Messages wait, at most 30 days.' : ' At more than five minutes the two servers refuse each other\'s requests.';
+  return el('span', { class: 'must-update' }, glyph('i-wait'), el('span', {}, el('strong', {}, head), what + which));
+}
+
 // heldLine says since when mail waits here for a partner and when the first
 // of it is deleted, once it has waited longer than a few tries.
 function heldLine(p) {
@@ -718,15 +741,16 @@ async function partners() {
   const order = { incoming: 0, 'key-changed': 1, connected: 3, outgoing: 4 };
   // Mail waiting a day or more needs the admin too, whatever the cause.
   const longHeld = (p) => p.heldSince > 0 && Date.now() / 1000 - p.heldSince >= 86400;
-  const rank = (p) => (p.state === 'connected' && (p.version || longHeld(p)) ? 2 : order[p.state]);
+  const rank = (p) => (p.state === 'connected' && (p.version || p.clock || longHeld(p)) ? 2 : order[p.state]);
   list.sort((a, b) => rank(a) - rank(b) || a.domain.localeCompare(b.domain));
   for (const [i, p] of list.entries()) {
     const version = versionLine(p, i);
-    const words = { older: ['Must update', 'warn'], newer: ['Update this server', 'warn'] }[p.version];
+    const clock = clockLine(p);
+    const words = Math.abs(p.clock || 0) > 300 ? ['Clock differs', 'warn'] : { older: ['Must update', 'warn'], newer: ['Update this server', 'warn'] }[p.version];
     const [word, kind] = words && p.state === 'connected' ? words : stateWords[p.state] || [p.state, 'none'];
     const side = el('div', { class: 'row-side' }, pill(word, kind));
     const li = el('li', { class: 'row' });
-    if (version.length || longHeld(p)) li.dataset.attention = '';
+    if (version.length || clock || longHeld(p)) li.dataset.attention = '';
     if (p.state === 'incoming') {
       li.dataset.attention = '';
       side.append(el('button', { type: 'button', class: 'small', onclick: () => accept(p) }, 'Accept'));
@@ -746,7 +770,7 @@ async function partners() {
       el('p', { class: 'help' }, 'Both admins see the same code. You do not need to compare it, but you can, on a call, for extra certainty.'),
       el('p', { class: 'code-groups' }, p.securityCode)) : null;
     li.append(el('span', { class: 'avatar org', 'aria-hidden': 'true' }, initials(p.name).slice(0, 1)),
-      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), ...version, heldLine(p), access), side);
+      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), ...version, clock, heldLine(p), access), side);
     if (details) li.append(details);
     ul.append(li);
   }

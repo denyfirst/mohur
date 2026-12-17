@@ -561,6 +561,22 @@ mail has waited here ten minutes shows since when, and the day the first of
 it is deleted unless the partner takes it; after a day it is listed with the
 partners that need the admin, whatever the cause.
 
+A request whose time is more than five minutes from the receiver's is
+refused with words that say the clocks differ, and every federation answer
+carries `Mohur-Time`, the receiver's Unix time as the request came. Times are
+Unix seconds, so time zones never count; only a clock that is wrong does,
+such as a virtual machine that slept or a server without time
+synchronisation. The sender compares that time with the one it signed: a
+partner a minute or more off is shown on the Partners page, with how far and
+which way, and logged once; past five minutes it is marked **Clock differs**,
+as the two servers then refuse each other's requests and mail waits, at most
+30 days. The page compares this server's time with the admin's computer to
+say which clock is likely wrong. The app hears why a first message waits.
+The difference is kept in memory and learned again from the next answer,
+which comes at the latest when an app reads its contacts. A partner's own
+requests that are too far out mark nothing: they are refused before any key
+is checked, so anyone could send them.
+
 A request from a domain with no connection is checked against the key kept
 when its connection ended here. Signed with it, and with a new nonce, it is
 answered 403 with `Mohur-Connection: none`: an older server takes the 403 as
