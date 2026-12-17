@@ -178,7 +178,7 @@ func announceSetup(w io.Writer, st *store.Store) error {
 	if _, err := st.NewSetupCode(); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(w, "\nMohur is not set up yet. Open this server in a browser and enter the one-time setup code. It works for 24 hours and once only, and only root can read it:\n\n    sudo cat %s\n\n", st.SetupCodePath())
+	_, err := fmt.Fprintf(w, "\nMohur is not set up yet. Open this server in a browser and enter the one-time setup code. It works once, for 24 hours, then a new one takes its place; only root can read it:\n\n    sudo cat %s\n\n", st.SetupCodePath())
 	return err
 }
 

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -181,15 +182,86 @@ func (s *Server) setupStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := store.NormalizeCode(in.Code)
-	if s.st.HasAdmin() || !s.st.CheckSetupCode(code) {
-		fail(w, http.StatusForbidden, "That setup code is not right. The install showed it; on the server, sudo cat "+s.st.SetupCodePath()+" shows it until setup is done.")
+	if s.st.HasAdmin() {
+		fail(w, http.StatusForbidden, setupDone)
+		return
+	}
+	if !s.st.CheckSetupCode(code) {
+		msg := "That setup code is not right. The install showed it; on the server, sudo cat " + s.st.SetupCodePath() + " shows it until setup is done."
+		if s.renewSetupCode() {
+			msg = "The setup code had expired, so the server made a new one, which works for 24 hours. On the server, sudo cat " + s.st.SetupCodePath() + " shows it."
+		}
+		fail(w, http.StatusForbidden, msg)
 		return
 	}
 	seed := store.NewSeed()
+	s.keepSeed(sha256.Sum256([]byte(code)), seed)
+	// Before setup, the name this page was opened at is the server's.
+	writeJSON(w, http.StatusOK, map[string]any{"seed": seed, "qr": qrRows(store.SeedURI(strings.ToLower(r.Host), seed))})
+}
+
+// setupDone answers a step of setup once an admin exists, as when setup was
+// finished in another tab.
+const setupDone = "Setup is done already. Sign in instead."
+
+// pendingSeed is an authenticator seed offered by setup or a reset, kept
+// until the step finishes or seedLifetime passes (C120).
+type pendingSeed struct {
+	seed    string
+	expires time.Time
+}
+
+// seedLifetime is how long an offered seed waits for its step to finish.
+const seedLifetime = time.Hour
+
+func (s *Server) keepSeed(slot [32]byte, seed string) {
 	s.mu.Lock()
-	s.setupSeed[sha256.Sum256([]byte(code))] = seed
-	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"seed": seed, "qr": qrRows(store.SeedURI("setup", "admin", seed))})
+	defer s.mu.Unlock()
+	s.setupSeed[slot] = pendingSeed{seed: seed, expires: s.now().Add(seedLifetime)}
+}
+
+// seedFor returns the seed offered under slot, or "" once it has expired.
+func (s *Server) seedFor(slot [32]byte) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.setupSeed[slot]
+	if !ok || s.now().After(p.expires) {
+		delete(s.setupSeed, slot)
+		return ""
+	}
+	return p.seed
+}
+
+// renewSetupCode replaces an expired setup code until setup is done, and
+// says where the new one is; the code itself never goes to the log (C84).
+func (s *Server) renewSetupCode() bool {
+	renewed, err := s.st.RenewSetupCode()
+	if err != nil {
+		s.log.Warn("the expired setup code could not be replaced", "err", err)
+		return false
+	}
+	if renewed {
+		s.log.Info("the setup code had expired, so a new one works for 24 hours; only root can read it", "show", "sudo cat "+s.st.SetupCodePath())
+	}
+	return renewed
+}
+
+// asciiServer writes a server name typed with letters beyond ASCII, such as
+// mohur.bücher.de, as DNS and certificates have it (C163). Anything that is
+// not a name is left for ServerName to refuse.
+func asciiServer(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	host, port, err := net.SplitHostPort(s)
+	if err != nil {
+		host, port = s, ""
+	}
+	if h, err := proto.Domain(host); err == nil {
+		host = h
+	}
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	return host
 }
 
 func (s *Server) setupFinish(w http.ResponseWriter, r *http.Request) {
@@ -217,7 +289,7 @@ func (s *Server) setupFinish(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Enter the organization's domain, such as example.com.")
 		return
 	}
-	server, err := proto.ServerName(strings.ToLower(strings.TrimSpace(in.Server)), domain)
+	server, err := proto.ServerName(asciiServer(in.Server), domain)
 	if err != nil {
 		fail(w, http.StatusBadRequest, "The server address must be the domain or a name under it, such as mohur."+domain+".")
 		return
@@ -231,21 +303,34 @@ func (s *Server) setupFinish(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Use a password of at least 15 characters.")
 		return
 	}
+	if s.st.HasAdmin() {
+		fail(w, http.StatusForbidden, setupDone)
+		return
+	}
 	h := sha256.Sum256([]byte(code))
-	s.mu.Lock()
-	seed := s.setupSeed[h]
-	s.mu.Unlock()
+	seed := s.seedFor(h)
 	if seed == "" {
-		fail(w, http.StatusForbidden, "Start again with the setup code.")
+		failAgain(w, "Enter the setup code again: the server restarted, or an hour passed since it was entered. What you typed is kept. The key shown next is new: add it to your authenticator app in place of the one before.")
 		return
 	}
 	codes, err := s.st.FinishSetup(store.Setup{Code: code, OrgName: name, Domain: domain, Server: server, Username: user, Password: in.Password, Seed: seed, TOTP: strings.TrimSpace(in.TOTP)})
-	if errors.Is(err, store.ErrBusy) {
+	switch {
+	case errors.Is(err, store.ErrBusy):
 		fail(w, http.StatusServiceUnavailable, "The server is busy with other sign-ins. Try again in a minute.")
 		return
-	}
-	if err != nil {
+	case errors.Is(err, store.ErrNotFound) && s.st.HasAdmin():
+		fail(w, http.StatusForbidden, setupDone)
+		return
+	case errors.Is(err, store.ErrNotFound):
+		s.renewSetupCode()
+		failAgain(w, "That setup code no longer works. On the server, sudo cat "+s.st.SetupCodePath()+" shows the one that does. Enter it to go on: what you typed is kept, and the key shown next is new.")
+		return
+	case errors.Is(err, store.ErrRefused):
 		fail(w, http.StatusForbidden, "The authenticator code was not accepted. Wait for a new code and try again.")
+		return
+	case err != nil:
+		s.log.Warn("setup could not be saved", "err", err)
+		fail(w, http.StatusInternalServerError, "Setup could not be saved. Try again.")
 		return
 	}
 	s.mu.Lock()
@@ -383,15 +468,13 @@ func (s *Server) resetStart(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, badResetCode)
 		return
 	}
-	label := "Mohur"
+	name := r.Host
 	if o, _, ok := s.org(); ok {
-		label = o.Name
+		name = o.Server
 	}
 	seed := store.NewSeed()
-	s.mu.Lock()
-	s.setupSeed[resetSlot(code)] = seed
-	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"admin": admin, "seed": seed, "qr": qrRows(store.SeedURI(label, admin, seed))})
+	s.keepSeed(resetSlot(code), seed)
+	writeJSON(w, http.StatusOK, map[string]any{"admin": admin, "seed": seed, "qr": qrRows(store.SeedURI(strings.ToLower(name), seed))})
 }
 
 // resetFinish sets the new password and authenticator, ends the admin's
@@ -413,11 +496,9 @@ func (s *Server) resetFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slot := resetSlot(code)
-	s.mu.Lock()
-	seed := s.setupSeed[slot]
-	s.mu.Unlock()
+	seed := s.seedFor(slot)
 	if seed == "" {
-		fail(w, http.StatusForbidden, "Start again with the reset code.")
+		failAgain(w, "Enter the reset code again: the server restarted, or an hour passed since it was entered. What you typed is kept. The key shown next is new: add it to your authenticator app in place of the one before.")
 		return
 	}
 	user := strings.ToLower(strings.TrimSpace(in.Username))
@@ -429,8 +510,12 @@ func (s *Server) resetFinish(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrRefused):
 		fail(w, http.StatusForbidden, "The authenticator code was not accepted. Wait for a new code and try again.")
 		return
+	case errors.Is(err, store.ErrNotFound):
+		failAgain(w, badResetCode)
+		return
 	case err != nil:
-		fail(w, http.StatusForbidden, badResetCode)
+		s.log.Warn("the reset could not be saved", "err", err)
+		fail(w, http.StatusInternalServerError, "The reset could not be saved. Try again.")
 		return
 	}
 	s.mu.Lock()

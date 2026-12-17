@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { domainToASCII } from 'node:url';
 import * as Signal from '@signalapp/libsignal-client';
 import { b64, unb64, sign, ContextSession, ContextLink, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber } from './proto.mjs';
 import { HttpError, Unreachable } from './net.mjs';
@@ -102,11 +103,14 @@ function reasonOf(e) {
 }
 
 // readCode reads an invite or a link code: the organization's domain, a
-// slash and the code, which is compared without case, spaces or dashes.
+// slash and the code, which is compared without case, spaces or dashes. A
+// domain told with letters beyond ASCII, such as bücher.de, is read as DNS
+// has it (C163).
 function readCode(text, wrong) {
-  const m = /^\s*([a-z0-9.-]+)\/([A-Za-z2-7 -]{16,64})\s*$/.exec(String(text || '').toLowerCase());
-  if (!m || !domainOK(m[1])) throw new Error(wrong);
-  return { domain: m[1], code: m[2].replace(/[\s-]/g, '').toUpperCase() };
+  const m = /^\s*([\p{L}\p{M}\p{N}.-]{1,253})\/([A-Za-z2-7 -]{16,64})\s*$/u.exec(String(text || ''));
+  const domain = m ? domainToASCII(m[1].toLowerCase()) : '';
+  if (!domainOK(domain)) throw new Error(wrong);
+  return { domain, code: m[2].replace(/[\s-]/g, '').toUpperCase() };
 }
 
 // deviceName is a computer's name as the window may show it: without control,

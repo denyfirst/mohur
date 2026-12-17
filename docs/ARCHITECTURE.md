@@ -776,6 +776,17 @@ it is an admin's. Wrong codes that came with the password are shown on
 Overview after the next sign-in, with what to do if they were not the
 admin's.
 
+Setup and a reset offer a new authenticator key, kept only in memory and
+for an hour; after a restart or the hour, the page asks for the code again
+and keeps everything else typed. The authenticator entry is "Mohur" and the
+server's name, cut to what a QR code holds; nothing of the organization is
+in it. A setup code works for 24 hours; until setup is done, the ten-minute
+sweep replaces an expired one and logs where it is, never the code. When
+setup or a reset is done, and on signing out, the page empties itself of
+the codes entered, the new password, the key and the recovery codes. A
+server name typed with letters beyond ASCII is kept as DNS has it, and the
+app reads an invite's or a link code's domain the same way.
+
 ## Out of scope for the first version
 
 Groups, calls, guests, reactions, previews, history transfer, cloud backup,

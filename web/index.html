@@ -69,7 +69,7 @@
       <input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="15" required>
       <p class="help">At least 15 characters. A few unrelated words work well.</p>
       <h2 class="step">Authenticator</h2>
-      <p class="help">Scan this with an authenticator app, then enter the six-digit code it shows.</p>
+      <p class="help"><span data-qr>Scan this with</span><span data-no-qr hidden>Add this key to</span> an authenticator app, then enter the six-digit code it shows.</p>
       <div class="qr-box"><svg id="setup-qr" class="qr" role="img" aria-label="Authenticator QR code"></svg><div class="seed-box"><span class="seed-label">Cannot scan it? Type this key:</span><output id="setup-seed" class="seed"></output></div></div>
       <label for="setup-totp">Six-digit code</label>
       <div class="code-boxes" data-filled="0"><input id="setup-totp" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" spellcheck="false" required><span></span><span></span><span></span><span></span><span></span><span></span></div>
@@ -150,7 +150,7 @@
       <input id="reset-password" name="password" type="password" autocomplete="new-password" minlength="15" required>
       <p class="help">At least 15 characters. A few unrelated words work well.</p>
       <h2 class="step">Authenticator</h2>
-      <p class="help">Scan this with your authenticator app, then enter the six-digit code it shows. The old entry for this server stops working; you can delete it.</p>
+      <p class="help"><span data-qr>Scan this with</span><span data-no-qr hidden>Add this key to</span> your authenticator app, then enter the six-digit code it shows. The old entry for this server stops working; you can delete it.</p>
       <div class="qr-box"><svg id="reset-qr" class="qr" role="img" aria-label="Authenticator QR code"></svg><div class="seed-box"><span class="seed-label">Cannot scan it? Type this key:</span><output id="reset-seed" class="seed"></output></div></div>
       <label for="reset-totp">Six-digit code</label>
       <div class="code-boxes" data-filled="0"><input id="reset-totp" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" spellcheck="false" required><span></span><span></span><span></span><span></span><span></span><span></span></div>

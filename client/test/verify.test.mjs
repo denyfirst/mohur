@@ -45,6 +45,24 @@ test('invites are read strictly', () => {
   }
 });
 
+test('a domain told with letters beyond ASCII is read as DNS has it, and nothing else is let in with it', () => {
+  for (const [typed, domain] of [
+    ['bücher.de/ABCD-EFGH-IJKL-MNOP', 'xn--bcher-kva.de'],
+    [' BÜCHER.DE/abcd efgh ijkl mnop ', 'xn--bcher-kva.de'],
+    ['xn--bcher-kva.de/ABCDEFGHIJKLMNOP', 'xn--bcher-kva.de'],
+    ['пример.рф/ABCDEFGHIJKLMNOP', 'xn--e1afmkfd.xn--p1ai'],
+  ]) {
+    assert.deepEqual(Engine.parseInvite(typed), { domain, code: 'ABCDEFGHIJKLMNOP' }, typed);
+    assert.deepEqual(Engine.parseLinkCode(typed), { domain, code: 'ABCDEFGHIJKLMNOP' }, typed);
+  }
+  // Characters that would read as another name, or as none, are refused.
+  for (const bad of ['bü cher.de/ABCDEFGHIJKLMNOP', 'exa\u200bmple.com/ABCDEFGHIJKLMNOP', 'ex%61mple.com/ABCDEFGHIJKLMNOP',
+    'example.com./ABCDEFGHIJKLMNOP', '-bad.de/ABCDEFGHIJKLMNOP', 'bücher/ABCDEFGHIJKLMNOP', 'a\u2024b.de/ABCDEFGHIJKLMNOP']) {
+    assert.throws(() => Engine.parseInvite(bad), /does not look like a Mohur invite/, bad);
+    assert.throws(() => Engine.parseLinkCode(bad), /does not look like a code from Mohur/, bad);
+  }
+});
+
 test('a device certificate counts only for numbers the Signal library takes, 1 to 127', () => {
   const alpha = org('alpha.example', 'mohur.alpha.example');
   const ik = b64(Buffer.concat([Buffer.from([5]), crypto.randomBytes(32)]));
