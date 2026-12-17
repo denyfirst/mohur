@@ -147,6 +147,14 @@ func (v *Verifier) TXT(ctx context.Context, domain string) (proto.TXT, error) {
 func (v *Verifier) TXTAt(ctx context.Context, name, domain string) (proto.TXT, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	// The name ends in a dot, so it is looked up only as written. Without
+	// it, a resolver with search domains, as most Linux servers have, tries
+	// the name with each one added once this lookup fails, and the answer
+	// for that other name, or its "no such name", would be taken as this
+	// domain's.
+	if !strings.HasSuffix(name, ".") {
+		name += "."
+	}
 	records, err := v.resolver.LookupTXT(ctx, name)
 	if err != nil {
 		// Only DNS saying the name, or a TXT record under it, does not
