@@ -235,11 +235,15 @@ recent 100 per person, and keeps them in the departure if the person leaves.
 When a removed device next signs in with its key, the server answers 410 with
 `erase`: its app deletes what it holds and says the device was removed, and
 when. This happens whatever the organization chose for people who leave, as a
-removed device is lost, stolen or replaced. Any other key gets the refusal it
-got before.
+removed device is lost, stolen or replaced.
 
 A person or a device number the server does not know at all, as after a
 restore from a copy made before they joined, gets 401 with `code: "unknown"`.
+So does every other sign-in that proves no key: a known device signed with
+another key, or a removed one that did not sign with the key it had. Each
+of them takes one signature check, against a key nobody holds when the
+server knows none, so no answer and no delay tells who has Mohur, or with
+how many devices.
 Nothing is proved by that answer, so the app only says so, signs in again
 only once a minute, and offers **Join again**, as a removed app does too. Join
 again sets what the app holds aside and shows the join screen, for a new
@@ -530,6 +534,12 @@ build the same bytes; there is no JSON canonicalization.
 | `mohur/left/v1` | address, name, day left (Unix seconds) | organization key |
 | `mohur/link/v1` | link id, address, new device's name, identity key, auth key | approving device's auth key |
 
+An app signs in by signing a challenge that keeps nothing on the server: its
+expiry, random bytes, and an HMAC over them, the person and the device, with
+a key the server makes when it starts. A challenge signs in once, within a
+minute; the ones that did are kept for two minutes, so the server holds
+only real sign-ins.
+
 Federation requests older than five minutes, or with a nonce already seen, are
 refused. Servers from before several devices per person signed under
 `mohur/fed/v1`. Such a request is answered with 503 and words that ask its
@@ -614,6 +624,17 @@ page and marks them handled. The admin can act from the People page (remove
 the person) or the Partners page (choose who writes with that partner, or
 disconnect). A person can send five reports a minute. A server keeps at most
 1,000 open reports, and handled ones go after 90 days.
+
+## Limits per source
+
+Requests anyone can send are limited per minute and per source: an IPv4
+address, or an IPv6 /64, which one host can fill with addresses. The log
+keeps the full address. The table of these limits holds at most 65,536
+sources, and a window leaves at the first request a minute after it
+started. While the table is full, a new source is refused, never let
+through unlimited, and the log says so once a minute. An app may try to
+sign in 600 times a minute from one source, as an office signs in from one
+address; a try costs an HMAC, a record read and one signature check.
 
 ## What servers learn
 

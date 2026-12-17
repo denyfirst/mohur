@@ -342,7 +342,14 @@
   and only within ten minutes, ends when cancelled or replaced, and is not
   made for a sixth device; only the device that showed it approves, and
   forged, misdirected and replayed approvals, known or removed keys, eleven
-  shapes of a bad request and every rate limit are refused. Each device gets
+  shapes of a bad request and every rate limit are refused. Limits per
+  source count an IPv4 address or an IPv6 /64, hold at most 65,536 sources
+  and then refuse a new one, and drop a window once its minute is over. An
+  app sign-in challenge keeps nothing on the server and signs in only the
+  device it was made for, once, within its minute; a hundred failed
+  sign-ins from one address leave the others there signing in, and every
+  sign-in that proves no key hears the same, whatever it named.
+  Each device gets
   and acknowledges only its own mail, from colleagues and partners, with
   files; a person's devices fetch files the person sent; a partner's mail for
   a device no longer listed is dropped. A removed device is signed out at

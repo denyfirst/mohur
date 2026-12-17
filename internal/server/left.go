@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/denyfirst/mohur/internal/proto"
@@ -72,23 +71,14 @@ func (s *Server) leftFor(username string, c store.Connection) bool {
 	return err == nil && slices.Contains(d.Partners, c.Domain)
 }
 
-// removedDevice answers a device a person had when they left, once it signs
-// the sign-in challenge with the key it had: each of them, and nothing else,
-// is told plainly that it was removed, and when. It reports false for any
-// other device.
-func (s *Server) removedDevice(w http.ResponseWriter, user, domain, address string, device uint32, nonce, sig string) bool {
-	d, err := s.st.Departure(user)
-	if err != nil {
-		return false
-	}
-	gone := d.GoneDevice(device)
-	if gone == nil || !goneSigned(gone, domain, address, device, nonce, sig) {
-		return false
-	}
+// tellLeft answers a device a person had when they left, once it signed the
+// sign-in challenge with the key it had: each of them, and nothing else, is
+// told plainly that it was removed, and when.
+func (s *Server) tellLeft(w http.ResponseWriter, d store.Departure, gone *store.GoneDevice) {
 	// A device taken from them before they left was told then, or is now.
 	if gone.Removed != 0 {
 		tellRemoved(w, gone)
-		return true
+		return
 	}
 	o, _, _ := s.org()
 	// The organization may have chosen, when it removed them, that this app
@@ -96,35 +86,15 @@ func (s *Server) removedDevice(w http.ResponseWriter, user, domain, address stri
 	if d.Erase {
 		writeJSON(w, http.StatusGone, map[string]any{"erase": true,
 			"error": o.Name + " removed you from Mohur on " + day(d.Left) + ". This app can no longer send or receive messages, and, as " + o.Name + " chose, it deleted your conversations from this computer."})
-		return true
+		return
 	}
 	fail(w, http.StatusGone, o.Name+" removed you from Mohur on "+day(d.Left)+". This app can no longer send or receive messages. Your conversations stay on this computer.")
-	return true
 }
 
-// removedOwnDevice answers a device taken from a person who is still here,
-// one at a time or with all of theirs for a new invite, once it signs the
-// sign-in challenge with the key it had. It reports false for any other
-// device.
-func (s *Server) removedOwnDevice(w http.ResponseWriter, p store.Person, domain, address string, device uint32, nonce, sig string) bool {
-	gone := p.Gone(device)
-	if gone == nil || !goneSigned(gone, domain, address, device, nonce, sig) {
-		return false
-	}
-	tellRemoved(w, gone)
-	return true
-}
-
-// goneSigned reports whether a removed device signed a sign-in challenge with
-// the key it had.
-func goneSigned(gone *store.GoneDevice, domain, address string, device uint32, nonce, sig string) bool {
-	auth, err := proto.PublicKey(gone.AuthKey)
-	return err == nil && proto.Verify(auth, sig, proto.ContextSession, domain, address, strconv.FormatUint(uint64(device), 10), nonce)
-}
-
-// tellRemoved tells a device taken from its person that it was. A removed
-// device is lost, stolen or replaced, so its app always deletes what it
-// holds, then shows these words.
+// tellRemoved tells a device taken from its person, one at a time or with
+// all of theirs for a new invite, that it was. A removed device is lost,
+// stolen or replaced, so its app always deletes what it holds, then shows
+// these words.
 func tellRemoved(w http.ResponseWriter, gone *store.GoneDevice) {
 	writeJSON(w, http.StatusGone, map[string]any{"erase": true,
 		"error": "This computer was removed from your Mohur account on " + day(gone.Removed) + ". This app can no longer send or receive messages, and it deleted your conversations from this computer."})

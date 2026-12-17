@@ -101,6 +101,14 @@ func TestAPartnersClockThatIsOffIsShownUntilItIsRight(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := "/api/v1/keys?address=" + kamran.address
+	// What the lab's setup set going between the two ends first: an answer
+	// beta gave before its clock moved would otherwise reach alpha after
+	// it, and say the clocks agree.
+	for _, o := range []*org{alpha, beta} {
+		o.srv.owedWork.Wait()
+		o.srv.heldWork.Wait()
+	}
+	quiet(t, alpha, beta)
 
 	// Seven minutes behind: refused, with why.
 	lag.Store(int64(-7 * time.Minute))
