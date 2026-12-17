@@ -75,6 +75,18 @@ type Server struct {
 	refreshes  map[string]*partnerRefresh
 	changedGap atomic.Int64
 	tellWork   sync.WaitGroup
+
+	// pace is how slowly a request may move (S21).
+	pace atomic.Pointer[pace]
+	// stopping closes when mohurd stops, so the inbox requests that wait
+	// answer at once; reqN counts the requests being handled, and reqClosed
+	// turns new ones away once Wait began (C82).
+	stopping  chan struct{}
+	stopOnce  sync.Once
+	reqMu     sync.Mutex
+	reqIdle   *sync.Cond
+	reqN      int
+	reqClosed bool
 }
 
 type adminSession struct {
@@ -106,6 +118,9 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]pendingSeed{}, waiters: map[string][]chan struct{}{},
 		limits: limiter{windows: map[string]*window{}}, retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
+	s.stopping = make(chan struct{})
+	s.reqIdle = sync.NewCond(&s.reqMu)
+	s.setPace(defaultPace)
 	if _, err := rand.Read(s.challengeKey[:]); err != nil {
 		panic("mohur: random source failed")
 	}
@@ -206,7 +221,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /fed/v1/changed", s.fedRoute(s.fed(s.fedChanged)))
 	mux.HandleFunc("PUT /fed/v1/blobs/{id}", s.fedRoute(s.fedBlob))
 
-	return secureHeaders(mux)
+	return s.tracked(s.paced(secureHeaders(mux)))
 }
 
 func secureHeaders(h http.Handler) http.Handler {
@@ -236,9 +251,16 @@ func (s *Server) tidy() {
 }
 
 // Run starts background work: sweeping old data, re-checking partners and
-// trying again the mail held for partners that could not be reached.
+// trying again the mail held for partners that could not be reached. Once
+// ctx ends, it returns when the held mail and owed notices being sent have
+// stopped (C82).
 func (s *Server) Run(ctx context.Context) {
-	go s.holdLoop(ctx)
+	held := make(chan struct{})
+	go func() {
+		defer close(held)
+		s.holdLoop(ctx)
+	}()
+	defer func() { <-held }()
 	sweep := time.NewTicker(10 * time.Minute)
 	// A restart starts the ticker again; partners not checked for as long are
 	// checked now.

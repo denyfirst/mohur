@@ -348,7 +348,16 @@
   app sign-in challenge keeps nothing on the server and signs in only the
   device it was made for, once, within its minute; a hundred failed
   sign-ins from one address leave the others there signing in, and every
-  sign-in that proves no key hears the same, whatever it named.
+  sign-in that proves no key hears the same, whatever it named. Over
+  HTTP/1.1 and HTTP/2, a body that trickles or stops is cut within its
+  grace, however large the reads, and an answer nobody takes is cut, while
+  a body or an answer that moves steadily goes in full past its grace, and
+  a request read in full may wait; a file that trickles in is cut and leaves
+  nothing on disk. Connections are limited in all, by source and, for
+  IPv6, by /48 once half are open; a refused one is closed at once. A stop
+  answers a waiting inbox at once, cuts what outlasts its grace, and waits
+  for every request, the work they started and the background work before
+  it returns.
   Each device gets
   and acknowledges only its own mail, from colleagues and partners, with
   files; a person's devices fetch files the person sent; a partner's mail for

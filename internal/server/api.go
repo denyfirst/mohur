@@ -840,6 +840,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request, c clientSession) 
 			case <-ch:
 			case <-time.After(25 * time.Second):
 			case <-r.Context().Done():
+			case <-s.stopping:
 			}
 			envs, err = s.st.Inbox(c.user, c.device, 100)
 		}
