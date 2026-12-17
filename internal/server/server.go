@@ -75,6 +75,9 @@ type Server struct {
 type adminSession struct {
 	username string
 	expires  time.Time
+	// codeFails is how many wrong codes came with the admin's password
+	// before this sign-in; the pages show it for the session.
+	codeFails int
 }
 
 type clientSession struct {
@@ -309,13 +312,18 @@ func (s *Server) recheckPartners(ctx context.Context, since time.Duration) {
 	}
 }
 
-// allow is a small per-source limit for unauthenticated requests.
-func (s *Server) allow(r *http.Request, bucket string, perMinute int) bool {
+// sourceHost is the address a request came from.
+func sourceHost(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		host = r.RemoteAddr
+		return r.RemoteAddr
 	}
-	key := bucket + "|" + host
+	return host
+}
+
+// allow is a small per-source limit for unauthenticated requests.
+func (s *Server) allow(r *http.Request, bucket string, perMinute int) bool {
+	key := bucket + "|" + sourceHost(r)
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()

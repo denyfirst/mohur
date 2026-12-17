@@ -168,6 +168,17 @@
   are a wrong authenticator code and an eleventh try in a minute; the old
   password, recovery codes and sessions stop working. The Linux install lab
   runs the command with sudo against the sandboxed service.
+  Admin sign-in is tested for what it gives away. Wrong passwords, however
+  many, spend none of the account's code attempts and are refused as an
+  unknown name is. After four wrong codes in a row with the right password,
+  codes wait a minute, then twice as long each time up to an hour, and a
+  wait takes neither the right code nor a recovery code. A clock that went
+  back cuts a wait to its own length. Only the right password hears that
+  codes wait, that a code is the one for another time, or that it was used
+  already. A password check waits outside the database for one of two
+  slots, and a password replaced meanwhile does not sign in. Every sign-in
+  is logged with where it came from, never with a name that is not an
+  admin's, and wrong codes that came with the password show on Overview.
   The admin's colour scheme is kept with the account and the page is drawn
   in it; before sign-in the browser's copy draws it only when it is one
   cookie holding `light` or `dark`, and an unknown word, two cookies or

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -156,7 +157,7 @@ func TestARestoreKeepsWhoAndWhatWasRemovedSince(t *testing.T) {
 		t.Fatalf("murad invited again: %+v, %v", p, err)
 	}
 	// An unchanged admin signs in as before.
-	if err := back.SignIn("admin", "a long enough admin password", "000000"); !errors.Is(err, ErrRefused) {
+	if _, err := back.SignIn(context.Background(), "admin", "a long enough admin password", "000000"); !errors.Is(err, ErrRefused) {
 		t.Fatalf("an unchanged admin after the restore: %v", err)
 	}
 }
@@ -310,11 +311,11 @@ func TestARestoreAsksTheAdminToResetWhenCredentialsChangedSince(t *testing.T) {
 	later := at.Add(time.Minute)
 	back.SetClock(func() time.Time { return later })
 	for _, try := range [][2]string{{oldPassword, recovery[0]}, {newPassword, TOTP(seed, later)}} {
-		if err := back.SignIn("admin", try[0], try[1]); !errors.Is(err, ErrMustReset) {
+		if _, err := back.SignIn(context.Background(), "admin", try[0], try[1]); !errors.Is(err, ErrMustReset) {
 			t.Fatalf("a sign-in after the restore: %v", err)
 		}
 	}
-	if err := back.SignIn("nobody", "x", "y"); !errors.Is(err, ErrMustReset) {
+	if _, err := back.SignIn(context.Background(), "nobody", "x", "y"); !errors.Is(err, ErrMustReset) {
 		t.Fatalf("any name after the restore: %v", err)
 	}
 	// The code spent since, and one made in an earlier minute, stay refused.
@@ -341,7 +342,7 @@ func TestARestoreAsksTheAdminToResetWhenCredentialsChangedSince(t *testing.T) {
 	if _, err := back.ResetAdmin(Reset{Code: code, Username: "admin", Password: newPassword, Seed: seed2, TOTP: TOTP(seed2, later)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := back.SignIn("admin", newPassword, TOTP(seed2, later.Add(30*time.Second))); err != nil {
+	if _, err := back.SignIn(context.Background(), "admin", newPassword, TOTP(seed2, later.Add(30*time.Second))); err != nil {
 		t.Fatalf("after the reset: %v", err)
 	}
 }
@@ -351,17 +352,17 @@ func TestARestoreKeepsRecoveryCodesSpentSince(t *testing.T) {
 	const password = "a long enough admin password"
 	s, keyFile, recovery := setUpAdmin(t, password)
 	copyPath := writeCopy(t, s)
-	if err := s.SignIn("admin", password, recovery[0]); err != nil {
+	if _, err := s.SignIn(context.Background(), "admin", password, recovery[0]); err != nil {
 		t.Fatal(err)
 	}
 	r, back := restoreOver(t, s, keyFile, copyPath, time.Now())
 	if r.AdminReset {
 		t.Fatalf("restored %+v", r)
 	}
-	if err := back.SignIn("admin", password, recovery[0]); !errors.Is(err, ErrRefused) {
+	if _, err := back.SignIn(context.Background(), "admin", password, recovery[0]); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a recovery code spent since works again: %v", err)
 	}
-	if err := back.SignIn("admin", password, recovery[1]); err != nil {
+	if _, err := back.SignIn(context.Background(), "admin", password, recovery[1]); err != nil {
 		t.Fatalf("an unspent recovery code: %v", err)
 	}
 }
@@ -453,7 +454,7 @@ func TestARestoreWithNothingToCompareMovesNumbersOn(t *testing.T) {
 					t.Fatalf("%s, new: %+v, %v", user, p, err)
 				}
 			}
-			if err := back.SignIn("admin", "a long enough admin password", "000000"); !errors.Is(err, ErrMustReset) {
+			if _, err := back.SignIn(context.Background(), "admin", "a long enough admin password", "000000"); !errors.Is(err, ErrMustReset) {
 				t.Fatalf("the admin after the restore: %v", err)
 			}
 			// elvin has no number left: no device joins for him.

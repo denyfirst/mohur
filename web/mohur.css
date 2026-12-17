@@ -497,6 +497,8 @@ button.look-button[aria-pressed="true"], button.look-button[aria-pressed="true"]
 .update-banner .go .glyph { width: 16px; height: 16px; transition: transform 0.15s; }
 .update-banner:hover { border-color: var(--warn); }
 .update-banner:hover .go .glyph { transform: translateX(3px); }
+.alert-banner { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 24px; padding: 14px 18px; font-weight: 600; line-height: 1.5; color: var(--ink); background: color-mix(in srgb, var(--bad) 7%, var(--card)); border: 1px solid color-mix(in srgb, var(--bad) 38%, var(--rule)); border-radius: var(--r-l); }
+.alert-banner > .glyph { flex: none; margin-top: 1px; color: var(--bad); }
 
 .getting-started { margin-bottom: 24px; }
 .section-head { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }

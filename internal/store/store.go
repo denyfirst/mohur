@@ -38,6 +38,8 @@ var (
 	ErrNoDevice = errors.New("no such device")
 	// ErrExists means a record with that id was stored meanwhile.
 	ErrExists = errors.New("already exists")
+	// ErrBusy means no password check could start in time.
+	ErrBusy = errors.New("busy")
 )
 
 var (
@@ -77,6 +79,8 @@ type Store struct {
 	// name or link can reach anything outside the folder.
 	blobs *os.Root
 	clock atomic.Pointer[func() time.Time]
+	// hashing holds a place for each password check running (hashSlots).
+	hashing chan struct{}
 }
 
 // Open opens or creates the database in dir, as a development build: it
@@ -173,7 +177,7 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	st := &Store{db: db, aead: aead, macKey: macKey, copyKey: sealing, resetKey: resetKey, dir: dir, blobs: blobs}
+	st := &Store{db: db, aead: aead, macKey: macKey, copyKey: sealing, resetKey: resetKey, dir: dir, blobs: blobs, hashing: make(chan struct{}, hashSlots)}
 	st.SetClock(time.Now)
 	// Nothing is being received before the server starts, so every file no
 	// record names goes.

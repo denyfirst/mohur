@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1" // #nosec G505 -- RFC 6238 fixes HMAC-SHA1 for authenticator apps; HMAC does not rely on SHA-1 collision resistance.
@@ -21,15 +22,18 @@ import (
 
 // Admin is a person who manages this server through its web pages.
 type Admin struct {
-	Username     string     `json:"username"`
-	Salt         []byte     `json:"salt"`
-	Sum          []byte     `json:"sum"`
-	Seed         []byte     `json:"seed"` // sealed authenticator seed
-	LastCounter  int64      `json:"lastCounter"`
-	Recovery     [][32]byte `json:"recovery"`
-	FactorWindow int64      `json:"factorWindow"`
-	FactorCount  int        `json:"factorCount"`
-	Created      int64      `json:"created"`
+	Username    string     `json:"username"`
+	Salt        []byte     `json:"salt"`
+	Sum         []byte     `json:"sum"`
+	Seed        []byte     `json:"seed"` // sealed authenticator seed
+	LastCounter int64      `json:"lastCounter"`
+	Recovery    [][32]byte `json:"recovery"`
+	// CodeFails counts the wrong codes in a row that came with the right
+	// password, and CodeWait is when codes are taken again after them, in
+	// Unix seconds. A wrong password counts nothing here (S18).
+	CodeFails int   `json:"codeFails,omitempty"`
+	CodeWait  int64 `json:"codeWait,omitempty"`
+	Created   int64 `json:"created"`
 	// Look is the colour scheme the admin picked: "light", "dark", or ""
 	// to follow the system.
 	Look string `json:"look,omitempty"`
@@ -82,10 +86,26 @@ func PasswordOK(p string) bool {
 	return utf8.ValidString(p) && len(p) <= 1024 && utf8.RuneCountInString(p) >= MinPassword
 }
 
+// hashSlots is how many password checks run at once. Each takes 64 MiB, and
+// sign-ins from anywhere must not take the server's memory (C172).
+const hashSlots = 2
+
+// hashWait is the longest a password check waits for a slot.
+const hashWait = 10 * time.Second
+
+// passwordKey is the key a password is kept as, made in a hashing slot.
 // Argon2id: 64 MiB, three passes, four lanes, 128-bit salt, 256-bit output,
 // the parameters Keybash uses.
-func passwordKey(password string, salt []byte) []byte {
-	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 4, 32)
+func (s *Store) passwordKey(ctx context.Context, password string, salt []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, hashWait)
+	defer cancel()
+	select {
+	case s.hashing <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ErrBusy
+	}
+	defer func() { <-s.hashing }()
+	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 4, 32), nil
 }
 
 // RandomCode returns n random bytes as unpadded base32 capitals.
@@ -134,19 +154,28 @@ func TOTP(seed string, now time.Time) string {
 	return hotp(key, uint64(now.Unix()/30)) // #nosec G115 -- time after 1970
 }
 
-// totpCounter checks a six-digit code against the previous, current and next
-// 30-second step, and returns the greatest matching step after last.
-func totpCounter(seed, code string, now time.Time, last int64) (int64, bool) {
+// totpKey checks that code is six digits and returns the seed's key.
+func totpKey(seed, code string) ([]byte, bool) {
 	if len(code) != 6 {
-		return 0, false
+		return nil, false
 	}
 	for _, c := range code {
 		if c < '0' || c > '9' {
-			return 0, false
+			return nil, false
 		}
 	}
 	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(seed)
 	if err != nil || len(key) != 20 {
+		return nil, false
+	}
+	return key, true
+}
+
+// totpCounter checks a six-digit code against the previous, current and next
+// 30-second step, and returns the greatest matching step after last.
+func totpCounter(seed, code string, now time.Time, last int64) (int64, bool) {
+	key, ok := totpKey(seed, code)
+	if !ok {
 		return 0, false
 	}
 	defer clear(key)
@@ -158,6 +187,29 @@ func totpCounter(seed, code string, now time.Time, last int64) (int64, bool) {
 		}
 	}
 	return matched, matched >= 0
+}
+
+// clockSteps is how far, in 30-second steps, a code is looked for when it is
+// not the code of now: ten minutes either way.
+const clockSteps = 20
+
+// totpOff returns how many steps from now's a code is the seed's, looking
+// up to clockSteps away beyond the three steps totpCounter takes.
+func totpOff(seed, code string, now time.Time) (int64, bool) {
+	key, ok := totpKey(seed, code)
+	if !ok {
+		return 0, false
+	}
+	defer clear(key)
+	cur := now.Unix() / 30
+	for d := int64(2); d <= clockSteps; d++ {
+		for _, c := range []int64{cur - d, cur + d} {
+			if c >= 0 && subtle.ConstantTimeCompare([]byte(hotp(key, uint64(c))), []byte(code)) == 1 { // #nosec G115 -- c >= 0
+				return c - cur, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // CheckSetupCode reports whether code is the current setup code.
@@ -200,7 +252,10 @@ func (s *Store) FinishSetup(in Setup) ([]string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	sum := passwordKey(in.Password, salt)
+	sum, err := s.passwordKey(context.Background(), in.Password, salt)
+	if err != nil {
+		return nil, err
+	}
 	codes, hashes := s.newRecovery(in.Username)
 	a := Admin{Username: in.Username, Salt: salt, Sum: sum, Seed: s.seal("admin/"+in.Username, []byte(in.Seed)), LastCounter: counter, Recovery: hashes, Created: now.Unix()}
 	o := Org{Name: in.OrgName, Domain: in.Domain, Server: in.Server, Pub: pub, Priv: s.seal("org", priv.Seed()), Created: now.Unix()}
@@ -251,69 +306,182 @@ func (s *Store) newRecovery(owner string) ([]string, [][32]byte) {
 	return codes, hashes
 }
 
-// SignIn checks a username, password and authenticator or recovery code.
-// Each admin has five code attempts a minute; failures are recorded too.
-func (s *Store) SignIn(username, password, code string) error {
-	now := s.now()
-	accepted := false
-	err := s.db.Update(func(tx *bolt.Tx) error {
+// Each refusal of a code is also ErrRefused, for callers that need not know
+// why.
+var (
+	// ErrWrongCode means the password was right and the code was not. The
+	// admin is told no more than for a wrong password.
+	ErrWrongCode = fmt.Errorf("%w: wrong code", ErrRefused)
+	// ErrCodeUsed means the code was right but has signed in already.
+	ErrCodeUsed = fmt.Errorf("%w: the code was used already", ErrRefused)
+)
+
+// CodeWaitError means codes are refused until Until, after wrong ones in a
+// row that came with the right password.
+type CodeWaitError struct{ Until time.Time }
+
+func (e *CodeWaitError) Error() string {
+	return "codes are refused until " + e.Until.UTC().Format(time.RFC3339)
+}
+
+func (e *CodeWaitError) Unwrap() error { return ErrRefused }
+
+// ClockOffError means the code is the authenticator's for a time Off from
+// the server's clock: one of the two clocks is wrong (C125).
+type ClockOffError struct{ Off time.Duration }
+
+func (e *ClockOffError) Error() string {
+	return "the code is " + e.Off.String() + " from the server's clock"
+}
+
+func (e *ClockOffError) Unwrap() error { return ErrRefused }
+
+// codeWait is how long codes wait after fails wrong ones in a row: not at
+// all for the first four, then a minute, twice as long each time after, up
+// to an hour. Guessing six digits then takes years (S20).
+func codeWait(fails int) time.Duration {
+	if fails < 5 {
+		return 0
+	}
+	return min(time.Minute<<min(fails-5, 6), time.Hour)
+}
+
+// codesWait returns how long codes still wait. A wait longer than its own
+// step is cut to the step, as the clock went back since it began (C95).
+func (a *Admin) codesWait(now time.Time) time.Duration {
+	step := codeWait(a.CodeFails)
+	left := time.Unix(a.CodeWait, 0).Sub(now)
+	if left > step {
+		a.CodeWait = now.Add(step).Unix()
+		return step
+	}
+	return max(left, 0)
+}
+
+// SignedIn is what an accepted sign-in has to tell the admin.
+type SignedIn struct {
+	// CodeFails is how many wrong codes came with the right password since
+	// the admin last signed in.
+	CodeFails int
+}
+
+// SignIn checks an admin's name, password and authenticator or recovery
+// code. The password is checked outside any transaction, in a hashing slot
+// (C172). A wrong password changes nothing kept with the account, so only
+// someone who knows the password can spend its code attempts (S18); after
+// four wrong codes in a row with it, codes wait (codeWait). Only an answer
+// to the right password says more than ErrRefused: ErrWrongCode,
+// ErrCodeUsed, *CodeWaitError or *ClockOffError.
+func (s *Store) SignIn(ctx context.Context, username, password, code string) (SignedIn, error) {
+	var a Admin
+	mustReset, known := false, false
+	err := s.db.View(func(tx *bolt.Tx) error {
 		// After a restore, no credential is checked until a reset, whatever
 		// the name: the copy's may be ones replaced or spent since.
 		admins, err := allAdmins(tx)
 		if err != nil {
 			return err
 		}
-		for _, a := range admins {
-			if a.MustReset {
-				_ = passwordKey(password, make([]byte, 16))
-				return ErrMustReset
-			}
+		for _, x := range admins {
+			mustReset = mustReset || x.MustReset
 		}
+		a, err = get[Admin](tx, bucketAdmins, username)
+		known = err == nil
+		return nil
+	})
+	if err != nil {
+		return SignedIn{}, err
+	}
+	salt := a.Salt
+	if mustReset || !known {
+		// The same work as a real check, so the time taken tells no names.
+		salt = make([]byte, 16)
+	}
+	sum, err := s.passwordKey(ctx, password, salt)
+	if err != nil {
+		return SignedIn{}, err
+	}
+	if mustReset {
+		return SignedIn{}, ErrMustReset
+	}
+	if !known || subtle.ConstantTimeCompare(sum, a.Sum) != 1 {
+		return SignedIn{}, ErrRefused
+	}
+
+	now := s.now()
+	var out SignedIn
+	var refusal error
+	err = s.db.Update(func(tx *bolt.Tx) error {
 		a, err := get[Admin](tx, bucketAdmins, username)
+		switch {
+		case err != nil || subtle.ConstantTimeCompare(sum, a.Sum) != 1:
+			// Reset since the password was checked.
+			refusal = ErrRefused
+			return nil
+		case a.MustReset:
+			refusal = ErrMustReset
+			return nil
+		}
+		if wait := a.codesWait(now); wait > 0 {
+			refusal = &CodeWaitError{Until: now.Add(wait)}
+			return put(tx, bucketAdmins, a.Username, a)
+		}
+		seed, err := s.open("admin/"+a.Username, a.Seed)
 		if err != nil {
-			// Spend the same work as a real check so timing does not reveal names.
-			_ = passwordKey(password, make([]byte, 16))
-			return ErrRefused
+			return err
 		}
-		if a.FactorWindow == 0 || now.Unix()-a.FactorWindow >= 60 {
-			a.FactorWindow, a.FactorCount = now.Unix(), 0
-		}
-		if a.FactorCount >= 5 {
-			return ErrRefused
-		}
-		a.FactorCount++
-		sum := passwordKey(password, a.Salt)
-		if subtle.ConstantTimeCompare(sum, a.Sum) == 1 {
-			seed, err := s.open("admin/"+a.Username, a.Seed)
-			if err != nil {
-				return err
-			}
-			if c, ok := totpCounter(string(seed), code, now, a.LastCounter); ok {
-				a.LastCounter, accepted = c, true
-			} else {
-				d := s.recoveryDigest(a.Username, strings.ToUpper(strings.ReplaceAll(code, "-", "")))
-				for i, h := range a.Recovery {
-					if subtle.ConstantTimeCompare(h[:], d[:]) == 1 {
-						a.Recovery = append(a.Recovery[:i], a.Recovery[i+1:]...)
-						accepted = true
-						break
-					}
+		accepted := false
+		if c, ok := totpCounter(string(seed), code, now, a.LastCounter); ok {
+			a.LastCounter, accepted = c, true
+		} else {
+			d := s.recoveryDigest(a.Username, strings.ToUpper(strings.ReplaceAll(code, "-", "")))
+			for i, h := range a.Recovery {
+				if subtle.ConstantTimeCompare(h[:], d[:]) == 1 {
+					a.Recovery = append(a.Recovery[:i], a.Recovery[i+1:]...)
+					accepted = true
+					break
 				}
 			}
-			if accepted {
-				a.FactorCount = 0
-			}
 		}
-		// Attempts are committed whether or not they succeed.
+		if accepted {
+			out.CodeFails = a.CodeFails
+			a.CodeFails, a.CodeWait = 0, 0
+			return put(tx, bucketAdmins, a.Username, a)
+		}
+		// Every wrong code counts, the ones explained below too.
+		a.CodeFails++
+		_, used := totpCounter(string(seed), code, now, -1)
+		off, near := totpOff(string(seed), code, now)
+		switch wait := codeWait(a.CodeFails); {
+		case wait > 0:
+			a.CodeWait = now.Add(wait).Unix()
+			refusal = &CodeWaitError{Until: now.Add(wait)}
+		case used:
+			refusal = ErrCodeUsed
+		case near:
+			refusal = &ClockOffError{Off: time.Duration(off) * 30 * time.Second}
+		default:
+			refusal = ErrWrongCode
+		}
 		return put(tx, bucketAdmins, a.Username, a)
 	})
 	if err != nil {
-		return err
+		return SignedIn{}, err
 	}
-	if !accepted {
-		return ErrRefused
+	if refusal != nil {
+		return SignedIn{}, refusal
 	}
-	return nil
+	return out, nil
+}
+
+// IsAdmin reports whether name is an admin's.
+func (s *Store) IsAdmin(name string) bool {
+	found := false
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		found = name != "" && tx.Bucket(bucketAdmins).Get([]byte(name)) != nil
+		return nil
+	})
+	return found
 }
 
 // RecoveryLeft returns how many recovery codes an admin has left.

@@ -183,6 +183,7 @@ async function load() {
   $('rail-domain-warn').hidden = Boolean(state.org && state.org.dnsChecked);
   openReports(state.openReports || 0);
   showUpdate(state.newerRelease || '');
+  showSignInAlert(state.codeFails || 0);
   await route();
 }
 
@@ -213,6 +214,14 @@ function showUpdate(latest) {
   $('rail-update').hidden = !latest;
   $('ov-update').hidden = !latest;
   $('ov-update-text').textContent = latest ? `Mohur ${latest} is out.` : '';
+}
+
+// showSignInAlert tells the admin of wrong codes that came with their
+// password before this sign-in, for the session.
+function showSignInAlert(n) {
+  $('ov-signin-alert').hidden = !n;
+  $('ov-signin-alert-text').textContent = !n ? '' : (n === 1 ? 'Before you signed in, a wrong authenticator code came with your password. If it was not yours' : `Before you signed in, ${n} wrong authenticator codes in a row came with your password. If they were not all yours`) +
+    ', someone knows your password: ask whoever runs the server for a reset code (sudo mohurd reset-admin), sign out, and choose Forgot your password? to set a new one.';
 }
 
 function drawServer(u) {

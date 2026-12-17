@@ -68,6 +68,10 @@ type org struct {
 	admin   *http.Client
 	key     ed25519.PublicKey
 	keyFile string // the instance key, for reset codes
+	// seed is the admin's authenticator seed from setup, and logs what the
+	// server wrote to its log.
+	seed string
+	logs *logBuffer
 	// gate makes the server unreachable or busy for everyone; mailHits
 	// counts the partners' messages and files that came to it, let in or not.
 	gate     *atomic.Int32
@@ -187,7 +191,8 @@ func (l *lab) start(domain string) *org {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(st, disc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	logs := &logBuffer{}
+	srv := New(st, disc, slog.New(slog.NewTextHandler(logs, nil)))
 	srv.setChangedGap(50 * time.Millisecond)
 	cert := l.cert(host)
 	gate, mailHits, onMail, h := new(atomic.Int32), new(atomic.Int64), new(atomic.Pointer[func(string)]), srv.Handler()
@@ -294,7 +299,7 @@ func (l *lab) start(domain string) *org {
 	t.Cleanup(func() { _ = hs.Close() })
 
 	jar, _ := cookiejar.New(nil)
-	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", gate: gate, mailHits: mailHits, onMail: onMail, dirHits: dirHits, dirSlow: dirSlow, dirHold: dirHold}
+	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", logs: logs, gate: gate, mailHits: mailHits, onMail: onMail, dirHits: dirHits, dirSlow: dirSlow, dirHold: dirHold}
 	code, err := st.NewSetupCode()
 	if err != nil {
 		t.Fatal(err)
@@ -305,6 +310,7 @@ func (l *lab) start(domain string) *org {
 	o.adminCall("setup/start", map[string]any{"code": code}, &start, 200)
 	o.adminCall("setup/finish", map[string]any{"code": code, "orgName": strings.ToUpper(domain[:1]) + domain[1:strings.Index(domain, ".")] + " LLC",
 		"domain": domain, "server": o.server, "username": "admin", "password": "correct horse battery staple", "totp": store.TOTP(start.Seed, time.Now())}, nil, 200)
+	o.seed = start.Seed
 
 	var doc proto.OrgDoc
 	o.get("/.well-known/mohur", &doc, 200)
@@ -317,6 +323,24 @@ func (l *lab) start(domain string) *org {
 }
 
 func (o *org) url(path string) string { return "https://" + o.server + path }
+
+// logBuffer keeps what a server logs, for tests to read.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func (o *org) adminCall(path string, in, out any, want int) {
 	o.lab.t.Helper()
