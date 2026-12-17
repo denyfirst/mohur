@@ -18,6 +18,9 @@ type Server struct {
 	mu   sync.RWMutex
 	a    map[string]net.IP
 	txt  map[string][]string
+	// fail are the names answered with a server failure, as a resolver
+	// gives when it cannot reach a domain's DNS servers.
+	fail map[string]bool
 }
 
 // Start listens on addr ("127.0.0.1:0" for any free port).
@@ -30,7 +33,7 @@ func Start(addr string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{conn: conn, a: map[string]net.IP{}, txt: map[string][]string{}}
+	s := &Server{conn: conn, a: map[string]net.IP{}, txt: map[string][]string{}, fail: map[string]bool{}}
 	go s.serve()
 	return s, nil
 }
@@ -59,6 +62,17 @@ func (s *Server) SetTXT(name string, values ...string) {
 		return
 	}
 	s.txt[key(name)] = values
+}
+
+// SetFail makes questions about a name fail with SERVFAIL, or answer again.
+func (s *Server) SetFail(name string, fail bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fail {
+		s.fail[key(name)] = true
+	} else {
+		delete(s.fail, key(name))
+	}
 }
 
 func (s *Server) serve() {
@@ -111,10 +125,16 @@ func (s *Server) answer(req []byte) []byte {
 	if _, ok := s.txt[name]; ok {
 		known = true
 	}
+	failed := s.fail[name]
 	s.mu.RUnlock()
-	if !found && !known {
-		// NXDOMAIN, so lookups fail fast instead of timing out.
-		b2 := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, Authoritative: true, RCode: dnsmessage.RCodeNameError, RecursionDesired: h.RecursionDesired, RecursionAvailable: true})
+	if failed || !found && !known {
+		// NXDOMAIN, so lookups fail fast instead of timing out; or the
+		// failure asked for.
+		rcode := dnsmessage.RCodeNameError
+		if failed {
+			rcode = dnsmessage.RCodeServerFailure
+		}
+		b2 := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, Authoritative: true, RCode: rcode, RecursionDesired: h.RecursionDesired, RecursionAvailable: true})
 		_ = b2.StartQuestions()
 		_ = b2.Question(q)
 		out, _ := b2.Finish()

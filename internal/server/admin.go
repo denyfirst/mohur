@@ -370,17 +370,30 @@ func (s *Server) domainCheck(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	name := "_mohur." + o.Domain
 	t, err := s.disc.TXT(ctx, o.Domain)
+	if errors.Is(err, discover.ErrLookup) {
+		s.dnsUnanswered(w, name)
+		return
+	}
 	if err != nil {
 		_ = s.st.MarkDNS(0)
-		problem := "No Mohur record was found at _mohur." + o.Domain + ". DNS changes can take a few minutes to appear."
-		// A provider that adds its zone to every name puts a full name
-		// there twice; say so, with the name to type instead.
-		for _, sn := range recordShort(o.Domain) {
-			at := "_mohur." + o.Domain + "." + sn.Zone
-			if _, err := s.disc.TXTAt(ctx, at, o.Domain); err == nil {
-				problem = "The record was added as " + at + ": your DNS provider adds " + sn.Zone + " to the name itself. Change its name to " + sn.Name + "."
-				break
+		var problem string
+		switch {
+		case errors.Is(err, discover.ErrRecords):
+			problem = "There is more than one Mohur record at " + name + ", so partners cannot tell which is yours. Keep only the record shown here and delete the others, such as one left from before Mohur was set up again."
+		case errors.Is(err, discover.ErrBadRecord):
+			problem = "The record at " + name + " is not as shown here, so partners cannot read it. Copy the record shown here into its value again, with nothing around it, such as quotes."
+		default:
+			problem = "No Mohur record was found at " + name + ". DNS changes can take a few minutes to appear."
+			// A provider that adds its zone to every name puts a full
+			// name there twice; say so, with the name to type instead.
+			for _, sn := range recordShort(o.Domain) {
+				at := name + "." + sn.Zone
+				if _, err := s.disc.TXTAt(ctx, at, o.Domain); err == nil {
+					problem = "The record was added as " + at + ": your DNS provider adds " + sn.Zone + " to the name itself. Change its name to " + sn.Name + "."
+					break
+				}
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "problem": problem})
@@ -391,14 +404,25 @@ func (s *Server) domainCheck(w http.ResponseWriter, r *http.Request, _ string) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "problem": "The record exists but does not match this server. Replace it with the record shown here."})
 		return
 	}
-	if _, err := s.disc.Lookup(ctx, o.Domain); err != nil {
+	if _, err := s.disc.Verify(ctx, o.Domain, t); err != nil {
 		_ = s.st.MarkDNS(0)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "problem": "The record is right, but https://" + o.Server + " could not be reached with a valid certificate."})
+		problem := "The record is right, but https://" + o.Server + " could not be reached with a valid certificate."
+		if errors.Is(err, discover.ErrMismatch) {
+			problem = "The record is right, but https://" + o.Server + " does not answer with this server's details. Check that " + strings.Split(o.Server, ":")[0] + " points at this server, and at nothing else."
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "problem": problem})
 		return
 	}
 	now := s.now().Unix()
 	_ = s.st.MarkDNS(now)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "checked": now})
+}
+
+// dnsUnanswered says the check could not be made: DNS gave no answer about
+// the record, which says nothing of it, so the domain keeps its mark (C113).
+func (s *Server) dnsUnanswered(w http.ResponseWriter, name string) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": false, "unsure": true,
+		"problem": "DNS did not answer about " + name + ", so nothing was checked and nothing changed. This server's DNS resolver or your domain's DNS servers failed; try again in a few minutes. If it keeps failing, partners cannot find you either: check your domain's DNS with its provider."})
 }
 
 type personView struct {
@@ -809,6 +833,12 @@ func discoverMessage(err error) string {
 	switch {
 	case errors.Is(err, discover.ErrNoRecord):
 		return "That domain has no Mohur DNS record yet. Its admin adds it on their Domain page."
+	case errors.Is(err, discover.ErrRecords):
+		return "That domain has more than one Mohur DNS record, so it cannot be trusted until its admin deletes all but one. Their Domain page says so."
+	case errors.Is(err, discover.ErrBadRecord):
+		return "That domain's Mohur DNS record cannot be read. Its admin checks it on their Domain page."
+	case errors.Is(err, discover.ErrLookup):
+		return "DNS did not answer about that domain, from this server's resolver or that domain's DNS servers. Try again in a few minutes."
 	case errors.Is(err, discover.ErrMismatch):
 		return "That domain's DNS record and its server do not agree, so it cannot be trusted. Ask its admin to check their Domain page."
 	default:

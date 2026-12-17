@@ -110,6 +110,13 @@ const (
 	// gateWall is a firewall in front of the server: it refuses federation
 	// with a page of its own, saying nothing of Mohur.
 	gateWall
+	// gateImpostor is another Mohur answering at this server's name, as one
+	// left running where the name still points: its signed details are not
+	// this organization's.
+	gateImpostor
+	// gateDocCut cuts off the organization's document only, so partners do
+	// not reach it while its admin pages still work.
+	gateDocCut
 )
 
 func newLab(t *testing.T) *lab {
@@ -257,6 +264,20 @@ func (l *lab) start(domain string) *org {
 				w.Header().Set(hFedMin, fedVersion)
 				fail(w, http.StatusForbidden, "Refused.")
 				return
+			}
+		case gateImpostor:
+			if r.URL.Path == "/.well-known/mohur" {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, r)
+				var d map[string]any
+				_ = json.Unmarshal(rec.Body.Bytes(), &d)
+				d["name"] = "Someone Else"
+				writeJSON(w, http.StatusOK, d)
+				return
+			}
+		case gateDocCut:
+			if r.URL.Path == "/.well-known/mohur" {
+				panic(http.ErrAbortHandler)
 			}
 		case gateWall:
 			if strings.HasPrefix(r.URL.Path, "/fed/") {
