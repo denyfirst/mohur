@@ -169,7 +169,7 @@ func TestAnAppSignInChallengeKeepsNothing(t *testing.T) {
 		t.Fatalf("50 challenges kept %d entries", after-before)
 	}
 
-	if challenge(aylin) == challenge(aylin) {
+	if one, two := challenge(aylin), challenge(aylin); one == two {
 		t.Fatal("two challenges in the same second were the same")
 	}
 	n := challenge(aylin)
