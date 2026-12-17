@@ -382,6 +382,9 @@ type SignedIn struct {
 	// CodeFails is how many wrong codes came with the right password since
 	// the admin last signed in.
 	CodeFails int
+	// Recovery means a recovery code was taken, not the authenticator's: the
+	// admin's phone may be lost (C114).
+	Recovery bool
 }
 
 // SignIn checks an admin's name, password and authenticator or recovery
@@ -457,7 +460,7 @@ func (s *Store) SignIn(ctx context.Context, username, password, code string) (Si
 			for i, h := range a.Recovery {
 				if subtle.ConstantTimeCompare(h[:], d[:]) == 1 {
 					a.Recovery = append(a.Recovery[:i], a.Recovery[i+1:]...)
-					accepted = true
+					accepted, out.Recovery = true, true
 					break
 				}
 			}

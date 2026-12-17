@@ -10,7 +10,9 @@
   admin sign-in
   with password and authenticator code, the code asked on a step of its own
   and all three checked together, an admin reset by the server's
-  operator (`mohurd reset-admin`) for a forgotten password, the domain record
+  operator (`mohurd reset-admin`) for a forgotten password, an Account page
+  where the signed-in admin changes the password, the authenticator and the
+  recovery codes, the domain record
   with its name as DNS providers want it typed, and its **Check**, which also
   says when a provider put the domain on the name twice,
   people and one-time invites, partners by domain (connect, accept, remove,
@@ -178,7 +180,17 @@
   already. A password check waits outside the database for one of two
   slots, and a password replaced meanwhile does not sign in. Every sign-in
   is logged with where it came from, never with a name that is not an
-  admin's, and wrong codes that came with the password show on Overview.
+  admin's, and wrong codes that came with the password show on every page
+  until the password changes.
+  The Account page is tested the same way. Its changes need the password
+  and a code proved in the last ten minutes, signing in included, and are
+  refused with 428 otherwise; an admin who signed in with the last recovery
+  code can still set up a new authenticator. A confirm counts wrong codes
+  and waits as a sign-in does, five wrong tries in a row end the session,
+  and cross-site, signed-out and malformed calls are refused. A new
+  authenticator takes only a code from its own key, kept an hour for its
+  session alone, and replaces the recovery codes; every change ends the
+  admin's other sessions, and no password goes into the log.
   Setup and a reset keep the key they offer for an hour, in memory only;
   after that, a restart or a code replaced meanwhile, the page asks for the
   code again and keeps the rest, and a wrong authenticator code asks only

@@ -32,6 +32,9 @@
   <symbol id="i-system" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2M12 19.2v2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M2.8 12h2M19.2 12h2M5.5 18.5l1.4-1.4M17.1 6.9l1.4-1.4"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1z"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4.5"/><path d="m11.2 12.3 8.3-8.3M15.8 7.7l2.4 2.4M13.6 9.9l1.8 1.8"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.2h3"/></symbol>
+  <symbol id="i-codes" viewBox="0 0 24 24"><rect x="4.5" y="3.5" width="15" height="17" rx="2.5"/><path d="M8 8.5h3M13 8.5h3M8 12h3M13 12h3M8 15.5h3M13 15.5h3"/></symbol>
 </svg>
 
 <!-- First start: one card in the middle of the page. -->
@@ -196,8 +199,10 @@
           </span>
         </div>
         <div class="account">
-          <span class="avatar" id="rail-admin-mono" aria-hidden="true"></span>
-          <span class="who-text"><strong id="rail-admin"></strong><span>Admin</span></span>
+          <a class="who" href="/account" data-link data-page="account">
+            <span class="avatar-wrap"><span class="avatar" id="rail-admin-mono" aria-hidden="true"></span><span class="dot-warn" id="rail-account-warn" hidden></span></span>
+            <span class="who-text"><strong id="rail-admin"></strong><span>Your account</span></span>
+          </a>
           <button type="button" class="ghost icon" id="signout" title="Sign out"><svg class="glyph" aria-hidden="true"><use href="#i-out"/></svg><span class="visually-hidden">Sign out</span></button>
         </div>
         <p class="colophon">by <span class="org"><span class="org-deny">deny</span>first<span class="brand-stop">.</span></span></p>
@@ -216,7 +221,11 @@
     </header>
     <p class="notice" role="status" data-notice></p>
     <a class="update-banner" href="/server" data-link id="ov-update" hidden><svg class="glyph" aria-hidden="true"><use href="#i-up"/></svg><span id="ov-update-text"></span><span class="go">How to update<svg class="glyph" aria-hidden="true"><use href="#i-arrow"/></svg></span></a>
-    <p class="alert-banner" id="ov-signin-alert" role="alert" hidden><svg class="glyph" aria-hidden="true"><use href="#i-shield"/></svg><span id="ov-signin-alert-text"></span></p>
+    <!-- What the admin's own sign-in needs; the script shows it under every page's heading but the Account page's (C114). -->
+    <div class="account-alerts" id="account-alerts">
+      <a class="alert-banner" href="/account" data-link id="alert-password" role="alert" hidden><svg class="glyph" aria-hidden="true"><use href="#i-shield"/></svg><span id="alert-password-text"></span><span class="go">Change password<svg class="glyph" aria-hidden="true"><use href="#i-arrow"/></svg></span></a>
+      <a class="warn-banner" href="/account" data-link id="alert-codes" hidden><svg class="glyph" aria-hidden="true"><use href="#i-codes"/></svg><span id="alert-codes-text"></span><span class="go"><span id="alert-codes-go"></span><svg class="glyph" aria-hidden="true"><use href="#i-arrow"/></svg></span></a>
+    </div>
     <section class="getting-started" id="ov-steps" data-done="0" aria-labelledby="ov-steps-title">
       <div class="section-head"><h2 id="ov-steps-title">Getting started</h2><span class="sub" id="ov-progress"></span></div>
       <div class="progress" aria-hidden="true"><span></span></div>
@@ -380,6 +389,32 @@
       </details>
     </section>
   </main>
+
+  <!-- The admin's own sign-in: password, authenticator and recovery codes (C114). -->
+  <main class="page" id="page-account" hidden>
+    <header class="page-head"><p class="eyebrow">Account</p><h1 id="acct-title"></h1><p class="hint">How you sign in to these pages. A change asks for your password and a code, unless you signed in less than ten minutes ago, and signs you out on every other computer.</p></header>
+    <p class="notice" role="status" data-notice></p>
+    <ul class="rows ways" aria-label="How you sign in">
+      <li class="row" id="acct-password">
+        <span class="way" aria-hidden="true"><svg class="glyph"><use href="#i-key"/></svg></span>
+        <div class="row-main"><strong>Password</strong><span class="sub">At least 15 characters. Change it whenever someone else may know it.</span></div>
+        <div class="row-side"><button type="button" class="secondary small" id="acct-password-open">Change</button></div>
+        <p class="row-note" id="acct-password-note" hidden></p>
+      </li>
+      <li class="row" id="acct-app">
+        <span class="way" aria-hidden="true"><svg class="glyph"><use href="#i-phone"/></svg></span>
+        <div class="row-main"><strong>Authenticator app</strong><span class="sub">Its Mohur entry shows the six-digit codes. Set it up again on a new phone, or when you lost yours.</span></div>
+        <div class="row-side"><button type="button" class="secondary small" id="acct-app-open">Set up again</button></div>
+        <p class="row-note" id="acct-app-note" hidden></p>
+      </li>
+      <li class="row" id="acct-codes">
+        <span class="way" aria-hidden="true"><svg class="glyph"><use href="#i-codes"/></svg></span>
+        <div class="row-main"><strong>Recovery codes</strong><span class="sub">Each signs you in once, in place of a code from the app.</span><span class="left-line"><span class="pips" id="acct-pips" aria-hidden="true"></span><span id="acct-left"></span></span></div>
+        <div class="row-side"><button type="button" class="secondary small" id="acct-codes-open">New codes</button></div>
+      </li>
+    </ul>
+    <p class="fine-print">Lost your phone and your recovery codes as well? Whoever runs the server can let you back in: <code>sudo mohurd reset-admin</code> makes a reset code for Forgot your password? on the sign-in page.</p>
+  </main>
 </div>
 
 <dialog id="invite-dialog" aria-labelledby="invite-title">
@@ -439,6 +474,62 @@
     <p class="notice" role="status" data-dialog-notice></p>
     <div class="actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit">Save</button></div>
   </form>
+</dialog>
+
+<!--
+  A change to the admin's own sign-in asks for the password and a code once
+  every ten minutes; signing in counts. Five wrong tries in a row sign out.
+-->
+<dialog id="proof-dialog" aria-labelledby="proof-title">
+  <form id="proof-form" method="dialog" data-code="phone">
+    <span class="step-icon" aria-hidden="true"><svg class="glyph"><use href="#i-shield"/></svg></span>
+    <h2 id="proof-title">Confirm it is you</h2>
+    <p class="hint">Changing how you sign in asks for your password and a code, once every ten minutes.</p>
+    <input name="username" autocomplete="username" hidden data-admin-name>
+    <label for="proof-password">Password</label>
+    <input id="proof-password" name="password" type="password" autocomplete="current-password" required>
+    <label for="proof-code"><span class="phone-words">Code from your authenticator app</span><span class="recovery-words">Recovery code</span></label>
+    <div class="code-boxes" data-filled="0"><input id="proof-code" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="24" autocapitalize="characters" spellcheck="false" required><span></span><span></span><span></span><span></span><span></span><span></span></div>
+    <p class="code-foot"><span class="phone-words">Phone not at hand?</span> <button type="button" class="link-button code-switch"><span class="phone-words">Use a recovery code</span><span class="recovery-words">Use the code from your app</span></button></p>
+    <p class="notice" role="status" data-dialog-notice></p>
+    <div class="actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit">Confirm</button></div>
+  </form>
+</dialog>
+
+<dialog id="password-dialog" aria-labelledby="password-title">
+  <form id="password-form" method="dialog">
+    <h2 id="password-title">Change your password</h2>
+    <p class="hint">You stay signed in here. Every other computer signed in as you is signed out.</p>
+    <input name="username" autocomplete="username" hidden data-admin-name>
+    <label for="password-new">New password</label>
+    <input id="password-new" name="password" type="password" autocomplete="new-password" minlength="15" required>
+    <p class="help">At least 15 characters. A few unrelated words work well.</p>
+    <label for="password-again">The new password again</label>
+    <input id="password-again" name="again" type="password" autocomplete="new-password" minlength="15" required>
+    <p class="notice" role="status" data-dialog-notice></p>
+    <div class="actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit">Change password</button></div>
+  </form>
+</dialog>
+
+<dialog id="app-dialog" aria-labelledby="app-title">
+  <form id="app-form" method="dialog">
+    <div id="app-details">
+      <h2 id="app-title">Set up a new authenticator</h2>
+      <p class="hint"><span data-qr>Scan this with</span><span data-no-qr hidden>Add this key to</span> your authenticator app, then enter the six-digit code the new entry shows. The entry you have now works until this is done; then delete it.</p>
+      <div class="qr-box"><svg id="app-qr" class="qr" role="img" aria-label="Authenticator QR code"></svg><div class="seed-box"><span class="seed-label">Cannot scan it? Type this key:</span><output id="app-seed" class="seed"></output></div></div>
+      <label for="app-totp">Six-digit code from the new entry</label>
+      <div class="code-boxes" data-filled="0"><input id="app-totp" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" spellcheck="false" required><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      <p class="notice" role="status" data-dialog-notice></p>
+      <div class="actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit">Use the new entry</button></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="codes-dialog" aria-labelledby="codes-title">
+  <h2 id="codes-title">Save your new recovery codes</h2>
+  <p class="hint">Each signs you in once if you lose your phone. Keep them somewhere safe, away from this computer. They are shown only now, and the codes before them no longer work.</p>
+  <output id="codes-list" class="codes"></output>
+  <div class="actions"><button type="button" class="secondary copy" data-copy="codes-list"><svg class="glyph" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button><button type="button" data-close>I saved them</button></div>
 </dialog>
 
 <dialog id="confirm-dialog" aria-labelledby="confirm-title">

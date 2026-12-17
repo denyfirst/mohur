@@ -208,8 +208,10 @@ installed, and then changes nothing.
 
 ## If the admin cannot sign in
 
-A forgotten password, or a lost phone together with the recovery codes: on the
-server, run
+A lost phone alone needs no help: sign in with a recovery code, then set up a
+new authenticator on the **Account** page, which also makes new recovery
+codes. A forgotten password, or a lost phone together with the recovery codes:
+on the server, run
 
 ```sh
 sudo mohurd reset-admin

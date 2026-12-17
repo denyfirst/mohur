@@ -76,8 +76,17 @@ type adminSession struct {
 	username string
 	expires  time.Time
 	// codeFails is how many wrong codes came with the admin's password
-	// before this sign-in; the pages show it for the session.
+	// before this sign-in or a confirm since; the pages show it until the
+	// password changes.
 	codeFails int
+	// fresh is until when the admin may change their own sign-in without
+	// confirming it is them: freshProof after signing in or a confirm.
+	fresh time.Time
+	// misses counts wrong confirms in a row; confirmMisses end the session.
+	misses int
+	// recovery means a recovery code opened or confirmed the session, so the
+	// admin's phone may be lost (C114).
+	recovery bool
 }
 
 type clientSession struct {
@@ -123,7 +132,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Admin pages: one document; the script shows the right view.
 	mux.HandleFunc("GET /{$}", s.page)
-	for _, p := range []string{"/people", "/partners", "/reports", "/domain", "/server", "/signin", "/setup", "/reset"} {
+	for _, p := range []string{"/people", "/partners", "/reports", "/domain", "/server", "/account", "/signin", "/setup", "/reset"} {
 		mux.HandleFunc("GET "+p, s.page)
 	}
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", web.Assets()))
@@ -160,6 +169,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/api/updates/daily", s.admin(s.updatesDaily))
 	mux.HandleFunc("GET /admin/api/backups", s.admin(s.backupsState))
 	mux.HandleFunc("POST /admin/api/look", s.admin(s.adminLook))
+	mux.HandleFunc("POST /admin/api/account/confirm", s.own(s.accountConfirm))
+	mux.HandleFunc("POST /admin/api/account/password", s.fresh(s.accountPassword))
+	mux.HandleFunc("POST /admin/api/account/authenticator", s.fresh(s.accountAuthenticator))
+	mux.HandleFunc("POST /admin/api/account/authenticator/finish", s.fresh(s.accountAuthenticatorFinish))
+	mux.HandleFunc("POST /admin/api/account/recovery", s.fresh(s.accountRecovery))
 
 	mux.HandleFunc("POST /api/v1/join", s.join)
 	mux.HandleFunc("POST /api/v1/session/challenge", s.sessionChallenge)

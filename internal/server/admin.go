@@ -48,9 +48,15 @@ func (s *Server) adminSession(r *http.Request) (string, bool) {
 
 // session is the admin's session the request's cookie names.
 func (s *Server) session(r *http.Request) (adminSession, bool) {
+	_, a, ok := s.sessionKey(r)
+	return a, ok
+}
+
+// sessionKey is session with the key the session is kept under.
+func (s *Server) sessionKey(r *http.Request) ([32]byte, adminSession, bool) {
 	c, err := r.Cookie(adminCookie)
 	if err != nil {
-		return adminSession{}, false
+		return [32]byte{}, adminSession{}, false
 	}
 	h := sha256.Sum256([]byte(c.Value))
 	s.mu.Lock()
@@ -58,9 +64,9 @@ func (s *Server) session(r *http.Request) (adminSession, bool) {
 	a, ok := s.admins[h]
 	if !ok || s.now().After(a.expires) {
 		delete(s.admins, h)
-		return adminSession{}, false
+		return [32]byte{}, adminSession{}, false
 	}
-	return a, true
+	return h, a, true
 }
 
 func (s *Server) admin(h func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
@@ -78,9 +84,12 @@ func (s *Server) admin(h func(http.ResponseWriter, *http.Request, string)) http.
 	}
 }
 
+// startAdminSession signs a browser in. Signing in proved the password and
+// a code, so it counts as a confirm for freshProof.
 func (s *Server) startAdminSession(w http.ResponseWriter, a adminSession) {
 	token, h := randomToken()
 	a.expires = s.now().Add(AdminLifetime)
+	a.fresh = s.now().Add(freshProof)
 	s.mu.Lock()
 	s.admins[h] = a
 	s.mu.Unlock()
@@ -139,6 +148,9 @@ func (s *Server) adminState(w http.ResponseWriter, r *http.Request) {
 		out["admin"] = user
 		if a.codeFails > 0 {
 			out["codeFails"] = a.codeFails
+		}
+		if a.recovery {
+			out["recoveryUsed"] = true
 		}
 		out["look"] = s.st.AdminLook(user)
 		out["recoveryLeft"] = s.st.RecoveryLeft(user)
@@ -397,23 +409,18 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if got.CodeFails > 0 {
-		s.log.Warn("admin signed in after wrong codes with the right password", "admin", user, "from", sourceHost(r), "wrongCodes", got.CodeFails)
+		s.log.Warn("admin signed in after wrong codes with the right password", "admin", user, "from", sourceHost(r), "wrongCodes", got.CodeFails, "recoveryCode", got.Recovery)
 	} else {
-		s.log.Info("admin signed in", "admin", user, "from", sourceHost(r))
+		s.log.Info("admin signed in", "admin", user, "from", sourceHost(r), "recoveryCode", got.Recovery)
 	}
-	s.startAdminSession(w, adminSession{username: user, codeFails: got.CodeFails})
+	s.startAdminSession(w, adminSession{username: user, codeFails: got.CodeFails, recovery: got.Recovery})
 	writeJSON(w, http.StatusOK, map[string]any{"admin": user})
 }
 
 // codeWaitWords says how long codes wait, to someone who gave the right
 // password: they are the admin, or someone who knows the admin's password.
 func codeWaitWords(left time.Duration) string {
-	n := max(int((left+time.Minute-1)/time.Minute), 1)
-	more := "1 more minute"
-	if n > 1 {
-		more = fmt.Sprintf("%d more minutes", n)
-	}
-	return "Too many wrong codes in a row came with this password, so codes are refused for " + more + ". If they were not all yours, someone knows your password: ask whoever runs the server for a reset code (sudo mohurd reset-admin), then choose Forgot your password? to set a new one."
+	return "Too many wrong codes in a row came with this password, so codes are refused for " + minutesMore(left) + ". If they were not all yours, someone knows your password: once you are signed in, change it on the Account page. Or ask whoever runs the server for a reset code (sudo mohurd reset-admin), then choose Forgot your password? to set a new one."
 }
 
 // clockOffWords says that a code is the one for another time (C125). Phones
