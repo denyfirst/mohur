@@ -43,6 +43,7 @@ type Server struct {
 	setupSeed map[[32]byte]pendingSeed // setup or reset code hash -> seed offered
 	waiters   map[string][]chan struct{}
 	limits    limiter
+	spends    limiter          // one-time prekey budgets
 	retries   map[string]retry // partners whose held mail waits for its next try
 	serving   map[string]bool  // partners whose held mail is being sent now
 	// challengeKey makes and checks app sign-in challenges; signedNow and
@@ -121,7 +122,7 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]pendingSeed{}, waiters: map[string][]chan struct{}{},
-		limits: limiter{windows: map[string]*window{}}, retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
+		limits: limiter{windows: map[string]*window{}}, spends: newSpends(), retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
 	s.stopping = make(chan struct{})
 	s.olderBy = map[string]bool{}
 	s.reqIdle = sync.NewCond(&s.reqMu)
@@ -305,6 +306,7 @@ func (s *Server) expireSessions() {
 		}
 	}
 	s.limits.drop(now)
+	s.spends.drop(now)
 	for k, r := range s.refreshes {
 		if !r.running && time.Since(r.began) > time.Duration(s.changedGap.Load()) {
 			delete(s.refreshes, k)

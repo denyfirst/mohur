@@ -199,11 +199,12 @@ func TestEachDeviceHasItsOwnKeysAndMail(t *testing.T) {
 	}
 
 	// A bundle for each, oldest first, each spending one of its own prekeys.
-	b, err := s.TakeBundle("aylin")
+	all := func(uint32) bool { return true }
+	b, err := s.TakeBundle("aylin", all, true)
 	if err != nil || len(b) != 2 || b[0].Cert.Device != one || b[1].Cert.Device != two.ID || b[0].PreKey == nil || b[0].PreKey.Pub != "a" || b[1].PreKey == nil || b[1].PreKey.ID != 1 {
 		t.Fatalf("bundles %+v, %v", b, err)
 	}
-	b, _ = s.TakeBundle("aylin")
+	b, _ = s.TakeBundle("aylin", all, true)
 	if len(b) != 2 || b[0].PreKey != nil || b[1].PreKey == nil || b[1].PreKey.ID != 2 {
 		t.Fatalf("second bundles %+v", b)
 	}
@@ -213,6 +214,27 @@ func TestEachDeviceHasItsOwnKeysAndMail(t *testing.T) {
 	}
 	if p, _ := s.Person("aylin"); len(p.Device(one).PreKeys) != 0 || len(p.Device(two.ID).PreKeys) != 1 {
 		t.Fatalf("prekeys landed on %+v", p.Devices)
+	}
+	if _, err := s.AddPreKeys("aylin", one, []proto.PreKey{{ID: 7, Pub: "s"}}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Without spending, the bundles have no one-time prekey and nothing
+	// changes.
+	b, _ = s.TakeBundle("aylin", all, false)
+	if p, _ := s.Person("aylin"); len(b) != 2 || b[0].PreKey != nil || b[1].PreKey != nil || len(p.Device(one).PreKeys) != 1 || len(p.Device(two.ID).PreKeys) != 1 {
+		t.Fatalf("bundles without spending %+v, %+v", b, p.Devices)
+	}
+	// Only the devices named give bundles, and only they spend.
+	b, _ = s.TakeBundle("aylin", func(d uint32) bool { return d == two.ID }, true)
+	if p, _ := s.Person("aylin"); len(b) != 1 || b[0].Cert.Device != two.ID || b[0].PreKey == nil || b[0].PreKey.ID != 9 || len(p.Device(one).PreKeys) != 1 {
+		t.Fatalf("bundles for the second device %+v, %+v", b, p.Devices)
+	}
+	// Naming none of the devices is no bundles; someone not here is none.
+	if b, err := s.TakeBundle("aylin", func(uint32) bool { return false }, true); err != nil || len(b) != 0 {
+		t.Fatalf("bundles for no device %+v, %v", b, err)
+	}
+	if _, err := s.TakeBundle("nobody", all, true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bundles for nobody: %v", err)
 	}
 	if _, err := s.AddPreKeys("aylin", 99, nil, nil, nil); !errors.Is(err, ErrRefused) {
 		t.Fatalf("prekeys for no device: %v", err)

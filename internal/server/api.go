@@ -573,7 +573,8 @@ func (s *Server) contacts(w http.ResponseWriter, r *http.Request, c clientSessio
 
 func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 	user, domain, err := proto.Address(r.URL.Query().Get("address"))
-	if err != nil {
+	named, ok := namedDevices(r.URL.Query())
+	if err != nil || !ok {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
@@ -583,7 +584,13 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 		if s.leftHere(w, user) {
 			return
 		}
-		bundles, err = s.st.TakeBundle(user)
+		// An app has no session with itself: its own keys are neither
+		// given nor spent.
+		var not uint32
+		if user == c.user {
+			not = c.device
+		}
+		bundles, err = s.takeKeys(user, wanted(named, not), "asker|"+c.user, keysPerAsker)
 	} else {
 		conn, cerr := s.st.Connection(domain)
 		if cerr != nil || conn.State != store.Connected {
@@ -595,7 +602,7 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 			return
 		}
 		var got bundleList
-		err = s.fedCall(r.Context(), conn, "GET", "/fed/v1/keys?user="+user, nil, &got)
+		err = s.fedCall(r.Context(), conn, "GET", keysPath(user, named), nil, &got)
 		bundles = got
 		// A partner that cannot give keys now, because it cannot be reached,
 		// is busy or runs another Mohur, is answered as mail for it is: the
@@ -625,9 +632,14 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 			return
 		}
 	}
-	if err != nil || len(bundles) == 0 {
+	// A person here or at a partner who has devices, none of them those
+	// named or other than the asking one, is no bundles.
+	if err != nil {
 		fail(w, http.StatusNotFound, "That person has no device yet.")
 		return
+	}
+	if bundles == nil {
+		bundles = []proto.Bundle{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"bundles": bundles})
 }

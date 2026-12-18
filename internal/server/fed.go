@@ -762,7 +762,8 @@ func (s *Server) fedDirectory(w http.ResponseWriter, _ *http.Request, c store.Co
 
 func (s *Server) fedKeys(w http.ResponseWriter, r *http.Request, c store.Connection, _ []byte) {
 	user := r.URL.Query().Get("user")
-	if !proto.Username(user) {
+	named, ok := namedDevices(r.URL.Query())
+	if !proto.Username(user) || !ok {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
@@ -774,7 +775,7 @@ func (s *Server) fedKeys(w http.ResponseWriter, r *http.Request, c store.Connect
 		fail(w, http.StatusNotFound, "Refused.")
 		return
 	}
-	b, err := s.st.TakeBundle(user)
+	b, err := s.takeKeys(user, wanted(named, 0), "partner|"+c.Domain, keysPerPartner)
 	if err != nil {
 		fail(w, http.StatusNotFound, "Refused.")
 		return

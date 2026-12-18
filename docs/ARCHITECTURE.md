@@ -406,6 +406,19 @@ copied it, and a saved file stays where it was saved.
   post-quantum uses are deleted: a sender gives up a session nobody answered
   after 30 days, libsignal's limit, and starts again from the current pair,
   and a message waits on servers 30 days in all.
+- An app asks its server for the keys of only the devices it has no
+  session with, at most five, and its server passes those names on to a
+  partner; an app is never given, and never spends, its own. Each device
+  given gives up one of its one-time prekeys, within budgets of an hour: 10
+  for one person asking for another, 60 for a partner asking for one of our
+  people, and 100 for one person from everyone together. A request past its
+  own budget takes nothing of the person's, and a person who is not here
+  counts toward nothing. Past a budget the keys still come, without one-time
+  prekeys, and the session starts from the signed pair alone, so nobody who
+  may write to a person can keep their one-time prekeys used up, or make
+  their apps make more without end, and no message waits. The budgets live
+  in memory, in a table bounded as the per-source limits are; when it is
+  full, keys go without one-time prekeys and the journal says so.
 - The app encrypts for each recipient device and sends the result to its own
   server. A server forwards to the partner's server with a request signed by
   its organization key. The partner's server checks the signature against the
