@@ -1088,6 +1088,10 @@ func (s *Server) partnersConnect(w http.ResponseWriter, r *http.Request, admin s
 	case noticeRefused(err):
 		s.log.Info("connection request refused", "admin", admin, "partner", d, "err", err)
 		note = d + " did not take the connection. Ask its admin to look at its Partners page."
+	case addFirst(err):
+		// Sending it again does not help; its admin adding us does.
+		s.log.Info("connection request kept: the partner's admin adds us", "admin", admin, "partner", d)
+		note = addNote(d)
 	default:
 		s.log.Warn("connect request not delivered; it is sent again", "partner", d, "err", err)
 		what := store.OweConnect
@@ -1120,6 +1124,12 @@ func connectNote(d, state string, err error) string {
 		return "Request saved. " + d + " has too many connection requests waiting. Ask its admin to answer them; Mohur keeps sending the request meanwhile."
 	}
 	return "Request saved. " + d + " could not be reached now; Mohur sends the request when it can."
+}
+
+// addNote says that a partner cannot check us from a request, as this
+// server is not at a public address on port 443: its admin adds us.
+func addNote(d string) string {
+	return "Request saved. " + d + " cannot check your organization from a request, as this server is not at a public address on port 443. Ask its admin to add your organization on their Partners page; you are connected then."
 }
 
 // keyChangedNote says that a partner knew us by an earlier key: we set up

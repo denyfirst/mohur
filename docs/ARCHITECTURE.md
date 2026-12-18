@@ -61,6 +61,18 @@ server.
    because too many requests wait is told so, and to ask the admin to answer
    them.
 
+   Checking a request means looking up the asker's domain and fetching its
+   server's document, which anyone can make this server do. So that lookup
+   reaches only a public address on port 443, whatever
+   `--allow-private-partners` says: never a private, shared, reserved or
+   NAT64 address, or another port. At most four run at once and 60 start a
+   minute, all together; past that the asker hears to try again, and its
+   request is sent again later. A partner this side's admin added, asking
+   with the key it is known by, is looked up as the admin's own lookups are;
+   the key is checked first, so no one else learns whom the admin added. An
+   asker elsewhere, such as on a private network, is told so: its request
+   stays, and the other admin adding it connects both.
+
    Both sides end up agreeing. The answer to Connect is read: if the partner
    had asked first, both are connected at once. A request, acceptance,
    decline or removal that cannot be delivered now is kept and sent again,

@@ -19,6 +19,26 @@ const (
 	connectionNone = "none"
 )
 
+// A request to connect is checked from the asker's domain before anything
+// else, and a stranger's server is reached only at a public address on port
+// 443 (discover.Stranger). An asker elsewhere, as on a private network, is
+// told so with hConnection on the 403: its request stays, and the partner's
+// admin adding it connects both.
+const connectionAdd = "add"
+
+// addAnswer reports whether a partner's answer says it cannot check us from
+// a request, and its admin adds us instead.
+func addAnswer(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusForbidden && fromMohur(resp) && resp.Header.Get(hConnection) == connectionAdd
+}
+
+// addFirst reports whether a partner answered our request so. Sending it
+// again does not help: the partner's admin adds us.
+func addFirst(err error) bool {
+	var fe *fedError
+	return errors.As(err, &fe) && fe.add
+}
+
 // noConnection answers a federation request from a domain we have no
 // connection with, over the body hash f names: its body is never read here.
 func (s *Server) noConnection(w http.ResponseWriter, r *http.Request, f fedRequest) {

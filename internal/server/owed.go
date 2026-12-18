@@ -193,6 +193,9 @@ func (s *Server) pay(ctx context.Context, o store.Owed) bool {
 		s.log.Info("owed notice delivered", "partner", d, "notice", o.What)
 	case endedThere(err):
 		s.log.Info("owed notice settled: the partner has no connection with us", "partner", d, "notice", o.What)
+	case addFirst(err):
+		// Our request stays; the partner's admin adding us connects both.
+		s.log.Info("owed request settled: the partner's admin adds us", "partner", d)
 	case noticeRefused(err):
 		s.log.Info("partner refused an owed notice", "partner", d, "notice", o.What, "err", err)
 		if o.What == store.OweConnect {
