@@ -55,7 +55,11 @@ func TestReportsReachOnlyTheReportersAdmin(t *testing.T) {
 	aylin := alpha.join(alpha.inviteFor("aylin", "Aylin Məmmədova", "beta.e2e.test"), 200)
 	murad := alpha.join(alpha.invite("murad", "Murad"), 200)
 	kamran := beta.join(beta.inviteFor("kamran", "Kamran", "alpha.e2e.test"), 200)
-	aylin.contacts(true) // Alpha learns Beta's names
+	// Alpha learns Beta's names. Kamran's invite and join each tell Alpha,
+	// and a fresh read joins one already running, which may have begun
+	// before he joined; so first let those notices and their reads end.
+	quiet(t, alpha, beta)
+	aylin.contacts(true)
 
 	note := "Keeps sending me offers.\nI asked him to stop."
 	id := aylin.report(kamran.address, "spam", "  "+note+"  ", 200)
