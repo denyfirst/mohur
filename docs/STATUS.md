@@ -373,7 +373,10 @@
   from one that asked before, hears what any stranger hears. A list an app
   or a partner sends is refused as soon as it holds more than any Mohur
   sends, before its entries are made, and a partner's answer other than its
-  directory is read up to 64 KiB.
+  directory is read up to 64 KiB. An app gets keys only for the devices it
+  names, never its own, and one-time prekeys are spent within hour budgets
+  for each asker, each partner and each person; past them, keys come
+  without one.
   Each device gets
   and acknowledges only its own mail, from colleagues and partners, with
   files; a person's devices fetch files the person sent; a partner's mail for

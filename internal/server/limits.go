@@ -41,6 +41,11 @@ type windowStart struct {
 // they started, so ended ones leave from the front at every call and none
 // waits for the ten-minute sweep.
 type limiter struct {
+	// span is how long a window lasts: a minute when it is zero.
+	span time.Duration
+	// fullLog is what the log says when the table is full, when it is not
+	// the per-source limits.
+	fullLog string
 	windows map[string]*window
 	order   []windowStart
 	head    int
@@ -48,11 +53,19 @@ type limiter struct {
 	full time.Time
 }
 
+// length is how long a window lasts.
+func (l *limiter) length() time.Duration {
+	if l.span == 0 {
+		return time.Minute
+	}
+	return l.span
+}
+
 // drop lets the windows that ended go.
 func (l *limiter) drop(now time.Time) {
 	for l.head < len(l.order) {
 		e := l.order[l.head]
-		if now.Sub(e.start) < time.Minute {
+		if now.Sub(e.start) < l.length() {
 			break
 		}
 		if w := l.windows[e.key]; w != nil && w.start.Equal(e.start) {
@@ -68,9 +81,9 @@ func (l *limiter) drop(now time.Time) {
 }
 
 // take counts one request against key's window and reports whether it is
-// within perMinute. When the table is full, a source that has no window is
+// within perWindow. When the table is full, a source that has no window is
 // refused.
-func (l *limiter) take(key string, now time.Time, perMinute int, log *slog.Logger) bool {
+func (l *limiter) take(key string, now time.Time, perWindow int, log *slog.Logger) bool {
 	l.drop(now)
 	w := l.windows[key]
 	switch {
@@ -78,21 +91,25 @@ func (l *limiter) take(key string, now time.Time, perMinute int, log *slog.Logge
 		if len(l.windows) >= limitWindows {
 			if now.Sub(l.full) >= time.Minute {
 				l.full = now
-				log.Warn("the per-source limit table is full: new sources are refused until windows end", "windows", len(l.windows))
+				msg := l.fullLog
+				if msg == "" {
+					msg = "the per-source limit table is full: new sources are refused until windows end"
+				}
+				log.Warn(msg, "windows", len(l.windows))
 			}
 			return false
 		}
 		w = &window{start: now}
 		l.windows[key] = w
 		l.order = append(l.order, windowStart{key, now})
-	case now.Sub(w.start) >= time.Minute:
+	case now.Sub(w.start) >= l.length():
 		// Ended, but behind a window that started later (the clock went
 		// back), so drop did not reach it.
 		w.start, w.n = now, 0
 		l.order = append(l.order, windowStart{key, now})
 	}
 	w.n++
-	return w.n <= perMinute
+	return w.n <= perWindow
 }
 
 // sourceHost is the address a request came from, as the log names it.

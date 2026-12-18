@@ -560,28 +560,48 @@ func (s *Store) DeviceSignedIn(username string, device uint32, app string) error
 	})
 }
 
-// TakeBundle returns a bundle for each of the person's devices, oldest first,
-// and spends one one-time prekey of each that has any left.
-func (s *Store) TakeBundle(username string) ([]proto.Bundle, error) {
-	var out []proto.Bundle
-	err := s.db.Update(func(tx *bolt.Tx) error {
+// TakeBundle returns a bundle for each of the person's devices that want
+// names, oldest first. With spend, each of them that has a one-time prekey
+// left gives one up; without, the bundles have none and nothing is changed.
+// ErrNotFound is a person who is not here or has no device; a person whose
+// devices want names none of is no bundles.
+func (s *Store) TakeBundle(username string, want func(device uint32) bool, spend bool) ([]proto.Bundle, error) {
+	out := []proto.Bundle{}
+	take := func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
 		if err != nil || p.State != Active || len(p.Devices) == 0 {
 			return ErrNotFound
 		}
+		spent := false
 		for i := range p.Devices {
 			d := &p.Devices[i]
+			if !want(d.ID) {
+				continue
+			}
 			b := proto.Bundle{Cert: d.Cert, RegistrationID: d.RegistrationID, SignedPreKey: d.SignedPreKey, KyberPreKey: d.KyberPreKey}
-			if len(d.PreKeys) > 0 {
+			if spend && len(d.PreKeys) > 0 {
+				spent = true
 				pk := d.PreKeys[0]
 				b.PreKey = &pk
 				d.PreKeys = d.PreKeys[1:]
 			}
 			out = append(out, b)
 		}
+		if !spent {
+			return nil
+		}
 		return put(tx, bucketPeople, username, p)
-	})
-	return out, err
+	}
+	var err error
+	if spend {
+		err = s.db.Update(take)
+	} else {
+		err = s.db.View(take)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // AddPreKeys stores more one-time prekeys and, optionally, new signed ones.
