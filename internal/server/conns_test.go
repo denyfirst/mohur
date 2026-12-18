@@ -30,27 +30,23 @@ var testPace = pace{rate: 256 << 10, readGrace: 300 * time.Millisecond, writeGra
 // request may wait past the body's grace and still be answered.
 var waitPace = pace{rate: 256 << 10, readGrace: 300 * time.Millisecond, writeGrace: 5 * time.Second}
 
-// small makes a connection's socket buffers small, so an answer nobody takes
-// soon stops being written, as over a real network.
-func small(c net.Conn) {
-	if tc, ok := c.(*net.TCPConn); ok {
-		_ = tc.SetReadBuffer(16 << 10)
-		_ = tc.SetWriteBuffer(16 << 10)
-	}
-}
-
+// smallListener makes the server's send buffer small, so an answer nobody
+// takes soon stops being written, as over a real network. The client's
+// receive buffer is fixed at 128 KiB: unfixed, Linux grows it to take a
+// whole answer at once; far below the loopback's 64 KiB segments, it stalls
+// TCP itself.
 type smallListener struct{ net.Listener }
 
 func (l smallListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
-	if err == nil {
-		small(c)
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetWriteBuffer(16 << 10)
 	}
 	return c, err
 }
 
 // pacedTest serves h at pace p, over HTTP/2 when h2 is set, and returns a
-// client for it; with tight set, both ends' socket buffers are small.
+// client for it; with tight set, the server's send buffer is small.
 func pacedTest(t *testing.T, p pace, h http.Handler, h2, tight bool) (*httptest.Server, *http.Client) {
 	t.Helper()
 	s := &Server{}
@@ -64,12 +60,14 @@ func pacedTest(t *testing.T, p pace, h http.Handler, h2, tight bool) (*httptest.
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 	tr := ts.Client().Transport.(*http.Transport).Clone()
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
-		if err == nil && tight {
-			small(c)
+	if tight {
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if tc, ok := c.(*net.TCPConn); ok {
+				_ = tc.SetReadBuffer(128 << 10)
+			}
+			return c, err
 		}
-		return c, err
 	}
 	var protocols http.Protocols
 	protocols.SetHTTP1(!h2)
@@ -259,7 +257,7 @@ func TestAnAnswerMustBeTakenAtAPace(t *testing.T) {
 		{"not taken", false, testPace, 256 << 20, 0},
 		// An HTTP/2 client takes 4 MiB before it reads, so the pace is faster.
 		{"not taken", true, pace{rate: 16 << 20, readGrace: time.Second, writeGrace: 300 * time.Millisecond}, 256 << 20, 0},
-		{"taken steadily", false, testPace, 1 << 20, 50 * time.Millisecond},
+		{"taken steadily", false, testPace, 2 << 20, 25 * time.Millisecond},
 	} {
 		t.Run(protoName(c.h2)+" "+c.name, func(t *testing.T) {
 			t.Parallel()
