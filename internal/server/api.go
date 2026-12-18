@@ -962,6 +962,11 @@ func (s *Server) prekeyCount(w http.ResponseWriter, _ *http.Request, c clientSes
 		return
 	}
 	// The ids of the signed pair let an app see that a restored copy holds an
-	// older pair, and offer its current one again.
-	writeJSON(w, http.StatusOK, map[string]any{"count": len(d.PreKeys), "signed": d.SignedPreKey.ID, "kyber": d.KyberPreKey.ID})
+	// older pair, and offer its current one again. The ids of the one-time
+	// prekeys tell it which were handed out, so it can forget them in time.
+	ids := make([]uint32, len(d.PreKeys))
+	for i, k := range d.PreKeys {
+		ids[i] = k.ID
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(d.PreKeys), "ids": ids, "signed": d.SignedPreKey.ID, "kyber": d.KyberPreKey.ID})
 }

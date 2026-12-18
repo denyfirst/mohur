@@ -13,8 +13,23 @@ import { HttpError, Unreachable } from './net.mjs';
 import { cleanFileName } from './files.mjs';
 import { applyReceipt, batches, MAX_IDS } from './receipts.mjs';
 
+// One-time prekeys. A batch of 100 goes up when the server holds fewer than
+// 20 of this device's, and a server holds at most 200. One the server no
+// longer holds was handed out, and someone may still write with it: it is
+// kept as long as a replaced pair is (KEEP_REPLACED), and of those only the
+// 1,000 handed out last, so whoever drains the keys grows the vault no
+// further. Ids go from 1 to 2^24 and then start again, past those in use.
 const PREKEY_BATCH = 100;
 const PREKEY_LOW = 20;
+const PREKEY_HELD = 200;
+const PREKEY_GONE = 1000;
+const PREKEY_LAST_ID = 2 ** 24;
+const preKeyId = (n) => Number.isInteger(n) && n >= 1 && n <= PREKEY_LAST_ID;
+// A device whose keys did not check out is asked for again after a minute,
+// then twice as long each time, at most an hour: each ask spends one of its
+// one-time prekeys.
+const KEYS_AGAIN_FIRST = 60000;
+const KEYS_AGAIN_MOST = 60 * 60000;
 const MAX_FILE = 100 * 1024 * 1024;
 const FILE_AAD = Buffer.from('mohur/file/v1');
 // A file can be saved for as long as servers keep it: the person it was sent
@@ -194,7 +209,10 @@ class PreKeyStore extends Signal.PreKeyStore {
     if (!v) throw new Error('prekey missing');
     return Signal.PreKeyRecord.deserialize(unb64(v));
   }
-  async removePreKey(id) { delete this.st.s.prekeys[id]; }
+  async removePreKey(id) {
+    delete this.st.s.prekeys[id];
+    if (this.st.s.preKeyAt) delete this.st.s.preKeyAt[id];
+  }
 }
 
 class SignedPreKeyStore extends Signal.SignedPreKeyStore {
@@ -478,15 +496,25 @@ export class Engine extends EventEmitter {
     };
   }
 
-  async #newPreKeys() {
+  // #newPreKeys makes a batch of one-time prekeys and keeps them, with when
+  // each was made. An id is never one this computer still keeps, or one its
+  // server holds.
+  async #newPreKeys(held = new Set()) {
     const s = this.vault.data.signal;
+    const at = (s.preKeyAt ||= {});
+    const made = this.clock();
+    let next = preKeyId(s.nextPreKey) ? s.nextPreKey : 1;
     const out = [];
-    for (let i = 0; i < PREKEY_BATCH; i++) {
-      const id = s.nextPreKey++;
+    while (out.length < PREKEY_BATCH) {
+      const id = next;
+      next = id === PREKEY_LAST_ID ? 1 : id + 1;
+      if (Object.hasOwn(s.prekeys, id) || held.has(id)) continue;
       const k = Signal.PrivateKey.generate();
       await this.prekeys.savePreKey(id, Signal.PreKeyRecord.new(id, k.getPublicKey(), k));
+      at[id] = { made };
       out.push({ id, pub: b64(k.getPublicKey().serialize()) });
     }
+    s.nextPreKey = next;
     return out;
   }
 
@@ -1101,6 +1129,11 @@ export class Engine extends EventEmitter {
   // #ensureSessions starts a session with each device of address that has
   // none, from the keys its server hands out, and returns the devices a
   // payload goes to. A device whose keys do not check out is left out.
+  //
+  // Keys are asked for by device, only for those without a session, so the
+  // server spends no one-time prekey of the others (C31). A person not known
+  // yet has every device asked for. A device whose keys did not check out
+  // is asked for again only after a while.
   async #ensureSessions(address) {
     const self = address === this.me.address;
     const { domain } = parseAddress(address);
@@ -1109,8 +1142,20 @@ export class Engine extends EventEmitter {
     // This person's other devices are known from the directory; with none,
     // a message has no copies to make.
     if (self && !ids.length) return [];
-    if (ids.length && ids.every((id) => this.#current(address, id))) return ids;
-    const res = await this.api('GET', '/api/v1/keys?address=' + encodeURIComponent(address));
+    const missing = ids.filter((id) => !this.#current(address, id));
+    if (ids.length && !missing.length) return ids;
+    const now = this.clock();
+    const asked = missing.filter((id) => !(this.#keysAgain.get(`${address}.${id}`)?.at > now));
+    if (!ids.length || asked.length) await this.#askKeys(address, ids.length ? asked : null, now);
+    const ready = this.#devices(address).filter((id) => this.#current(address, id));
+    if (!ready.length && !self) throw new Unverified('That person\'s device could not be verified.');
+    return ready;
+  }
+
+  // #askKeys starts sessions from the keys address's server hands out for
+  // the devices named, or for all with named null, and notes how each went.
+  async #askKeys(address, named, now) {
+    const res = await this.api('GET', '/api/v1/keys?address=' + encodeURIComponent(address) + (named || []).map((id) => '&device=' + id).join(''));
     for (const b of Array.isArray(res.bundles) ? res.bundles.slice(0, MAX_DEVICES) : []) {
       if (!b || !b.cert || b.cert.address !== address || !this.#accept(b.cert)) continue;
       // This computer is in its own set, and needs no session with itself.
@@ -1127,10 +1172,23 @@ export class Engine extends EventEmitter {
         this.log(`a device of ${address} has keys that do not check out: ${e.message}`);
       }
     }
-    const ready = this.#devices(address).filter((id) => this.#current(address, id));
-    if (!ready.length && !self) throw new Unverified('That person\'s device could not be verified.');
-    return ready;
+    // A device still without a session, its keys refused or not handed out,
+    // waits twice as long as the last time before it is asked for again.
+    for (const id of named || this.#devices(address)) {
+      const key = `${address}.${id}`;
+      if (this.#current(address, id)) {
+        this.#keysAgain.delete(key);
+        continue;
+      }
+      const last = this.#keysAgain.get(key);
+      const wait = last ? Math.min(KEYS_AGAIN_MOST, last.wait * 2) : KEYS_AGAIN_FIRST;
+      this.#keysAgain.set(key, { wait, at: now + wait });
+    }
   }
+
+  // When each device whose keys did not check out may be asked for again, by
+  // address and device, while the app runs.
+  #keysAgain = new Map();
 
   #self() { return Signal.ProtocolAddress.new(this.me.address, this.me.device); }
 
@@ -1513,18 +1571,97 @@ export class Engine extends EventEmitter {
     });
   }
 
-  // refreshKeys tops up the one-time prekeys on the server and replaces the
-  // signed pair when it is due. The loop calls it every minute.
+  // refreshKeys tops up the one-time prekeys on the server, forgets those
+  // handed out long ago, and replaces the signed pair when it is due. The
+  // loop calls it every minute. The pair is seen to even when the top-up
+  // fails (S4).
   async refreshKeys() {
-    const held = await this.api('GET', '/api/v1/prekeys');
     await this.serial(async () => {
-      if (held.count < PREKEY_LOW) {
-        const preKeys = await this.#newPreKeys();
-        await this.vault.save();
-        await this.api('POST', '/api/v1/prekeys', { body: { preKeys } });
+      const held = await this.api('GET', '/api/v1/prekeys');
+      let failed = null;
+      try {
+        await this.#topUp(held);
+      } catch (e) {
+        failed = e;
       }
       await this.#rotate(held);
+      if (failed) throw failed;
     });
+  }
+
+  // #topUp looks after the one-time prekeys (S12, S29). Those the server no
+  // longer holds are noted as handed out when first seen so, and forgotten
+  // KEEP_REPLACED later; past PREKEY_GONE of them, the first handed out go
+  // first. A server from before it named its ids tells only how many it
+  // holds: then the first made go first past PREKEY_GONE, as such a server
+  // hands out the oldest first. A batch the server refused is offered again,
+  // and no other is made meanwhile; one whose upload got no answer may have
+  // been taken and handed out, so it is never offered again.
+  async #topUp(held) {
+    const s = this.vault.data.signal;
+    const at = (s.preKeyAt ||= {});
+    const now = this.clock();
+    // Only a list the server could hold is believed.
+    const ids = Array.isArray(held.ids) && held.ids.length <= PREKEY_HELD && held.ids.every(preKeyId) ? new Set(held.ids) : null;
+    const pending = (s.pendingPreKeys || []).filter((id) => Object.hasOwn(s.prekeys, id));
+    let changed = false;
+    const forget = (id) => {
+      delete s.prekeys[id];
+      delete at[id];
+      changed = true;
+    };
+    const loose = [];
+    for (const key of Object.keys(s.prekeys)) {
+      const id = Number(key);
+      // A key from before this was noted counts as made first of all.
+      if (!at[id]) {
+        at[id] = { made: 0 };
+        changed = true;
+      }
+      if (ids && ids.has(id)) {
+        if (at[id].gone !== undefined) {
+          delete at[id].gone;
+          changed = true;
+        }
+        continue;
+      }
+      if (pending.includes(id)) continue;
+      if (ids && at[id].gone === undefined) {
+        at[id].gone = now;
+        changed = true;
+      }
+      if (at[id].gone !== undefined && now - at[id].gone > KEEP_REPLACED) forget(id);
+      else loose.push(id);
+    }
+    if (loose.length > PREKEY_GONE) {
+      const when = (id) => at[id].gone ?? at[id].made;
+      loose.sort((x, y) => when(x) - when(y) || at[x].made - at[y].made || x - y);
+      for (const id of loose.slice(0, loose.length - PREKEY_GONE)) forget(id);
+    }
+    const usable = ids ? [...ids].filter((id) => Object.hasOwn(s.prekeys, id)).length : held.count;
+    if (!(usable < PREKEY_LOW)) {
+      if (changed) await this.vault.save();
+      return;
+    }
+    let preKeys = [];
+    for (const id of pending) preKeys.push({ id, pub: b64((await this.prekeys.getPreKey(id)).publicKey().serialize()) });
+    if (!preKeys.length) {
+      preKeys = await this.#newPreKeys(ids || new Set());
+      s.pendingPreKeys = preKeys.map((k) => k.id);
+    }
+    await this.vault.save();
+    try {
+      await this.api('POST', '/api/v1/prekeys', { body: { preKeys } });
+    } catch (e) {
+      // A server that answered no took none of them.
+      if (!(e instanceof HttpError) || e.status < 400 || e.status >= 500) {
+        delete s.pendingPreKeys;
+        await this.vault.save();
+      }
+      throw e;
+    }
+    delete s.pendingPreKeys;
+    await this.vault.save();
   }
 
   // #rotate replaces the signed prekey and its post-quantum partner once a
@@ -1613,7 +1750,9 @@ export class Engine extends EventEmitter {
               syncAt = syncAfter = Date.now() + SYNC_AGAIN;
               this.log('contacts not read: ' + e.message);
             }
-            await this.refreshKeys();
+            // Keys not refreshed hold up no message either: they are seen to
+            // again at the next read of the contacts (S29).
+            await this.refreshKeys().catch((e) => this.log('keys not refreshed: ' + e.message));
           }
           // Nothing is sent while the server cannot be reached, so no
           // message is encrypted again for nothing. Once it answers, what

@@ -376,7 +376,11 @@
   directory is read up to 64 KiB. An app gets keys only for the devices it
   names, never its own, and one-time prekeys are spent within hour budgets
   for each asker, each partner and each person; past them, keys come
-  without one.
+  without one. An app asks again for a device whose keys failed only after
+  a minute, doubling to an hour; it keeps a one-time prekey its server
+  handed out for 63 days, and at most 1,000 such, with ids that go round
+  within 1 to 2^24; and a failed top-up stops neither the weekly pair nor
+  the mail.
   Each device gets
   and acknowledges only its own mail, from colleagues and partners, with
   files; a person's devices fetch files the person sent; a partner's mail for
