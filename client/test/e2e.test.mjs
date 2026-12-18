@@ -780,6 +780,28 @@ test('a pair the server did not take is offered again, and a server that lost th
   }
 });
 
+// S29: an app kept every one-time prekey it ever made. The server now names
+// those it holds, and one that libsignal used goes with when it was made.
+test('the server names the one-time prekeys it holds, and one used goes from the app', async () => {
+  const s = nigar.vault.data.signal;
+  await nigar.refreshKeys();
+  const held = await nigar.api('GET', '/api/v1/prekeys');
+  assert.equal(held.ids.length, held.count);
+  assert.ok(held.ids.length >= 20);
+  assert.ok(held.ids.every((id) => s.prekeys[id] && s.preKeyAt[id] && s.preKeyAt[id].gone === undefined));
+
+  // Samir starts afresh, as a new session does, and spends one of them.
+  const sessions = samir.vault.data.signal.sessions;
+  for (const k of Object.keys(sessions)) if (k.startsWith('nigar@beta.e2e.test.')) delete sessions[k];
+  await samir.sendText('nigar@beta.e2e.test', 'With a one-time prekey.');
+  const used = held.ids[0];
+  assert.deepEqual((await nigar.api('GET', '/api/v1/prekeys')).ids, held.ids.slice(1));
+  while (await nigar.pollOnce() > 0) { /* drain */ }
+  assert.equal(texts(nigar, 'samir@alpha.e2e.test').at(-1), 'With a one-time prekey.');
+  assert.deepEqual([s.prekeys[used], s.preKeyAt[used]], [undefined, undefined]);
+  assert.ok(held.ids.slice(1).every((id) => s.prekeys[id] && s.preKeyAt[id]));
+});
+
 // A wrapped api whose sends get the answers in `answers`, one each, then
 // `rest`; 0 means the server cannot be reached, as Net says it
 // (Unreachable), and 200 lets the send through.

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -8,9 +10,10 @@ import (
 )
 
 type heldKeys struct {
-	Count  int    `json:"count"`
-	Signed uint32 `json:"signed"`
-	Kyber  uint32 `json:"kyber"`
+	Count  int      `json:"count"`
+	IDs    []uint32 `json:"ids"`
+	Signed uint32   `json:"signed"`
+	Kyber  uint32   `json:"kyber"`
 }
 
 func (d *device) held() heldKeys {
@@ -108,5 +111,49 @@ func TestASignedPairIsReplacedOnlyWhole(t *testing.T) {
 	}
 	if h := kamran.held(); h.Signed != 2 || h.Kyber != 2 {
 		t.Fatalf("Aylin's session changed Kamran's pair: %+v", h)
+	}
+}
+
+// A device is told which of its one-time prekeys its server still holds, in
+// the order they go, so its app can forget the ones handed out (S29). The
+// list is the device's own, and empty, never missing, once all are gone.
+func TestADeviceIsToldWhichOneTimePrekeysItsServerHolds(t *testing.T) {
+	l := newLab(t)
+	alpha := l.start("alpha.e2e.test")
+	aylin := alpha.join(alpha.invite("aylin", "Aylin"), 200)
+	nigar := alpha.join(alpha.invite("nigar", "Nigar"), 200)
+	tablet := aylin.addDevice()
+	ids := func(d *device) []uint32 {
+		t.Helper()
+		h := d.held()
+		if h.IDs == nil || h.Count != len(h.IDs) {
+			t.Fatalf("%s %d: %+v", d.address, d.id, h)
+		}
+		return h.IDs
+	}
+	if got := ids(aylin); !same(got, []uint32{1, 2}) {
+		t.Fatalf("after joining: %v", got)
+	}
+	topUp(aylin, 3)
+	topUp(aylin, 3)
+	if got := ids(aylin); !same(got, []uint32{1, 2, 100, 101, 102}) {
+		t.Fatalf("after topping up: %v", got)
+	}
+	named := fmt.Sprintf("&device=%d", aylin.id)
+	keysFor(nigar, aylin.address, named)
+	keysFor(nigar, aylin.address, named)
+	if got := ids(aylin); !same(got, []uint32{100, 101, 102}) {
+		t.Fatalf("after two were handed out: %v", got)
+	}
+	if got := ids(tablet); !same(got, []uint32{1}) {
+		t.Fatalf("the tablet's: %v", got)
+	}
+	for range 3 {
+		keysFor(nigar, aylin.address, named)
+	}
+	var raw map[string]json.RawMessage
+	aylin.call("GET", "/api/v1/prekeys", nil, &raw, 200)
+	if string(raw["ids"]) != "[]" || string(raw["count"]) != "0" {
+		t.Fatalf("with none left: %s %s", raw["ids"], raw["count"])
 	}
 }

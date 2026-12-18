@@ -419,6 +419,19 @@ copied it, and a saved file stays where it was saved.
   their apps make more without end, and no message waits. The budgets live
   in memory, in a table bounded as the per-source limits are; when it is
   full, keys go without one-time prekeys and the journal says so.
+- A device whose keys do not check out, or that its server hands out no
+  keys for, is asked for again after a minute, then twice as long each
+  time, at most an hour, while the app runs.
+- The app tops up its one-time prekeys, 100 at a time, when its server holds
+  fewer than 20, and its server tells it which it holds. One no longer held
+  was handed out: the app keeps its private half 63 days from when it first
+  saw it gone, as a replaced pair is kept, and of those only the 1,000
+  handed out last, so whoever drains a person's keys does not grow their
+  vault. A batch the server refused is offered again, and no other is made
+  meanwhile; one whose upload got no answer may have been taken and handed
+  out, so it is never offered again. Ids go round within 1 to 2^24, past
+  those in use. A failed top-up still lets the weekly pair be replaced, and
+  mail come and go.
 - The app encrypts for each recipient device and sends the result to its own
   server. A server forwards to the partner's server with a request signed by
   its organization key. The partner's server checks the signature against the
