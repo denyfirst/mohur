@@ -132,7 +132,7 @@ func TestRemovingSomeoneDropsOnlyTheFilesWaitingForThem(t *testing.T) {
 		blobID("to-murad-too"): {"kamran@beta.e2e.test", "murad@alpha.e2e.test"},
 	}
 	for id, ft := range files {
-		if _, err := s.PutBlob(id, ft[0], ft[1], strings.NewReader("sealed bytes")); err != nil {
+		if _, err := s.PutBlob(id, ft[0], ft[1], -1, strings.NewReader("sealed bytes")); err != nil {
 			t.Fatal(err)
 		}
 	}

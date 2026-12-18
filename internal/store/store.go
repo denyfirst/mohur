@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -83,6 +84,11 @@ type Store struct {
 	clock atomic.Pointer[func() time.Time]
 	// hashing holds a place for each password check running (hashSlots).
 	hashing chan struct{}
+	// files guards coming, the bytes of the uploads still being received:
+	// by sender, by "@" and the sender's domain, and in all under "".
+	files      sync.Mutex
+	coming     map[string]int64
+	fileLimits atomic.Pointer[FileLimits]
 }
 
 // Open opens or creates the database in dir, as a development build: it
@@ -179,8 +185,9 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	st := &Store{db: db, aead: aead, macKey: macKey, copyKey: sealing, resetKey: resetKey, dir: dir, blobs: blobs, hashing: make(chan struct{}, hashSlots)}
+	st := &Store{db: db, aead: aead, macKey: macKey, copyKey: sealing, resetKey: resetKey, dir: dir, blobs: blobs, hashing: make(chan struct{}, hashSlots), coming: map[string]int64{}}
 	st.SetClock(time.Now)
+	st.SetFileLimits(defaultFileLimits(blobDir))
 	// Nothing is being received before the server starts, so every file no
 	// record names goes.
 	_ = db.Update(func(tx *bolt.Tx) error {

@@ -39,7 +39,7 @@ func TestAFileIsKeptOnlyIfItIsTheOneItsSenderSigned(t *testing.T) {
 	}
 
 	right := blobID("the signed file")
-	if _, err := s.PutBlobSum(right, from, to, strings.NewReader("sealed"), sum("sealed")); err != nil {
+	if _, err := s.PutBlobSum(right, from, to, -1, strings.NewReader("sealed"), sum("sealed")); err != nil {
 		t.Fatalf("the signed file: %v", err)
 	}
 	if got, _ := readBlob(s, right); got != "sealed" {
@@ -56,7 +56,7 @@ func TestAFileIsKeptOnlyIfItIsTheOneItsSenderSigned(t *testing.T) {
 		"no hash":          {"sealed", nil},
 	} {
 		id := blobID(name)
-		if _, err := s.PutBlobSum(id, from, to, strings.NewReader(c.body), c.sum); !errors.Is(err, ErrHash) {
+		if _, err := s.PutBlobSum(id, from, to, -1, strings.NewReader(c.body), c.sum); !errors.Is(err, ErrHash) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if _, err := s.Blob(id); !errors.Is(err, ErrNotFound) {
@@ -75,7 +75,7 @@ func TestAFileIsKeptOnlyIfItIsTheOneItsSenderSigned(t *testing.T) {
 		t.Fatalf("on disk: %v", names)
 	}
 	// A file without a signed hash is kept as before.
-	if _, err := s.PutBlob(blobID("unsigned"), from, to, strings.NewReader("sealed")); err != nil {
+	if _, err := s.PutBlob(blobID("unsigned"), from, to, -1, strings.NewReader("sealed")); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -209,7 +209,7 @@ func TestFilesAreStoredWithoutTrippingOverEachOther(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(files, cut+partSuffix), []byte("half"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutBlob(cut, from, to, strings.NewReader("whole")); err != nil {
+	if _, err := s.PutBlob(cut, from, to, -1, strings.NewReader("whole")); err != nil {
 		t.Fatalf("after a cut-off upload: %v", err)
 	}
 	if got, _ := readBlob(s, cut); got != "whole" {
@@ -220,13 +220,13 @@ func TestFilesAreStoredWithoutTrippingOverEachOther(t *testing.T) {
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.PutBlob(twice, from, to, pr)
+		_, err := s.PutBlob(twice, from, to, -1, pr)
 		done <- err
 	}()
 	if _, err := pw.Write([]byte("slow ")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutBlob(twice, from, to, strings.NewReader("fast")); err != nil {
+	if _, err := s.PutBlob(twice, from, to, -1, strings.NewReader("fast")); err != nil {
 		t.Fatalf("the second try: %v", err)
 	}
 	_, _ = pw.Write([]byte("upload"))
@@ -246,7 +246,7 @@ func TestFilesAreStoredWithoutTrippingOverEachOther(t *testing.T) {
 		"empty": strings.NewReader(""),
 	} {
 		id := blobID(name)
-		if _, err := s.PutBlob(id, from, to, r); !errors.Is(err, ErrRefused) || errors.Is(err, ErrStorage) {
+		if _, err := s.PutBlob(id, from, to, -1, r); !errors.Is(err, ErrRefused) || errors.Is(err, ErrStorage) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if _, err := s.Blob(id); !errors.Is(err, ErrNotFound) || len(parts(id)) != 0 {
@@ -259,7 +259,7 @@ func TestFilesAreStoredWithoutTrippingOverEachOther(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(files, failing, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutBlob(failing, from, to, strings.NewReader("sealed")); !errors.Is(err, ErrStorage) || errors.Is(err, ErrRefused) {
+	if _, err := s.PutBlob(failing, from, to, -1, strings.NewReader("sealed")); !errors.Is(err, ErrStorage) || errors.Is(err, ErrRefused) {
 		t.Fatalf("a failing disk: %v", err)
 	}
 	if _, err := s.Blob(failing); !errors.Is(err, ErrNotFound) || len(parts(failing)) != 0 {
@@ -348,7 +348,7 @@ func TestHeldFilesStayUntilTheLastEnvelopeThatNamesThem(t *testing.T) {
 	upload := func(name string) string {
 		t.Helper()
 		id := blobID(name)
-		if _, err := s.PutBlob(id, "aylin@alpha.test", "kamran@beta.test", strings.NewReader("sealed")); err != nil {
+		if _, err := s.PutBlob(id, "aylin@alpha.test", "kamran@beta.test", -1, strings.NewReader("sealed")); err != nil {
 			t.Fatal(err)
 		}
 		return id

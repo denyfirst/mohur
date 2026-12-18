@@ -159,6 +159,13 @@
   later try's way, a full disk is answered so that the sender tries again,
   files no record names are removed, and a partner that refuses a message
   as malformed has it shown as not sent.
+  Files waiting are bounded: 5 GB from one sender, 20 GB from one
+  partner's people together, and 2 GB kept free on the disk, counting
+  uploads still coming in by the size they declare. Past a bound, our
+  person is told why, a partner keeps the mail and tries again, and the
+  admin's log names the partner at most once a minute, an older partner
+  that names no hash never; mail goes on throughout. A file longer than it
+  declared, or for someone who leaves while it comes, is not kept.
   Reports reach only the reporter's own admin; the partner hears nothing.
   Malformed addresses, reports about oneself, unknown reasons, long notes,
   control characters, a sixth report in a minute and cross-site admin calls
@@ -466,7 +473,8 @@
   server, where the admin is asked for a reset and signs in after it.
   Leaving: the departure is kept only for someone who joined, keeps their user
   name from any new invite, and lists only partners that were connected and
-  allowed them; files waiting for them go, and files they sent stay. Only the
+  allowed them; files waiting for them go, as does one still coming in for
+  them, and files they sent stay. Only the
   devices they had, each signing with the key it had, are told they were
   removed; a forged
   key is refused as before. Colleagues and those partners get the signed

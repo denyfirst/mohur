@@ -128,7 +128,7 @@ func TestHeldMailKeepsItsOrderAndItsTime(t *testing.T) {
 
 	// Dropping a partner's mail deletes the files it names.
 	file := proto.B64([]byte("sixteen byte id!"))
-	if _, err := s.PutBlob(file, "aylin@alpha.test", "kamran@beta.test", strings.NewReader("sealed")); err != nil {
+	if _, err := s.PutBlob(file, "aylin@alpha.test", "kamran@beta.test", -1, strings.NewReader("sealed")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Hold(gamma, []proto.Envelope{env("with a file", now, file)}); err != nil {

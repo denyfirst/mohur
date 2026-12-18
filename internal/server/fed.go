@@ -931,7 +931,7 @@ func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 		s.sameBlob(w, id, from, to)
 		return
 	}
-	_, err = s.st.PutBlobSum(id, from, to, http.MaxBytesReader(w, r.Body, proto.MaxBlob), f.sum)
+	_, err = s.st.PutBlobSum(id, from, to, r.ContentLength, http.MaxBytesReader(w, r.Body, proto.MaxBlob), f.sum)
 	switch {
 	case errors.Is(err, store.ErrExists):
 		// Another try of the same file was stored while this one came.
@@ -939,6 +939,13 @@ func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrHash):
 		// The signature does not cover this file.
 		fail(w, http.StatusForbidden, "Refused.")
+	case errors.Is(err, store.ErrNotHere):
+		// The person it is for left while it came.
+		fail(w, http.StatusNotFound, "Refused.")
+	case filesFull(err):
+		// The partner keeps the file and tries again, once files here went.
+		s.fileRefused(err, c.Domain)
+		fail(w, http.StatusServiceUnavailable, "Try again later.")
 	case errors.Is(err, store.ErrStorage):
 		// This server failing passes: the partner keeps the file and tries
 		// again.
@@ -965,11 +972,20 @@ func (s *Server) olderBlob(w http.ResponseWriter, r *http.Request, f fedRequest,
 		}
 		return h.Sum(nil), false, true
 	}
-	_, err := s.st.PutBlob(id, from, to, body)
+	_, err := s.st.PutBlob(id, from, to, r.ContentLength, body)
 	switch {
 	case errors.Is(err, store.ErrExists):
 		// Another try of the same file was stored while this one came.
 		return h.Sum(nil), false, true
+	case errors.Is(err, store.ErrNotHere):
+		fail(w, http.StatusNotFound, "Refused.")
+		return nil, false, false
+	case filesFull(err):
+		// Its signature is not checked yet, so the partner it names is not
+		// logged.
+		s.fileRefused(err, "")
+		fail(w, http.StatusServiceUnavailable, "Try again later.")
+		return nil, false, false
 	case errors.Is(err, store.ErrStorage):
 		s.log.Warn("a file from a partner could not be stored", "partner", f.from, "err", err)
 		fail(w, http.StatusServiceUnavailable, "Try again later.")
@@ -979,6 +995,12 @@ func (s *Server) olderBlob(w http.ResponseWriter, r *http.Request, f fedRequest,
 		return nil, false, false
 	}
 	return h.Sum(nil), true, true
+}
+
+// filesFull reports whether a file was refused for one of the bounds on
+// files; the sender may try again once files here went.
+func filesFull(err error) bool {
+	return errors.Is(err, store.ErrSenderFiles) || errors.Is(err, store.ErrPartnerFiles) || errors.Is(err, store.ErrNoRoom)
 }
 
 // sameBlob answers a partner sending a file we already have: taken when it

@@ -201,6 +201,9 @@ func (l *lab) boot(domain string) *org {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	// The lab's disk is the test machine's, whose room is not the server's
+	// to judge; a test that needs a disk short of room sets its own.
+	st.SetFileLimits(store.FileLimits{Sender: store.SenderFiles, Partner: store.PartnerFiles, Reserve: store.FileReserve, Free: roomUnknown})
 	disc, err := discover.New(discover.Config{Resolver: l.dns.Addr(), ExtraRoots: []*x509.Certificate{l.ca}, AllowPrivate: true, LabStrangers: !l.strict})
 	if err != nil {
 		t.Fatal(err)
