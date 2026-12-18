@@ -366,7 +366,11 @@
   this release still delivers, sends files and reads, with its bodies read
   first and bounded, two large ones at a time; a third waits with 503 while
   small ones and newer senders go. A nonce the server could not write is
-  not new.
+  not new. A request to connect makes the server look up only a public
+  address on port 443, never a private, reserved or NAT64 one, four at a
+  time and 60 a minute; servers on a private network connect by each admin
+  adding the other, and a request in a partner's name without its key, or
+  from one that asked before, hears what any stranger hears.
   Each device gets
   and acknowledges only its own mail, from colleagues and partners, with
   files; a person's devices fetch files the person sent; a partner's mail for

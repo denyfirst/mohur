@@ -125,7 +125,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		disc, err := discover.New(discover.Config{Resolver: dns.Addr(), ExtraRoots: []*x509.Certificate{ca}, AllowPrivate: true})
+		disc, err := discover.New(discover.Config{Resolver: dns.Addr(), ExtraRoots: []*x509.Certificate{ca}, AllowPrivate: true, LabStrangers: true})
 		if err != nil {
 			return err
 		}

@@ -142,7 +142,7 @@ Options, added to the last line, at first install only:
 | `--listen=ADDR` | Another address or port than `:443`. Let's Encrypt still connects to port 443, which must reach it. |
 | `--resolver=HOST:PORT` | Partners must be looked up through a private DNS server |
 | `--extra-ca=FILE` | Partners use certificates from a private authority |
-| `--allow-private-partners` | Partner servers are on private addresses, as in a lab |
+| `--allow-private-partners` | Partner servers are on private addresses, as in a lab. Each admin adds the other: a request to connect alone never makes a server look at a private address, so the first request waits until the other admin adds its sender. |
 
 ## When port 443 is taken
 
@@ -158,7 +158,10 @@ and `journalctl -u mohurd` says `bind: address already in use`.
   do by default, holds port 443 on the second one too.
 
 Another port does not work with a certificate from Let's Encrypt, which checks
-the name on port 443 only.
+the name on port 443 only. With a certificate of your own, a server name with
+another port, such as `mohur.example.com:8443`, connects only with partners
+whose admin adds it: another Mohur checks a request to connect at port 443
+only, so its own requests wait until the other admin adds it.
 
 ## What it sets up
 

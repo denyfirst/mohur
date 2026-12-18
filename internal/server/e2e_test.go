@@ -47,6 +47,10 @@ type lab struct {
 	// may move a host while servers call it.
 	mu    sync.Mutex
 	addrs map[string]string
+	// strict starts servers that look up an organization asking to connect
+	// as mohurd does: only at a public address on port 443, where no lab
+	// server is.
+	strict bool
 }
 
 // route points o's domain at o again, its server name and its record: a
@@ -194,7 +198,7 @@ func (l *lab) boot(domain string) *org {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	disc, err := discover.New(discover.Config{Resolver: l.dns.Addr(), ExtraRoots: []*x509.Certificate{l.ca}, AllowPrivate: true})
+	disc, err := discover.New(discover.Config{Resolver: l.dns.Addr(), ExtraRoots: []*x509.Certificate{l.ca}, AllowPrivate: true, LabStrangers: !l.strict})
 	if err != nil {
 		t.Fatal(err)
 	}

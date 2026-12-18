@@ -15,7 +15,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,6 +32,12 @@ var (
 	ErrLookup      = errors.New("DNS did not answer")
 	ErrUnreachable = errors.New("the organization's server could not be reached securely")
 	ErrMismatch    = errors.New("the server's signed details do not match the domain's DNS record")
+	// ErrNotPublic is a stranger's server that is not at a public address
+	// on port 443, where a stranger's lookup never goes (Stranger).
+	ErrNotPublic = errors.New("the organization's server is not at a public address on port 443")
+	// ErrBusy is a stranger's lookup while as many as may run are running,
+	// or as many as may start in a minute have.
+	ErrBusy = errors.New("too many lookups for strangers now")
 )
 
 // Config says how to reach other organizations.
@@ -41,14 +49,38 @@ type Config struct {
 	ExtraRoots []*x509.Certificate
 	// AllowPrivate permits partner servers on private and loopback addresses.
 	// Without it, discovery refuses them, so a stranger's DNS record cannot
-	// make this server open connections inside its own network.
+	// make this server open connections inside its own network. A lookup a
+	// stranger starts never goes there, whatever it says (Stranger).
 	AllowPrivate bool
+	// LabStrangers lets a lookup a stranger starts go wherever a partner's
+	// may. Only tests and mohur-lab set it, whose servers all listen on
+	// loopback, each at a port of its own; mohurd has no option for it.
+	LabStrangers bool
 }
+
+// strangerLookups is how many lookups strangers may have running at once,
+// and strangerRate how many they may start in a minute, all together.
+const (
+	strangerLookups = 4
+	strangerRate    = 60
+)
 
 // Verifier performs discovery and makes the HTTP client used for federation.
 type Verifier struct {
 	resolver *net.Resolver
 	client   *http.Client
+	// strangers is the client for lookups strangers start: it reaches only
+	// public addresses on port 443, and keeps no connection.
+	strangers    *http.Client
+	labStrangers bool
+	// lookups holds a place for each stranger's lookup running; started
+	// counts those begun since window, at most rate.
+	lookups chan struct{}
+	mu      sync.Mutex
+	window  time.Time
+	started int
+	rate    int
+	now     func() time.Time
 }
 
 // New builds a Verifier.
@@ -68,33 +100,65 @@ func New(cfg Config) (*Verifier, error) {
 	for _, c := range cfg.ExtraRoots {
 		roots.AddCert(c)
 	}
-	dialer := &net.Dialer{Timeout: 10 * time.Second, Resolver: resolver, Control: func(_, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
+	partner := func(_, address string, _ syscall.RawConn) error {
+		ip, _, err := dialed(address)
 		if err != nil {
 			return err
-		}
-		ip := net.ParseIP(host)
-		if ip == nil {
-			return fmt.Errorf("refusing unresolved address")
 		}
 		if !cfg.AllowPrivate && !public(ip) {
 			return fmt.Errorf("refusing private address %s", ip)
 		}
 		return nil
-	}}
-	transport := &http.Transport{
-		DialContext:           dialer.DialContext,
-		TLSClientConfig:       &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       90 * time.Second,
-		ForceAttemptHTTP2:     true,
 	}
-	client := &http.Client{Transport: transport, Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	return &Verifier{resolver: resolver, client: client}, nil
+	stranger := strangerAddress
+	if cfg.LabStrangers {
+		stranger = partner
+	}
+	newClient := func(control func(string, string, syscall.RawConn) error, keepAlive bool) *http.Client {
+		dialer := &net.Dialer{Timeout: 10 * time.Second, Resolver: resolver, Control: control}
+		transport := &http.Transport{
+			DialContext:           dialer.DialContext,
+			TLSClientConfig:       &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+			MaxIdleConnsPerHost:   4,
+			IdleConnTimeout:       90 * time.Second,
+			ForceAttemptHTTP2:     true,
+			DisableKeepAlives:     !keepAlive,
+		}
+		return &http.Client{Transport: transport, Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+	}
+	return &Verifier{resolver: resolver, client: newClient(partner, true), strangers: newClient(stranger, false), labStrangers: cfg.LabStrangers,
+		lookups: make(chan struct{}, strangerLookups), rate: strangerRate, now: time.Now}, nil
+}
+
+// dialed reads the address a dialer is about to connect to.
+func dialed(address string) (net.IP, string, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, "", err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return nil, "", fmt.Errorf("refusing unresolved address")
+	}
+	return ip, port, nil
+}
+
+// strangerAddress lets a stranger's lookup connect only to a public address
+// on port 443: its record cannot make this server open a connection inside
+// its network, or to another port anywhere (S10, S54).
+func strangerAddress(_, address string, _ syscall.RawConn) error {
+	ip, port, err := dialed(address)
+	if err != nil {
+		return err
+	}
+	if port != "443" || !public(ip) {
+		return ErrNotPublic
+	}
+	return nil
 }
 
 // ParseRoots reads PEM certificates for Config.ExtraRoots.
@@ -122,14 +186,54 @@ func ParseRoots(pemBytes []byte) ([]*x509.Certificate, error) {
 }
 
 // Public reports whether ip is an ordinary internet address: not loopback,
-// private, link-local, shared or unspecified.
+// private, link-local, multicast, shared, reserved, for documentation or
+// benchmarks, or an IPv6 address that carries or leads to an IPv4 one.
 func Public(ip net.IP) bool { return public(ip) }
 
+// globalIPv6 is where every ordinary IPv6 address is. Outside it are, among
+// others, NAT64 (64:ff9b::/96), which a gateway turns into any IPv4
+// address, unique local and link-local addresses, and IPv4-compatible ones.
+var globalIPv6 = netip.MustParsePrefix("2000::/3")
+
+// notPublic are the ranges no ordinary server is in that the net package
+// does not name: shared (carrier-grade NAT), reserved, documentation and
+// benchmarking addresses, IETF protocol assignments such as Teredo, and the
+// IPv6 ranges that carry an IPv4 address to a relay, as 6to4 does (S10).
+var notPublic = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
 func public(ip net.IP) bool {
-	return !(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() ||
-		// 100.64.0.0/10 carrier-grade NAT and 0.0.0.0/8 are not reachable public hosts either.
-		(ip.To4() != nil && (ip.To4()[0] == 100 && ip.To4()[1]&0xc0 == 64 || ip.To4()[0] == 0)))
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	a = a.Unmap()
+	if a.Is6() && !globalIPv6.Contains(a) {
+		return false
+	}
+	if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
+		a.IsUnspecified() || a.IsMulticast() || a.IsInterfaceLocalMulticast() {
+		return false
+	}
+	for _, p := range notPublic {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
 }
 
 // Client is the HTTP client for talking to partner servers.
@@ -188,13 +292,20 @@ func (v *Verifier) TXTAt(ctx context.Context, name, domain string) (proto.TXT, e
 
 // Document fetches a server's signed organization document over verified TLS.
 func (v *Verifier) Document(ctx context.Context, server string) (proto.OrgDoc, error) {
+	return v.document(ctx, v.client, server)
+}
+
+func (v *Verifier) document(ctx context.Context, client *http.Client, server string) (proto.OrgDoc, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+server+"/.well-known/mohur", nil)
 	if err != nil {
 		return proto.OrgDoc{}, ErrUnreachable
 	}
-	resp, err := v.client.Do(req)
+	resp, err := client.Do(req)
+	if errors.Is(err, ErrNotPublic) {
+		return proto.OrgDoc{}, ErrNotPublic
+	}
 	if err != nil {
 		return proto.OrgDoc{}, ErrUnreachable
 	}
@@ -220,10 +331,56 @@ func (v *Verifier) Lookup(ctx context.Context, domain string) (proto.OrgDoc, err
 	return v.Verify(ctx, domain, t)
 }
 
+// Stranger looks up an organization for a request that comes before its
+// signature can be checked, as a request to connect does: anyone can start
+// one. Its server is reached only at a public address on port 443, whatever
+// AllowPrivate says, so a stranger's record cannot make this server open a
+// connection inside its network, or to another port anywhere (S10, S54).
+// Only strangerLookups run at once and strangerRate start in a minute, all
+// together; past that it is ErrBusy.
+func (v *Verifier) Stranger(ctx context.Context, domain string) (proto.OrgDoc, error) {
+	select {
+	case v.lookups <- struct{}{}:
+		defer func() { <-v.lookups }()
+	default:
+		return proto.OrgDoc{}, ErrBusy
+	}
+	if !v.start() {
+		return proto.OrgDoc{}, ErrBusy
+	}
+	t, err := v.TXT(ctx, domain)
+	if err != nil {
+		return proto.OrgDoc{}, err
+	}
+	// A record naming another port is refused before anything is dialled.
+	if _, port, err := net.SplitHostPort(t.Server); err == nil && port != "443" && !v.labStrangers {
+		return proto.OrgDoc{}, ErrNotPublic
+	}
+	return v.verify(ctx, v.strangers, domain, t)
+}
+
+// start counts a stranger's lookup, and reports whether it may begin.
+func (v *Verifier) start() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if now := v.now(); now.Sub(v.window) >= time.Minute {
+		v.window, v.started = now, 0
+	}
+	if v.started >= v.rate {
+		return false
+	}
+	v.started++
+	return true
+}
+
 // Verify checks an organization against the record already read for its
 // domain: its server's signed document must name the same key.
 func (v *Verifier) Verify(ctx context.Context, domain string, t proto.TXT) (proto.OrgDoc, error) {
-	d, err := v.Document(ctx, t.Server)
+	return v.verify(ctx, v.client, domain, t)
+}
+
+func (v *Verifier) verify(ctx context.Context, client *http.Client, domain string, t proto.TXT) (proto.OrgDoc, error) {
+	d, err := v.document(ctx, client, t.Server)
 	if err != nil {
 		return proto.OrgDoc{}, err
 	}

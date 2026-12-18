@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/denyfirst/mohur/internal/discover"
 	"github.com/denyfirst/mohur/internal/proto"
 	"github.com/denyfirst/mohur/internal/store"
 )
@@ -85,6 +86,9 @@ type fedError struct {
 	older bool
 	newer bool
 	ended bool
+	// add is set when the partner cannot check us from a request, as our
+	// server is not at a public address on port 443 (addFirst).
+	add bool
 	// clock is set when the partner refused us while its clock and ours
 	// differ by more than proto.FedClockSkew.
 	clock bool
@@ -150,7 +154,7 @@ func (s *Server) answered(c store.Connection, resp *http.Response, msg string) e
 		msg = p.Error
 	}
 	fe := &fedError{partner: c.Domain, status: resp.StatusCode, msg: msg, older: version == store.VersionOlder,
-		newer: version == store.VersionNewer, ended: endedAnswer(resp),
+		newer: version == store.VersionNewer, ended: endedAnswer(resp), add: addAnswer(resp),
 		clock: seen && resp.StatusCode == http.StatusForbidden && time.Duration(abs(off))*time.Second > proto.FedClockSkew}
 	if fe.ended {
 		s.endHere(c)
@@ -543,8 +547,17 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		f.sum = sum256(body)
 	}
-	doc, err := s.disc.Lookup(r.Context(), f.from)
-	if err != nil {
+	doc, err := s.lookupAsker(r, f)
+	switch {
+	case errors.Is(err, discover.ErrBusy):
+		fail(w, http.StatusServiceUnavailable, "Try again later.")
+		return
+	case errors.Is(err, discover.ErrNotPublic):
+		o, _, _ := s.org()
+		w.Header().Set(hConnection, connectionAdd)
+		fail(w, http.StatusForbidden, o.Domain+" cannot check your organization from a request: your server is not at a public address on port 443. Ask its admin to add your organization on their Partners page.")
+		return
+	case err != nil:
 		fail(w, http.StatusForbidden, "Your organization could not be verified: "+discoverMessage(err))
 		return
 	}
@@ -599,6 +612,31 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("connection request received", "partner", f.from, "state", c.State)
 	writeJSON(w, http.StatusOK, map[string]any{"state": c.State})
+}
+
+// lookupAsker verifies the organization asking to connect from its domain.
+// Anyone can ask, so the lookup is a stranger's: it reaches only a public
+// address on port 443, a few at a time (S10, S54). A partner our admin added
+// asking with the key we know it by is looked up as our admin's own lookups
+// are, as it may be on the same private network. The key is checked first,
+// so no one else learns whom our admin added.
+func (s *Server) lookupAsker(r *http.Request, f fedRequest) (proto.OrgDoc, error) {
+	if c, err := s.st.Connection(f.from); err == nil && c.State != store.Incoming && s.signedBy(r, f, c.Key) {
+		return s.disc.Lookup(r.Context(), f.from)
+	}
+	return s.disc.Stranger(r.Context(), f.from)
+}
+
+// signedBy reports whether a request is signed with key, as this version or
+// an older one signs, without taking its nonce.
+func (s *Server) signedBy(r *http.Request, f fedRequest, key string) bool {
+	k, err := proto.PublicKey(key)
+	if err != nil {
+		return false
+	}
+	o, _, _ := s.org()
+	fields := fedFields(r.Method, f.path, f.from, o.Domain, f.at, f.nonce, f.sum)
+	return proto.Verify(k, f.sig, proto.ContextFed, fields...) || proto.Verify(k, f.sig, proto.ContextFedV1, fields...)
 }
 
 // fed wraps handlers for partners we already know: the signature must verify
