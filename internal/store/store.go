@@ -38,6 +38,8 @@ var (
 	ErrNoDevice = errors.New("no such device")
 	// ErrExists means a record with that id was stored meanwhile.
 	ErrExists = errors.New("already exists")
+	// ErrHash means a file is not the one its sender's signed hash names.
+	ErrHash = errors.New("not the file its hash names")
 	// ErrBusy means no password check could start in time.
 	ErrBusy = errors.New("busy")
 )

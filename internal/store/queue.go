@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -337,6 +338,19 @@ const partSuffix = ".part"
 // stopped; ErrExists is a file stored meanwhile under the same id; ErrStorage
 // is this server failing to keep it.
 func (s *Store) PutBlob(id, from, to string, r io.Reader) (Blob, error) {
+	return s.putBlob(id, from, to, r, nil)
+}
+
+// PutBlobSum is PutBlob for a file whose SHA-256 its sender signed: a file
+// that hashes otherwise is removed before it is recorded, as ErrHash.
+func (s *Store) PutBlobSum(id, from, to string, r io.Reader, sum []byte) (Blob, error) {
+	if len(sum) != sha256.Size {
+		return Blob{}, ErrHash
+	}
+	return s.putBlob(id, from, to, r, sum)
+}
+
+func (s *Store) putBlob(id, from, to string, r io.Reader, sum []byte) (Blob, error) {
 	if !proto.ID(id) {
 		return Blob{}, ErrRefused
 	}
@@ -350,8 +364,14 @@ func (s *Store) PutBlob(id, from, to string, r io.Reader) (Blob, error) {
 		return Blob{}, storageError(err)
 	}
 	src := &errReader{r: io.LimitReader(r, proto.MaxBlob+1)}
-	n, err := io.Copy(f, src)
-	if err == nil {
+	h := sha256.New()
+	var dst io.Writer = f
+	if sum != nil {
+		dst = io.MultiWriter(f, h)
+	}
+	n, err := io.Copy(dst, src)
+	wrong := err == nil && sum != nil && !bytes.Equal(h.Sum(nil), sum)
+	if err == nil && !wrong {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {
@@ -361,6 +381,9 @@ func (s *Store) PutBlob(id, from, to string, r io.Reader) (Blob, error) {
 	case src.err != nil || n > proto.MaxBlob || (err == nil && n == 0):
 		_ = s.blobs.Remove(tmp)
 		return Blob{}, ErrRefused
+	case wrong:
+		_ = s.blobs.Remove(tmp)
+		return Blob{}, ErrHash
 	case err != nil:
 		_ = s.blobs.Remove(tmp)
 		return Blob{}, storageError(err)
@@ -525,10 +548,12 @@ func (s *Store) removeStrays(tx *bolt.Tx, part, blob time.Duration) int {
 	return n
 }
 
-// FreshNonce records a federation request nonce and reports whether it was new.
+// FreshNonce records a federation request nonce and reports whether it was
+// new. A nonce this server failed to keep, such as on a full disk, is not
+// new: the same request sent again would be taken again (S11).
 func (s *Store) FreshNonce(nonce string) bool {
 	fresh := false
-	_ = s.db.Update(func(tx *bolt.Tx) error {
+	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketNonces)
 		if b.Get([]byte(nonce)) != nil {
 			return nil
@@ -538,7 +563,7 @@ func (s *Store) FreshNonce(nonce string) bool {
 		fresh = true
 		return b.Put([]byte(nonce), exp[:])
 	})
-	return fresh
+	return err == nil && fresh
 }
 
 // Sweep deletes expired envelopes, held mail, blobs and nonces, files no

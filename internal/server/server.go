@@ -87,6 +87,10 @@ type Server struct {
 	reqIdle   *sync.Cond
 	reqN      int
 	reqClosed bool
+	// olderBy holds, by the partner each claims to be, the large bodies of
+	// older senders being read before their signature checks (olderRead).
+	olderMu sync.Mutex
+	olderBy map[string]bool
 }
 
 type adminSession struct {
@@ -119,6 +123,7 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 		setupSeed: map[[32]byte]pendingSeed{}, waiters: map[string][]chan struct{}{},
 		limits: limiter{windows: map[string]*window{}}, retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
 	s.stopping = make(chan struct{})
+	s.olderBy = map[string]bool{}
 	s.reqIdle = sync.NewCond(&s.reqMu)
 	s.setPace(defaultPace)
 	if _, err := rand.Read(s.challengeKey[:]); err != nil {
@@ -213,12 +218,12 @@ func (s *Server) Handler() http.Handler {
 	// The paths keep v1: the version is in what is signed (proto.ContextFed)
 	// and in the Mohur-Fed header of every answer.
 	mux.HandleFunc("POST /fed/v1/connect", s.fedRoute(s.fedConnect))
-	mux.HandleFunc("POST /fed/v1/accept", s.fedRoute(s.fed(s.fedAccept)))
-	mux.HandleFunc("POST /fed/v1/disconnect", s.fedRoute(s.fed(s.fedDisconnect)))
-	mux.HandleFunc("GET /fed/v1/directory", s.fedRoute(s.fed(s.fedDirectory)))
-	mux.HandleFunc("GET /fed/v1/keys", s.fedRoute(s.fed(s.fedKeys)))
-	mux.HandleFunc("POST /fed/v1/deliver", s.fedRoute(s.fed(s.fedDeliver)))
-	mux.HandleFunc("POST /fed/v1/changed", s.fedRoute(s.fed(s.fedChanged)))
+	mux.HandleFunc("POST /fed/v1/accept", s.fedRoute(s.fed(fedNotice, s.fedAccept)))
+	mux.HandleFunc("POST /fed/v1/disconnect", s.fedRoute(s.fed(fedNotice, s.fedDisconnect)))
+	mux.HandleFunc("GET /fed/v1/directory", s.fedRoute(s.fed(fedNoBody, s.fedDirectory)))
+	mux.HandleFunc("GET /fed/v1/keys", s.fedRoute(s.fed(fedNoBody, s.fedKeys)))
+	mux.HandleFunc("POST /fed/v1/deliver", s.fedRoute(s.fed(maxFedBody, s.fedDeliver)))
+	mux.HandleFunc("POST /fed/v1/changed", s.fedRoute(s.fed(fedNotice, s.fedChanged)))
 	mux.HandleFunc("PUT /fed/v1/blobs/{id}", s.fedRoute(s.fedBlob))
 
 	return s.tracked(s.paced(secureHeaders(mux)))

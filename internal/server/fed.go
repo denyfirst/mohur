@@ -53,8 +53,6 @@ func (s *Server) fedRoute(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-const maxFedBody = 2 * proto.MaxEnvelopesSend * proto.MaxBody
-
 func fedFields(method, path, from, to, at, nonce string, bodyHash []byte) []string {
 	return []string{method, path, from, to, at, nonce, proto.B64(bodyHash)}
 }
@@ -70,6 +68,7 @@ func (s *Server) signRequest(req *http.Request, to string, bodyHash []byte) erro
 	req.Header.Set(hTo, to)
 	req.Header.Set(hTime, at)
 	req.Header.Set(hNonce, nonce)
+	req.Header.Set(hBody, proto.B64(bodyHash))
 	req.Header.Set(hSig, proto.Sign(key, proto.ContextFed, fedFields(req.Method, req.URL.RequestURI(), o.Domain, to, at, nonce, bodyHash)...))
 	return nil
 }
@@ -423,8 +422,12 @@ func (s *Server) putBlob(ctx context.Context, c store.Connection, id string) err
 	return s.answered(c, resp, "a file was refused")
 }
 
+// fedRequest is what a federation request's headers say. sum is the SHA-256
+// of its body: the one the sender named in Mohur-Body, or, from a sender
+// older than this release, the one its body was read for.
 type fedRequest struct {
 	from, path, at, nonce, sig string
+	sum                        []byte
 }
 
 // Why fedHeaders refused a request.
@@ -434,7 +437,8 @@ var (
 )
 
 // fedHeaders checks the parts of a federation request that need no key: it
-// is addressed to us, it is recent, and its nonce is new.
+// is addressed to us, it is recent, its nonce is shaped as one and a body
+// hash it names is a SHA-256.
 func (s *Server) fedHeaders(r *http.Request) (fedRequest, error) {
 	o, _, ok := s.org()
 	if !ok {
@@ -444,6 +448,11 @@ func (s *Server) fedHeaders(r *http.Request) (fedRequest, error) {
 	if d, err := proto.Domain(f.from); err != nil || d != f.from || f.from == o.Domain || r.Header.Get(hTo) != o.Domain || !proto.ID(f.nonce) {
 		return fedRequest{}, errFedHeaders
 	}
+	sum, err := bodySum(r)
+	if err != nil {
+		return fedRequest{}, errFedHeaders
+	}
+	f.sum = sum
 	at, err := strconv.ParseInt(f.at, 10, 64)
 	if err != nil {
 		return fedRequest{}, errFedHeaders
@@ -465,16 +474,33 @@ func refuseHeaders(w http.ResponseWriter, err error) {
 	fail(w, http.StatusForbidden, "Refused.")
 }
 
-// fedSigned checks a request's signature and that its nonce is new. A request
-// signed the way servers before several devices sign is not taken; older
-// reports it, so the sender can be told to update instead of only refused.
-func (s *Server) fedSigned(r *http.Request, f fedRequest, key ed25519.PublicKey, bodyHash []byte) (ok, older bool) {
+// fedSigned checks a request's signature over the body hash f names, and
+// that its nonce is new. A request signed the way servers before several
+// devices sign is not taken; older reports it, so the sender can be told to
+// update instead of only refused.
+func (s *Server) fedSigned(r *http.Request, f fedRequest, key ed25519.PublicKey) (ok, older bool) {
 	o, _, _ := s.org()
-	fields := fedFields(r.Method, f.path, f.from, o.Domain, f.at, f.nonce, bodyHash)
+	fields := fedFields(r.Method, f.path, f.from, o.Domain, f.at, f.nonce, f.sum)
 	if proto.Verify(key, f.sig, proto.ContextFed, fields...) {
 		return s.st.FreshNonce(f.nonce), false
 	}
 	return false, proto.Verify(key, f.sig, proto.ContextFedV1, fields...)
+}
+
+// signedBody reads the body of a request whose signature checked over the
+// hash it named, at most limit bytes, and refuses it unless it is that body:
+// the signature does not cover any other.
+func signedBody(w http.ResponseWriter, r *http.Request, f fedRequest, limit int64) ([]byte, bool) {
+	body, status := readFedBody(r, limit)
+	if status != 0 {
+		fail(w, status, "Refused.")
+		return nil, false
+	}
+	if !bytes.Equal(sum256(body), f.sum) {
+		fail(w, http.StatusForbidden, "Refused.")
+		return nil, false
+	}
+	return body, true
 }
 
 // refuseSigned answers a request whose signature did not check. An older
@@ -508,10 +534,14 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "Refused.")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<10))
-	if err != nil {
-		fail(w, http.StatusBadRequest, "Refused.")
-		return
+	named := f.sum != nil
+	if !named {
+		body, status := readFedBody(r, fedNotice)
+		if status != 0 {
+			fail(w, status, "Refused.")
+			return
+		}
+		f.sum = sum256(body)
 	}
 	doc, err := s.disc.Lookup(r.Context(), f.from)
 	if err != nil {
@@ -519,13 +549,17 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, _ := proto.PublicKey(doc.Key)
-	h := sha256.Sum256(body)
 	// A request an older server signed with the key its domain shows is
 	// kept, so our admin sees it, and that server is told to update (C150).
-	ok, older := s.fedSigned(r, f, key, h[:])
+	ok, older := s.fedSigned(r, f, key)
 	if !ok && (!older || !s.st.FreshNonce(f.nonce)) {
 		s.refuseSigned(w, older)
 		return
+	}
+	if named {
+		if _, ok := signedBody(w, r, f, fedNotice); !ok {
+			return
+		}
 	}
 	c, err := s.st.Asked(doc)
 	if errors.Is(err, store.ErrTooMany) {
@@ -569,19 +603,39 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 
 // fed wraps handlers for partners we already know: the signature must verify
 // with the pinned key, and the connection must be in a state the path allows.
-func (s *Server) fed(h func(http.ResponseWriter, *http.Request, store.Connection, []byte)) http.HandlerFunc {
+// The body, at most limit bytes, is read once the signature checks over the
+// hash its sender named. A sender older than this release names none: its
+// body is read first, before anything depends on whether a connection
+// exists, so every refusal before the signature reads alike (S3).
+func (s *Server) fed(limit int64, h func(http.ResponseWriter, *http.Request, store.Connection, []byte)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		f, err := s.fedHeaders(r)
 		if err != nil {
 			refuseHeaders(w, err)
 			return
 		}
+		named := f.sum != nil
+		var body []byte
+		if !named {
+			done, err := s.olderRead(f.from, limit)
+			if err != nil {
+				fail(w, http.StatusServiceUnavailable, "Try again later.")
+				return
+			}
+			defer done()
+			var status int
+			if body, status = readFedBody(r, limit); status != 0 {
+				fail(w, status, "Refused.")
+				return
+			}
+			f.sum = sum256(body)
+		}
 		c, err := s.st.Connection(f.from)
 		if errors.Is(err, store.ErrNotFound) {
-			s.noConnection(w, r, f, maxFedBody)
+			s.noConnection(w, r, f)
 			return
 		}
-		if err != nil || !allowedState(r.URL.Path, c.State) {
+		if err != nil {
 			fail(w, http.StatusForbidden, "Refused.")
 			return
 		}
@@ -590,22 +644,26 @@ func (s *Server) fed(h func(http.ResponseWriter, *http.Request, store.Connection
 			fail(w, http.StatusForbidden, "Refused.")
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxFedBody+1))
-		if err != nil || len(body) > maxFedBody {
-			fail(w, http.StatusRequestEntityTooLarge, "Refused.")
-			return
-		}
-		hash := sha256.Sum256(body)
-		if ok, older := s.fedSigned(r, f, key, hash[:]); !ok {
+		if ok, older := s.fedSigned(r, f, key); !ok {
 			if older && s.st.FreshNonce(f.nonce) {
 				s.setVersion(c.Domain, store.VersionOlder)
 			}
 			s.refuseSigned(w, older)
 			return
 		}
+		if !allowedState(r.URL.Path, c.State) {
+			fail(w, http.StatusForbidden, "Refused.")
+			return
+		}
 		// It signed as this version does: it updated.
 		if c.Version == store.VersionOlder {
 			s.setVersion(c.Domain, "")
+		}
+		if named {
+			var ok bool
+			if body, ok = signedBody(w, r, f, limit); !ok {
+				return
+			}
 		}
 		h(w, r, c, body)
 	}
@@ -755,31 +813,77 @@ func (s *Server) fedDeliver(w http.ResponseWriter, _ *http.Request, c store.Conn
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// fedBlob receives an encrypted file from a partner. The body is stored while
-// it is hashed, and removed again if the signature does not cover that hash.
+// fedBlob receives an encrypted file from a partner. Its signature is checked
+// over the hash the sender named before a byte of the file is read, and the
+// file is recorded only if it is the one that hash names. A sender older than
+// this release names none: its file is stored while it is hashed, as one of
+// olderReads, and removed again unless the signature covers that hash and the
+// partner may send it.
 func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 	f, err := s.fedHeaders(r)
 	if err != nil {
 		refuseHeaders(w, err)
 		return
 	}
-	c, err := s.st.Connection(f.from)
-	if errors.Is(err, store.ErrNotFound) {
-		s.noConnection(w, r, f, proto.MaxBlob)
-		return
-	}
-	key, kerr := proto.PublicKey(c.Key)
 	o, _, _ := s.org()
 	id, from, to := r.PathValue("id"), r.URL.Query().Get("from"), r.URL.Query().Get("to")
 	_, fromDomain, ferr := proto.Address(from)
 	toUser, toDomain, terr := proto.Address(to)
-	if err != nil || kerr != nil || c.State != store.Connected || !proto.ID(id) || ferr != nil || terr != nil ||
-		fromDomain != c.Domain || toDomain != o.Domain || r.ContentLength > proto.MaxBlob {
+	if !proto.ID(id) || ferr != nil || terr != nil || fromDomain != f.from || toDomain != o.Domain || r.ContentLength > proto.MaxBlob {
+		fail(w, http.StatusForbidden, "Refused.")
+		return
+	}
+	named := f.sum != nil
+	stored := false
+	if !named {
+		done, err := s.olderRead(f.from, proto.MaxBlob)
+		if err != nil {
+			fail(w, http.StatusServiceUnavailable, "Try again later.")
+			return
+		}
+		defer done()
+		var ok bool
+		if f.sum, stored, ok = s.olderBlob(w, r, f, id, from, to); !ok {
+			return
+		}
+	}
+	// drop removes a file an older sender's request stored before it was
+	// refused.
+	drop := func() {
+		if stored {
+			_ = s.st.DeleteBlob(id)
+		}
+	}
+	c, err := s.st.Connection(f.from)
+	if errors.Is(err, store.ErrNotFound) {
+		drop()
+		s.noConnection(w, r, f)
+		return
+	}
+	key, kerr := proto.PublicKey(c.Key)
+	if err != nil || kerr != nil {
+		drop()
+		fail(w, http.StatusForbidden, "Refused.")
+		return
+	}
+	if ok, older := s.fedSigned(r, f, key); !ok {
+		drop()
+		s.refuseSigned(w, older)
+		return
+	}
+	if c.State != store.Connected {
+		drop()
 		fail(w, http.StatusForbidden, "Refused.")
 		return
 	}
 	if p, err := s.st.Person(toUser); err != nil || p.State != store.Active || !c.Allows(toUser) {
+		drop()
 		fail(w, http.StatusNotFound, "Refused.")
+		return
+	}
+	if !named {
+		// The file was read already: the one stored, or one here before it.
+		s.sameBlob(w, id, from, to)
 		return
 	}
 	if _, err := s.st.Blob(id); err == nil {
@@ -788,29 +892,54 @@ func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 		s.sameBlob(w, id, from, to)
 		return
 	}
-	h := sha256.New()
-	b, err := s.st.PutBlob(id, from, to, io.TeeReader(http.MaxBytesReader(w, r.Body, proto.MaxBlob), h))
+	_, err = s.st.PutBlobSum(id, from, to, http.MaxBytesReader(w, r.Body, proto.MaxBlob), f.sum)
 	switch {
 	case errors.Is(err, store.ErrExists):
 		// Another try of the same file was stored while this one came.
 		s.sameBlob(w, id, from, to)
-		return
+	case errors.Is(err, store.ErrHash):
+		// The signature does not cover this file.
+		fail(w, http.StatusForbidden, "Refused.")
 	case errors.Is(err, store.ErrStorage):
 		// This server failing passes: the partner keeps the file and tries
 		// again.
 		s.log.Warn("a file from a partner could not be stored", "partner", c.Domain, "err", err)
 		fail(w, http.StatusServiceUnavailable, "Try again later.")
-		return
 	case err != nil:
 		fail(w, http.StatusBadRequest, "Refused.")
-		return
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{})
 	}
-	if ok, older := s.fedSigned(r, f, key, h.Sum(nil)); !ok {
-		_ = s.st.DeleteBlob(b.ID)
-		s.refuseSigned(w, older)
-		return
+}
+
+// olderBlob reads the file of a sender that named no hash, as it must be read
+// to learn the hash its signature covers: stored, unless a file with its id
+// is here already. stored says which. It answers the request itself when the
+// file cannot be read or kept.
+func (s *Server) olderBlob(w http.ResponseWriter, r *http.Request, f fedRequest, id, from, to string) (sum []byte, stored, ok bool) {
+	h := sha256.New()
+	body := io.TeeReader(http.MaxBytesReader(w, r.Body, proto.MaxBlob), h)
+	if _, err := s.st.Blob(id); err == nil {
+		if _, err := io.Copy(io.Discard, body); err != nil {
+			fail(w, http.StatusBadRequest, "Refused.")
+			return nil, false, false
+		}
+		return h.Sum(nil), false, true
 	}
-	writeJSON(w, http.StatusOK, map[string]any{})
+	_, err := s.st.PutBlob(id, from, to, body)
+	switch {
+	case errors.Is(err, store.ErrExists):
+		// Another try of the same file was stored while this one came.
+		return h.Sum(nil), false, true
+	case errors.Is(err, store.ErrStorage):
+		s.log.Warn("a file from a partner could not be stored", "partner", f.from, "err", err)
+		fail(w, http.StatusServiceUnavailable, "Try again later.")
+		return nil, false, false
+	case err != nil:
+		fail(w, http.StatusBadRequest, "Refused.")
+		return nil, false, false
+	}
+	return h.Sum(nil), true, true
 }
 
 // sameBlob answers a partner sending a file we already have: taken when it
