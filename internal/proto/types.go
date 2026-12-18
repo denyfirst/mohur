@@ -170,7 +170,7 @@ type Envelope struct {
 	ToDevice   uint32     `json:"toDevice"`
 	Type       int        `json:"type"`
 	Body       string     `json:"body"`
-	Blobs      []string   `json:"blobs,omitempty"`
+	Blobs      Blobs      `json:"blobs,omitempty"`
 	Time       int64      `json:"time"`
 }
 
@@ -246,10 +246,10 @@ type Bundle struct {
 // carries their organization's signed Departure instead; servers from before
 // departures skip such an entry, as it has no device.
 type Person struct {
-	Address string       `json:"address"`
-	Name    string       `json:"name"`
-	Devices []DeviceCert `json:"devices"`
-	Left    *Departure   `json:"left,omitempty"`
+	Address string     `json:"address"`
+	Name    string     `json:"name"`
+	Devices Devices    `json:"devices"`
+	Left    *Departure `json:"left,omitempty"`
 }
 
 // Departure is an organization's statement that a person left it. Their

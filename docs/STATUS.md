@@ -370,7 +370,10 @@
   address on port 443, never a private, reserved or NAT64 one, four at a
   time and 60 a minute; servers on a private network connect by each admin
   adding the other, and a request in a partner's name without its key, or
-  from one that asked before, hears what any stranger hears.
+  from one that asked before, hears what any stranger hears. A list an app
+  or a partner sends is refused as soon as it holds more than any Mohur
+  sends, before its entries are made, and a partner's answer other than its
+  directory is read up to 64 KiB.
   Each device gets
   and acknowledges only its own mail, from colleagues and partners, with
   files; a person's devices fetch files the person sent; a partner's mail for
