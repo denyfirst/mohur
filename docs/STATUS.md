@@ -357,7 +357,16 @@
   IPv6, by /48 once half are open; a refused one is closed at once. A stop
   answers a waiting inbox at once, cuts what outlasts its grace, and waits
   for every request, the work they started and the background work before
-  it returns.
+  it returns. A federation request whose signature does not check, from a
+  stranger or in a partner's name, is refused in the same words before a
+  byte of its body is read, whether a connection exists and whoever a file
+  is for; a signed one is taken only with the body it named, a file that
+  is not the one named leaves nothing on disk, each path takes only the
+  body it needs, and a malformed body hash is refused. A sender older than
+  this release still delivers, sends files and reads, with its bodies read
+  first and bounded, two large ones at a time; a third waits with 503 while
+  small ones and newer senders go. A nonce the server could not write is
+  not new.
   Each device gets
   and acknowledges only its own mail, from colleagues and partners, with
   files; a person's devices fetch files the person sent; a partner's mail for

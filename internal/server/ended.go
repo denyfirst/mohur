@@ -1,9 +1,7 @@
 package server
 
 import (
-	"crypto/sha256"
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/denyfirst/mohur/internal/proto"
@@ -22,27 +20,20 @@ const (
 )
 
 // noConnection answers a federation request from a domain we have no
-// connection with. body is at most limit bytes, the most the path takes.
-func (s *Server) noConnection(w http.ResponseWriter, r *http.Request, f fedRequest, limit int64) {
+// connection with, over the body hash f names: its body is never read here.
+func (s *Server) noConnection(w http.ResponseWriter, r *http.Request, f fedRequest) {
 	keys, err := s.st.EndedKeys(f.from)
 	if err != nil {
 		fail(w, http.StatusForbidden, "Refused.")
 		return
 	}
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(r.Body, limit+1))
-	if err != nil || n > limit {
-		fail(w, http.StatusForbidden, "Refused.")
-		return
-	}
-	hash := h.Sum(nil)
 	older := false
 	for _, k := range keys {
 		key, err := proto.PublicKey(k)
 		if err != nil {
 			continue
 		}
-		ok, old := s.fedSigned(r, f, key, hash)
+		ok, old := s.fedSigned(r, f, key)
 		if ok {
 			o, _, _ := s.org()
 			s.log.Info("told a former partner there is no connection", "partner", f.from)

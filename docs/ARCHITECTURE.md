@@ -397,7 +397,8 @@ copied it, and a saved file stays where it was saved.
 - The app encrypts for each recipient device and sends the result to its own
   server. A server forwards to the partner's server with a request signed by
   its organization key. The partner's server checks the signature against the
-  pinned key, the connection, the sender's domain and the recipient.
+  pinned key before it reads the body, then the connection, the sender's
+  domain and the recipient.
 - A file goes to a partner once for each try, however many of the
   recipient's devices the message is for. A message the partner refuses as
   malformed or too large is shown as not sent; it would be refused again.
@@ -541,7 +542,27 @@ minute; the ones that did are kept for two minutes, so the server holds
 only real sign-ins.
 
 Federation requests older than five minutes, or with a nonce already seen, are
-refused. Servers from before several devices per person signed under
+refused; a nonce counts as seen once it is written, and one this server
+could not write is refused.
+
+A federation request names the SHA-256 of its body in `Mohur-Body`, the hash
+its signature covers. The receiver checks the signature, and keeps the
+nonce, before it reads a byte of the body, and takes the body only if it is
+the one named; a file is recorded only then. Until the signature checks,
+every refusal is the same 403 `Refused.`, whether a connection exists and
+whoever a file is for, so a stranger learns nothing of an organization's
+partners or of who is chosen for them; only a signed request hears that a
+person is not chosen or that the connection ended. Each path takes only the
+body it needs: none for a read, 64 bytes for a notice, 16 MiB for a
+delivery and one file. Releases before this one send no `Mohur-Body`, which
+they ignore when they receive it, and still work: their body is read first,
+before anything that depends on a connection, and a delivery or a file
+from them is read one at a time for each partner it claims to be and two
+at a time in all. Another waits with 503, which they try again on, so
+whoever claims to be a partner holds at most 32 MiB of memory and 200 MB
+of disk.
+
+Servers from before several devices per person signed under
 `mohur/fed/v1`. Such a request is answered with 503 and words that ask its
 admin to update, so that server keeps its mail and tries again (0.1.6 does;
 earlier ones leave it to their apps, which encrypt it again at each try, so
