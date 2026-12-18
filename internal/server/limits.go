@@ -107,7 +107,11 @@ func sourceHost(r *http.Request) string {
 // limitSource is who a per-source limit counts: the address for IPv4, and
 // the /64 for IPv6, which one host can fill with addresses (S19).
 func limitSource(r *http.Request) string {
-	host := sourceHost(r)
+	return sourceKey(sourceHost(r))
+}
+
+// sourceKey is limitSource for an address as text.
+func sourceKey(host string) string {
 	a, err := netip.ParseAddr(host)
 	if err != nil {
 		return host

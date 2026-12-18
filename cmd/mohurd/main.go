@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -118,34 +118,21 @@ func run() error {
 	// A copy of the database every day, in the backups folder beside it.
 	bak := &backups.Service{Store: st, Data: *dataDir, KeyFile: *keyFile, Log: log}
 	srv.SetBackups(bak)
-	hs := &http.Server{
-		Addr:              *listen,
-		Handler:           srv.Handler(),
-		TLSConfig:         tlsConfig,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-		MaxHeaderBytes:    16 << 10,
-		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelDebug),
+	hs := httpServer(srv.Handler(), tlsConfig, log)
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go srv.Run(ctx)
-	go upd.Run(ctx)
-	go bak.Run(ctx)
+	tasks := []func(context.Context){srv.Run, upd.Run, bak.Run}
 	if renew != nil {
-		go renew(ctx)
+		tasks = append(tasks, renew)
 	}
-	go func() {
-		<-ctx.Done()
-		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = hs.Shutdown(shut)
-	}()
 	log.Info("mohurd listening", "addr", *listen, "version", version)
-	if err := hs.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	err = serve(ctx, hs, server.LimitConnections(ln, log), srv, tasks...)
+	log.Info("mohurd stopped")
+	return err
 }
 
 // serverTLS chooses where the certificate comes from: Let's Encrypt, asked by

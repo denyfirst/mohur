@@ -636,6 +636,32 @@ through unlimited, and the log says so once a minute. An app may try to
 sign in 600 times a minute from one source, as an office signs in from one
 address; a try costs an HMAC, a record read and one signature check.
 
+## Connections
+
+A connection must keep moving. The TLS handshake and a request's headers
+have 10 seconds. A request's body must then come, and its answer be taken,
+at 32 KiB a second on average, after a grace of 30 seconds for the body and
+60 for the answer, so a 100 MB file goes over a slow line while a client
+that trickles or stops is cut. The answer's clock starts when the body was
+last read, and once a request is read in full nothing more is read until it
+is answered, so the inbox may wait its 25 seconds. A connection carries 32
+HTTP/2 requests at once, and an idle one closes after 2 minutes.
+
+mohurd keeps at most 3,072 connections open, a file each, with as many again
+for the files they move, inside the 8,192 files the service may open. While
+fewer than half are open, a source (an IPv4 address or an IPv6 /64) may open
+512, so an office behind one address works. Once half are open, a source
+may open 64, and an IPv6 /48, one site's addresses, 512, so a few hosts
+cannot take every connection. A connection past these limits is closed as
+it comes, and the log says so once a minute.
+
+When mohurd is told to stop, an app waiting for mail is answered at once and
+requests under way get 30 seconds; the rest are cut. mohurd then waits for
+every request, for the mail, notices and partner reads being sent, for the
+daily backup and update check and for certificate renewal, and closes the
+database only after all of them. A request that comes in that time gets
+503.
+
 ## What servers learn
 
 Servers see who writes to whom, when, and how large the ciphertext is. They do
