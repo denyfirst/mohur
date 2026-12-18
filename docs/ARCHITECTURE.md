@@ -574,6 +574,14 @@ at a time in all. Another waits with 503, which they try again on, so
 whoever claims to be a partner holds at most 32 MiB of memory and 200 MB
 of disk.
 
+A list that an app or a partner sends, in a request or an answer, is read
+one entry at a time and refused once it holds more than any Mohur sends: 32
+envelopes, four files to an envelope, five devices to a person, five key
+bundles, and 10,000 people and 1,000 who left in a partner's directory. A
+long list of tiny entries such as `[0,0,...]` never becomes that many
+entries in memory. A partner's answer is read up to 32 MiB for its
+directory and 64 KiB for anything else.
+
 Servers from before several devices per person signed under
 `mohur/fed/v1`. Such a request is answered with 503 and words that ask its
 admin to update, so that server keeps its mail and tries again (0.1.6 does;

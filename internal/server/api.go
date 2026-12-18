@@ -472,7 +472,7 @@ func (s *Server) readAgain(domain string) {
 func (s *Server) fetchPartner(c store.Connection, gen uint64) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(s.dirTry.Load()))
 	defer cancel()
-	var got []proto.Person
+	var got personList
 	if err := s.fedCall(ctx, c, "GET", "/fed/v1/directory", nil, &got); err != nil {
 		s.log.Info("a partner's people could not be read", "partner", c.Domain, "err", err)
 		return false
@@ -594,7 +594,9 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 			fail(w, http.StatusForbidden, notAllowed(conn))
 			return
 		}
-		err = s.fedCall(r.Context(), conn, "GET", "/fed/v1/keys?user="+user, nil, &bundles)
+		var got bundleList
+		err = s.fedCall(r.Context(), conn, "GET", "/fed/v1/keys?user="+user, nil, &got)
+		bundles = got
 		// A partner that cannot give keys now, because it cannot be reached,
 		// is busy or runs another Mohur, is answered as mail for it is: the
 		// app keeps the message and tries again.
@@ -660,7 +662,7 @@ func (s *Server) prekeys(w http.ResponseWriter, r *http.Request, c clientSession
 
 func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 	var in struct {
-		Envelopes []proto.Envelope `json:"envelopes"`
+		Envelopes envelopeList `json:"envelopes"`
 	}
 	if readJSON(r, 2*proto.MaxEnvelopesSend*proto.MaxBody, &in) != nil || len(in.Envelopes) == 0 || len(in.Envelopes) > proto.MaxEnvelopesSend {
 		fail(w, http.StatusBadRequest, "Refused.")

@@ -92,6 +92,9 @@ type org struct {
 	// the list as it is now, but only once the channel closes: an answer
 	// that was on its way while something changed.
 	dirHold *atomic.Pointer[chan struct{}]
+	// answer, when set, answers a request in the server's place when it
+	// returns true: a partner that sends what no Mohur sends.
+	answer *atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 }
 
 const (
@@ -208,7 +211,11 @@ func (l *lab) boot(domain string) *org {
 	cert := l.cert(host)
 	gate, mailHits, onMail, h := new(atomic.Int32), new(atomic.Int64), new(atomic.Pointer[func(string)]), srv.Handler()
 	dirHits, dirSlow, dirHold := new(atomic.Int64), new(atomic.Int64), new(atomic.Pointer[chan struct{}])
+	answer := new(atomic.Pointer[func(http.ResponseWriter, *http.Request) bool])
 	gated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f := answer.Load(); f != nil && (*f)(w, r) {
+			return
+		}
 		if r.URL.Path == "/fed/v1/directory" {
 			dirHits.Add(1)
 			if hold := dirHold.Load(); hold != nil {
@@ -310,7 +317,7 @@ func (l *lab) boot(domain string) *org {
 	t.Cleanup(func() { _ = hs.Close() })
 
 	jar, _ := cookiejar.New(nil)
-	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", logs: logs, gate: gate, mailHits: mailHits, onMail: onMail, dirHits: dirHits, dirSlow: dirSlow, dirHold: dirHold}
+	o := &org{lab: l, domain: domain, server: host + ":" + port, srv: srv, st: st, admin: l.client(jar), keyFile: dir + "/instance.key", logs: logs, gate: gate, mailHits: mailHits, onMail: onMail, dirHits: dirHits, dirSlow: dirSlow, dirHold: dirHold, answer: answer}
 	return o
 }
 

@@ -350,7 +350,7 @@ func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path s
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, answerLimit(path))).Decode(out)
 }
 
 // forward sends envelopes and their files to a partner, files first. Every
@@ -784,7 +784,7 @@ func (s *Server) fedKeys(w http.ResponseWriter, r *http.Request, c store.Connect
 
 func (s *Server) fedDeliver(w http.ResponseWriter, _ *http.Request, c store.Connection, body []byte) {
 	var in struct {
-		Envelopes []proto.Envelope `json:"envelopes"`
+		Envelopes envelopeList `json:"envelopes"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
