@@ -36,15 +36,26 @@ func countFiles(o *org) *atomic.Int64 {
 	return n
 }
 
-// fill gives d's device as much waiting mail as a device keeps.
+// fill gives d's device as much waiting mail as a device keeps, from people
+// at two partners, as no one of them may send it all.
 func fill(t *testing.T, d *device) {
 	t.Helper()
-	mail := make([]store.Mail, store.MaxQueued)
+	flood(t, d, store.MaxQueued-waiting(t, d), "one@elsewhere.test", "two@elsewhere.test", "one@somewhere.test", "two@somewhere.test")
+}
+
+// flood leaves n envelopes waiting for d's device, from senders in turn.
+func flood(t *testing.T, d *device, n int, from ...string) {
+	t.Helper()
+	before := waiting(t, d)
+	mail := make([]store.Mail, n)
 	for i := range mail {
-		mail[i] = store.Mail{Env: proto.Envelope{ID: randomID(), From: "someone@elsewhere.test", To: d.address, ToDevice: d.id, Type: 2, Body: "c2VhbGVk"}, Sent: time.Now()}
+		mail[i] = store.Mail{Env: proto.Envelope{ID: randomID(), From: from[i%len(from)], To: d.address, ToDevice: d.id, Type: 2, Body: "c2VhbGVk"}, Sent: time.Now()}
 	}
-	if _, _, err := d.org.st.EnqueueAll(mail, true); err != nil {
+	if _, _, err := d.org.st.EnqueueAll(mail, false); err != nil {
 		t.Fatal(err)
+	}
+	if got := waiting(t, d) - before; got != n {
+		t.Fatalf("%d of %d envelopes wait", got, n)
 	}
 }
 

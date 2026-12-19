@@ -149,12 +149,15 @@
   this version. A partner keeps mail that waited on the way only for the
   rest of its 30 days, and a clock ahead gives none extra; a message waits
   no longer than its file.
-  Each device has its own bound of 5,000 waiting envelopes: a full one
-  holds up none of the person's others, a copy for one's own full device
-  is left out, a colleague's app waits when every device of the recipient
-  is full, and a partner's mail for such a person is left out while the
-  rest of its request goes. Mail kept by earlier servers moves under its
-  device when the store opens. Two tries of one file at once keep the
+  Each device has its own bound of 10,000 waiting envelopes and 64 MB: a
+  full one holds up none of the person's others, a copy for one's own full
+  device is left out, a colleague's app waits when every device of the
+  recipient is full, and a partner's mail for such a person is left out
+  while the rest of its request goes. One sender may take a quarter of a
+  device's bound and one partner's people together a half, so a flood from
+  one, or from people a partner makes up, leaves room for everyone else.
+  Mail kept by earlier servers gets keys that name its device, sender and
+  size when the store opens. Two tries of one file at once keep the
   first to finish, a file cut off when a server stopped stands in no
   later try's way, a full disk is answered so that the sender tries again,
   files no record names are removed, and a partner that refuses a message

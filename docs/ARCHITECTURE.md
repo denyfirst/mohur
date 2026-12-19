@@ -192,13 +192,21 @@ partner set up its server again or the person left, is not tried again.
 ## A person's devices
 
 The server keeps up to five devices per person, each with its own
-certificate, keys and waiting mail. At most 5,000 envelopes wait for one
-device, so a device nobody opens holds up none of the person's others: a
-message goes to the devices that have room. When none of a recipient's
-devices has room, a colleague's app is told to wait and keeps the message,
-and mail from a partner for that person is left out and named in the
-server's journal; a copy for one of the sender's own full devices is only
-left out. The decisions behind this are in
+certificate, keys and waiting mail. At most 10,000 envelopes, and 64 MB of
+them, wait for one device, so a device nobody opens holds up none of the
+person's others: a message goes to the devices that have room. No one
+sender may take all of that room and keep everyone else's mail out: one
+person, here or at a partner, may have a quarter of it, and all of one
+partner's people together a half, as the partner's server could name as many
+of them as it likes. The copies of what a person sent from another device
+may take a half. Each envelope's key names its sender and its size, so this
+is counted from what waits, and no count can come to differ from it. When
+none of a recipient's devices has room for a message, a colleague's app is
+told to wait and keeps it, and one from a partner is left out: the server's
+journal names the partner and the person it was for, at most once a minute
+for each. The partner is not asked to try again, as the mail it kept would
+hold up everyone else's behind it. A copy for one of the sender's own full
+devices is only left out. The decisions behind this are in
 [design/devices.md](design/devices.md). The app does its part, as "In the
 app" below says. The People page lists each person's devices: the name, when
 and from which device it was added, the app version on it and the day it last

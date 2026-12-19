@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,67 +20,9 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// MaxQueued bounds the envelopes waiting for one device. Each device has its
-// own bound, so one that nobody opens holds up none of the person's others.
-const MaxQueued = 5000
-
 type queued struct {
 	Env     proto.Envelope `json:"env"`
 	Expires int64          `json:"expires"`
-}
-
-// A person's waiting mail is keyed by device, then by the order it came, so
-// each device's envelopes lie together and are read and counted without the
-// others'.
-const queueKeyLen = 12
-
-func devicePrefix(device uint32) []byte {
-	return binary.BigEndian.AppendUint32(make([]byte, 0, queueKeyLen), device)
-}
-
-func queueKey(device uint32, seq uint64) []byte {
-	return binary.BigEndian.AppendUint64(devicePrefix(device), seq)
-}
-
-// waitingFor counts a device's envelopes, up to MaxQueued.
-func waitingFor(b *bolt.Bucket, device uint32) int {
-	p := devicePrefix(device)
-	n := 0
-	c := b.Cursor()
-	for k, _ := c.Seek(p); k != nil && bytes.HasPrefix(k, p) && n < MaxQueued; k, _ = c.Next() {
-		n++
-	}
-	return n
-}
-
-// migrateQueue moves waiting mail kept by the order it came alone, as
-// servers up to 0.2.0 keep it, under its device.
-func migrateQueue(tx *bolt.Tx) error {
-	q := tx.Bucket(bucketQueue)
-	return q.ForEachBucket(func(user []byte) error {
-		b := q.Bucket(user)
-		type old struct{ k, v []byte }
-		var olds []old
-		_ = b.ForEach(func(k, v []byte) error {
-			if len(k) != queueKeyLen {
-				olds = append(olds, old{append([]byte(nil), k...), append([]byte(nil), v...)})
-			}
-			return nil
-		})
-		for _, o := range olds {
-			if err := b.Delete(o.k); err != nil {
-				return err
-			}
-			var x queued
-			if len(o.k) != 8 || json.Unmarshal(o.v, &x) != nil {
-				continue
-			}
-			if err := b.Put(queueKey(x.Env.ToDevice, binary.BigEndian.Uint64(o.k)), o.v); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 // Mail is an envelope for one of this server's people, and when its sender's
@@ -89,14 +32,15 @@ type Mail struct {
 	Sent time.Time
 }
 
-// errDeviceFull is a device that already has MaxQueued envelopes waiting.
+// errDeviceFull is a device that has too much waiting to take one more from
+// this sender: in all, from the sender or from the sender's organization.
 var errDeviceFull = errors.New("the device has too much waiting")
 
 // enqueue stores one envelope in tx until its recipient's device fetches it,
 // and at most QueueLifetime from when its sender's server took it: mail that
 // first waited there for this server to be reachable waits here only for what
 // is left of its time. counts keeps how much waits for each device in tx.
-func (s *Store) enqueue(tx *bolt.Tx, m Mail, counts map[string]int) (string, error) {
+func (s *Store) enqueue(tx *bolt.Tx, m Mail, counts map[string]*waits) (string, error) {
 	e := m.Env
 	user, _, err := proto.Address(e.To)
 	if err != nil {
@@ -122,33 +66,32 @@ func (s *Store) enqueue(tx *bolt.Tx, m Mail, counts map[string]int) (string, err
 	if err != nil {
 		return user, err
 	}
-	at := fmt.Sprintf("%s/%d", user, e.ToDevice)
-	n, ok := counts[at]
-	if !ok {
-		n = waitingFor(b, e.ToDevice)
+	raw, err := json.Marshal(queued{Env: e, Expires: expires.Unix()})
+	if err != nil {
+		return user, err
 	}
-	if n >= MaxQueued {
-		counts[at] = n
+	at := fmt.Sprintf("%s/%d", user, e.ToDevice)
+	w := counts[at]
+	if w == nil {
+		w = waitingFor(b, e.ToDevice)
+		counts[at] = w
+	}
+	if !w.take(e, len(raw)) {
 		return user, errDeviceFull
 	}
 	seq, err := b.NextSequence()
 	if err != nil {
 		return user, err
 	}
-	raw, err := json.Marshal(queued{Env: e, Expires: expires.Unix()})
-	if err != nil {
-		return user, err
-	}
-	counts[at] = n + 1
-	return user, b.Put(queueKey(e.ToDevice, seq), raw)
+	return user, b.Put(queueKey(e, seq, len(raw)), raw)
 }
 
 // Enqueue stores one envelope for a local recipient. ErrExpired means nothing
 // was left of its time, ErrNoDevice that its device is gone and ErrFull that
-// its device already has MaxQueued envelopes waiting.
+// its device has too much waiting, in all or from this sender (MaxQueued).
 func (s *Store) Enqueue(e proto.Envelope, sent time.Time) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
-		_, err := s.enqueue(tx, Mail{Env: e, Sent: sent}, map[string]int{})
+		_, err := s.enqueue(tx, Mail{Env: e, Sent: sent}, map[string]*waits{})
 		if errors.Is(err, errDeviceFull) {
 			return ErrFull
 		}
@@ -159,33 +102,37 @@ func (s *Store) Enqueue(e proto.Envelope, sent time.Time) error {
 // EnqueueAll stores envelopes for this server's people in one change: all of
 // them, less those left out, or none. Left out are an envelope whose time is
 // over, one for a device its recipient no longer has, and one for a device
-// that already has MaxQueued envelopes waiting. It returns the people who got
-// mail, and the addresses that got none because every device they were sent
-// to was full.
+// that has too much waiting, in all or from its sender (MaxQueued). It
+// returns the people who got mail, and the addresses that got none from one
+// of the senders because every device it was sent to was too full for it.
 //
 // fromApp is for mail from this server's own people, whose app keeps what is
 // not taken and tries again: a recipient who has no device now is
 // ErrNotFound, so the app reads the directory again, and one whose devices
-// are all full is ErrFull, so the app waits; a copy for the sender's own
-// devices is only left out. For mail from a partner, a person between
-// devices has none, and their mail is left out like mail for a removed one.
+// are all too full for it is ErrFull, so the app waits; a copy for the
+// sender's own devices is only left out. For mail from a partner, a person
+// between devices has none, and their mail is left out like mail for a
+// removed one.
 func (s *Store) EnqueueAll(mail []Mail, fromApp bool) (got, full []string, err error) {
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		got, full = nil, nil
-		counts := map[string]int{}
-		stored, refused := map[string]bool{}, map[string]bool{}
+		counts := map[string]*waits{}
+		// By sender and recipient: a partner's request may carry mail from
+		// several people, and one of them may be at their bound alone.
+		type pair struct{ from, to string }
+		stored, refused := map[pair]bool{}, map[pair]bool{}
 		people := map[string]bool{}
 		for _, m := range mail {
 			user, err := s.enqueue(tx, m, counts)
 			switch {
 			case err == nil:
-				stored[m.Env.To] = true
+				stored[pair{m.Env.From, m.Env.To}] = true
 				if !people[user] {
 					people[user] = true
 					got = append(got, user)
 				}
 			case errors.Is(err, errDeviceFull):
-				refused[m.Env.To] = true
+				refused[pair{m.Env.From, m.Env.To}] = true
 			case errors.Is(err, ErrExpired), errors.Is(err, ErrNoDevice):
 			case errors.Is(err, ErrNotFound) && !fromApp:
 			default:
@@ -193,15 +140,16 @@ func (s *Store) EnqueueAll(mail []Mail, fromApp bool) (got, full []string, err e
 			}
 		}
 		for _, m := range mail {
-			to := m.Env.To
-			if !refused[to] || stored[to] || to == m.Env.From {
+			p := pair{m.Env.From, m.Env.To}
+			if !refused[p] || stored[p] || p.to == p.from {
 				continue
 			}
 			if fromApp {
 				return ErrFull
 			}
-			full = append(full, to)
-			delete(refused, to)
+			if !slices.Contains(full, p.to) {
+				full = append(full, p.to)
+			}
 		}
 		return nil
 	})
