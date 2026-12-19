@@ -23,6 +23,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -209,6 +210,7 @@ func (l *lab) boot(domain string) *org {
 		t.Fatal(err)
 	}
 	logs := &logBuffer{}
+	t.Cleanup(func() { logs.namesNoTraffic(t, domain) })
 	srv := New(st, disc, slog.New(slog.NewTextHandler(logs, nil)))
 	srv.setChangedGap(50 * time.Millisecond)
 	cert := l.cert(host)
@@ -367,6 +369,26 @@ func (b *logBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// traffic is what a log line may not hold: a person's address, or the part
+// of a request's address that names people.
+var traffic = regexp.MustCompile(`[a-z0-9][a-z0-9._-]*(@|%40)[a-z0-9-]+\.|[?&](from|to|user|address)=`)
+
+func saysTraffic(line string) bool {
+	return traffic.MatchString(line) || strings.Contains(line, " partner=") && strings.Contains(line, " person=")
+}
+
+// namesNoTraffic checks, at the end of every test that runs a server, that
+// its log never said who writes with whom: no address, and no person here
+// beside a partner (C133).
+func (b *logBuffer) namesNoTraffic(t *testing.T, domain string) {
+	t.Helper()
+	for line := range strings.Lines(b.String()) {
+		if saysTraffic(line) {
+			t.Errorf("the log of %s says who writes with whom: %s", domain, line)
+		}
+	}
 }
 
 func (o *org) adminCall(path string, in, out any, want int) {

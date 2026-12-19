@@ -169,6 +169,10 @@
   admin's log names the partner at most once a minute, an older partner
   that names no hash never; mail goes on throughout. A file longer than it
   declared, or for someone who leaves while it comes, is not kept.
+  The log does not say who writes with whom: no address, and no person
+  beside a partner, also not when a file, mail or a request for keys gets no
+  answer or is refused. Every test that runs a server checks its log for
+  that.
   Reports reach only the reporter's own admin; the partner hears nothing.
   Malformed addresses, reports about oneself, unknown reasons, long notes,
   control characters, a sixth report in a minute and cross-site admin calls

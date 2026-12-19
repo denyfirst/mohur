@@ -203,10 +203,10 @@ may take a half. Each envelope's key names its sender and its size, so this
 is counted from what waits, and no count can come to differ from it. When
 none of a recipient's devices has room for a message, a colleague's app is
 told to wait and keeps it, and one from a partner is left out: the server's
-journal names the partner and the person it was for, at most once a minute
-for each. The partner is not asked to try again, as the mail it kept would
-hold up everyone else's behind it. A copy for one of the sender's own full
-devices is only left out. The decisions behind this are in
+journal names the partner, at most once a minute, and not the person. The
+partner is not asked to try again, as the mail it kept would hold up
+everyone else's behind it. A copy for one of the sender's own full devices
+is only left out. The decisions behind this are in
 [design/devices.md](design/devices.md). The app does its part, as "In the
 app" below says. The People page lists each person's devices: the name, when
 and from which device it was added, the app version on it and the day it last
@@ -715,6 +715,23 @@ page and marks them handled. The admin can act from the People page (remove
 the person) or the Partners page (choose who writes with that partner, or
 disconnect). A person can send five reports a minute. A server keeps at most
 1,000 open reports, and handled ones go after 90 days.
+
+## What the log says
+
+mohurd logs what an admin or an operator must be able to see: sign-ins to
+the admin pages, what an admin changed, devices that join or go, partners
+that connect, fail or are refused, and limits that were reached. It names
+people here by user name. It does not say who writes with whom, so no line
+holds a person's address or names a person beside a partner. Requests to a
+partner about people carry their addresses, so one that got no answer is
+logged with its method, the partner's server and the cause alone, without
+anything the partner sent that Go quotes. One that the partner refused is
+logged with the status and our own words for it. The partner's words are
+kept only between organizations, as they tell an admin what to do. Every
+test that runs a server checks what that server logged. The IP address of
+someone who connects is logged where an admin sets up the server, signs in
+or changes their own sign-in, or someone tries to, and where connections are
+turned away.
 
 ## Limits per source
 

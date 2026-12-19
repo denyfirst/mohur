@@ -46,8 +46,11 @@ func TestAFloodFromOnePersonLeavesRoomForEveryoneElse(t *testing.T) {
 	if n := strings.Count(alpha.logs.String(), line); n != 1 {
 		t.Fatalf("logged %d times:\n%s", n, alpha.logs)
 	}
-	if !strings.Contains(alpha.logs.String(), "partner=beta.e2e.test person=aylin") || strings.Contains(alpha.logs.String(), kamran.address) {
-		t.Fatalf("the log:\n%s", alpha.logs)
+	// It names the partner, and neither of the two people.
+	for l := range strings.Lines(alpha.logs.String()) {
+		if strings.Contains(l, line) && (!strings.Contains(l, "partner=beta.e2e.test") || strings.Contains(l, "aylin") || strings.Contains(l, "kamran")) {
+			t.Fatalf("the log: %s", l)
+		}
 	}
 
 	fromSamir, fromMurad := randomB64(64, 0), randomB64(64, 0)

@@ -11,7 +11,10 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/denyfirst/mohur/internal/discover"
@@ -316,6 +319,45 @@ func refusedForGood(err error) bool {
 	return errors.As(err, &fe) && (fe.status == http.StatusBadRequest || fe.status == http.StatusRequestEntityTooLarge)
 }
 
+// cause is what went wrong with a request, without the address it was for.
+func cause(err error) error {
+	var u *url.Error
+	if errors.As(err, &u) {
+		return u.Err
+	}
+	return err
+}
+
+// noAnswer is why a request to a partner got no answer that can be read. It
+// goes into the log, and the request's address names who sent a file to whom
+// or whose keys were asked for. So it says the method, the partner's server
+// and the cause, and none of what the cause quotes: Go quotes what the
+// partner sent, such as a redirect that repeats the address (C133).
+type noAnswer struct {
+	req *http.Request
+	err error
+}
+
+var quoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+func (e noAnswer) Error() string {
+	return e.req.Method + " " + e.req.URL.Host + ": " + quoted.ReplaceAllString(cause(e.err).Error(), "(left out)")
+}
+func (e noAnswer) Unwrap() error { return e.err }
+
+// refusalOf is what the log calls a partner's refusal of a request that is
+// about people, in place of the partner's own words, which could name them.
+// It is empty for a request between organizations, whose words help an admin.
+func refusalOf(path string) string {
+	switch p, _, _ := strings.Cut(path, "?"); p {
+	case "/fed/v1/keys":
+		return "the request for keys was refused"
+	case "/fed/v1/deliver":
+		return "the mail was refused"
+	}
+	return ""
+}
+
 // fedCall sends a signed JSON request to a partner and decodes its answer.
 func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path string, in, out any) error {
 	var body []byte
@@ -330,7 +372,7 @@ func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path s
 	// allowed them. The path is always one of ours.
 	req, err := http.NewRequestWithContext(ctx, method, "https://"+c.Server+path, bytes.NewReader(body)) // #nosec G704 -- verified partner server, see above
 	if err != nil {
-		return localError{err}
+		return localError{cause(err)}
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -341,16 +383,19 @@ func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path s
 	}
 	resp, err := s.disc.Client().Do(req) // #nosec G704 -- verified partner server
 	if err != nil {
-		return err
+		return noAnswer{req, err}
 	}
 	defer resp.Body.Close()
-	if err := s.answered(c, resp, ""); err != nil {
+	if err := s.answered(c, resp, refusalOf(path)); err != nil {
 		return err
 	}
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, answerLimit(path))).Decode(out)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, answerLimit(path))).Decode(out); err != nil {
+		return noAnswer{req, err}
+	}
+	return nil
 }
 
 // forward sends envelopes and their files to a partner, files first. Every
@@ -411,7 +456,7 @@ func (s *Server) putBlob(ctx context.Context, c store.Connection, id string) err
 	path := "/fed/v1/blobs/" + id + "?from=" + b.From + "&to=" + b.To
 	req, err := http.NewRequestWithContext(ctx, "PUT", "https://"+c.Server+path, f)
 	if err != nil {
-		return localError{err}
+		return localError{cause(err)}
 	}
 	req.ContentLength = b.Size
 	req.Header.Set("Content-Type", "application/octet-stream")
@@ -420,7 +465,7 @@ func (s *Server) putBlob(ctx context.Context, c store.Connection, id string) err
 	}
 	resp, err := s.disc.Client().Do(req)
 	if err != nil {
-		return err
+		return noAnswer{req, err}
 	}
 	defer resp.Body.Close()
 	return s.answered(c, resp, "a file was refused")
@@ -840,15 +885,16 @@ func (s *Server) fedDeliver(w http.ResponseWriter, _ *http.Request, c store.Conn
 		fail(w, http.StatusServiceUnavailable, "Try again later.")
 		return
 	}
-	for _, to := range full {
-		// No device of this person has room for more from this sender: none of
-		// them is being opened, or the sender or the partner floods them.
-		user, _, _ := proto.Address(to)
+	if len(full) > 0 {
+		// No device of someone here has room for more from this sender: none of
+		// them is being opened, or the sender or the partner floods them. The
+		// log names the partner and not the person, as both would say who
+		// writes with whom.
 		s.mu.Lock()
-		now := s.limits.take("log|mail|"+c.Domain+"|"+user, s.now(), 1, s.log)
+		now := s.limits.take("log|mail|"+c.Domain, s.now(), 1, s.log)
 		s.mu.Unlock()
 		if now {
-			s.log.Warn("mail from a partner left out: every device of the person has too much waiting, in all or from that sender or partner", "partner", c.Domain, "person", user)
+			s.log.Warn("mail from a partner left out: every device of a person here has too much waiting, in all or from that sender or partner", "partner", c.Domain)
 		}
 	}
 	for _, user := range got {
