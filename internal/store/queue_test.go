@@ -47,7 +47,7 @@ func TestMailAndFilesGoAfterThirtyDays(t *testing.T) {
 		}
 	}
 	file := proto.B64([]byte("sixteen byte id!"))
-	if _, err := s.PutBlob(file, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", strings.NewReader("sealed bytes")); err != nil {
+	if _, err := s.PutBlob(file, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", -1, strings.NewReader("sealed bytes")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -125,7 +125,7 @@ func TestFileNamesAreOnlyServerMade(t *testing.T) {
 		id + ".part", id + "/", id + "==", id[:21],
 		proto.B64([]byte("fifteen bytes..")), proto.B64([]byte("seventeen bytes..")),
 	} {
-		if _, err := s.PutBlob(name, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", strings.NewReader("x")); !errors.Is(err, ErrRefused) {
+		if _, err := s.PutBlob(name, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", -1, strings.NewReader("x")); !errors.Is(err, ErrRefused) {
 			t.Errorf("stored a file named %q: %v", name, err)
 		}
 		if f, err := s.OpenBlob(name); !errors.Is(err, ErrRefused) {
@@ -218,7 +218,7 @@ func TestALinkCannotLeadOutOfTheFilesFolder(t *testing.T) {
 	// what they lead to alone.
 	passed := blobID("passed")
 	link(passed+partSuffix, outside)
-	if _, err := s.PutBlob(passed, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", strings.NewReader("beside the link")); err != nil {
+	if _, err := s.PutBlob(passed, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", -1, strings.NewReader("beside the link")); err != nil {
 		t.Fatalf("an upload stopped at a link it does not use: %v", err)
 	}
 	if got, err := readBlob(s, passed); err != nil || got != "beside the link" {

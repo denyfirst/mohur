@@ -61,6 +61,10 @@ the name points at the server and port 443 reaches it.
   does not, `sudo timedatectl set-ntp true` turns time synchronisation on.
   On a virtual machine, check again after it was paused or restored: its
   clock can be left behind.
+- Room on the disk for the files people send, each kept up to 30 days. One
+  person may have 5 GB of files waiting, and one partner's people 20 GB
+  together. Mohur takes no file that would leave less than 2 GB free, so
+  messages and backups go on; the log says when it refuses one.
 
 ## Install
 

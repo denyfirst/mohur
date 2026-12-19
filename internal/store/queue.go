@@ -333,27 +333,39 @@ func (e *errReader) Read(p []byte) (int, error) {
 // stopped, never stand in each other's way.
 const partSuffix = ".part"
 
-// PutBlob stores up to proto.MaxBlob bytes from r as a blob for a recipient.
-// ErrRefused is a bad id, an empty or too large file or a sender that
-// stopped; ErrExists is a file stored meanwhile under the same id; ErrStorage
-// is this server failing to keep it.
-func (s *Store) PutBlob(id, from, to string, r io.Reader) (Blob, error) {
-	return s.putBlob(id, from, to, r, nil)
+// PutBlob stores a file from r as a blob for a recipient. size is the length
+// its sender declared, or -1 when it declared none, which counts as
+// proto.MaxBlob; no more than that is read. ErrRefused is a bad id, an empty
+// or too large file or a sender that stopped; ErrExists is a file stored
+// meanwhile under the same id; ErrSenderFiles, ErrPartnerFiles and ErrNoRoom
+// are a file past the bounds on files (FileLimits), refused before a byte is
+// read; ErrNotHere is a file for, or from, someone here who is not active
+// as it is recorded; ErrStorage is this server failing to keep it.
+func (s *Store) PutBlob(id, from, to string, size int64, r io.Reader) (Blob, error) {
+	return s.putBlob(id, from, to, size, r, nil)
 }
 
 // PutBlobSum is PutBlob for a file whose SHA-256 its sender signed: a file
 // that hashes otherwise is removed before it is recorded, as ErrHash.
-func (s *Store) PutBlobSum(id, from, to string, r io.Reader, sum []byte) (Blob, error) {
+func (s *Store) PutBlobSum(id, from, to string, size int64, r io.Reader, sum []byte) (Blob, error) {
 	if len(sum) != sha256.Size {
 		return Blob{}, ErrHash
 	}
-	return s.putBlob(id, from, to, r, sum)
+	return s.putBlob(id, from, to, size, r, sum)
 }
 
-func (s *Store) putBlob(id, from, to string, r io.Reader, sum []byte) (Blob, error) {
+func (s *Store) putBlob(id, from, to string, size int64, r io.Reader, sum []byte) (Blob, error) {
 	if !proto.ID(id) {
 		return Blob{}, ErrRefused
 	}
+	if size < 0 || size > proto.MaxBlob {
+		size = proto.MaxBlob
+	}
+	held, err := s.holdRoom(from, size)
+	if err != nil {
+		return Blob{}, err
+	}
+	defer held.give()
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return Blob{}, storageError(err)
@@ -363,7 +375,7 @@ func (s *Store) putBlob(id, from, to string, r io.Reader, sum []byte) (Blob, err
 	if err != nil {
 		return Blob{}, storageError(err)
 	}
-	src := &errReader{r: io.LimitReader(r, proto.MaxBlob+1)}
+	src := &errReader{r: io.LimitReader(r, size+1)}
 	h := sha256.New()
 	var dst io.Writer = f
 	if sum != nil {
@@ -378,7 +390,7 @@ func (s *Store) putBlob(id, from, to string, r io.Reader, sum []byte) (Blob, err
 		err = cerr
 	}
 	switch {
-	case src.err != nil || n > proto.MaxBlob || (err == nil && n == 0):
+	case src.err != nil || n > size || (err == nil && n == 0):
 		_ = s.blobs.Remove(tmp)
 		return Blob{}, ErrRefused
 	case wrong:
@@ -392,9 +404,16 @@ func (s *Store) putBlob(id, from, to string, r io.Reader, sum []byte) (Blob, err
 	// The file takes its name in the same change that records it, so no other
 	// upload can replace it or have it removed.
 	renamed := false
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	// The room held goes back in the step that records the file, so its
+	// bytes count once throughout: as coming in, then as recorded.
+	err = s.recordFile(held, func(tx *bolt.Tx) error {
 		if tx.Bucket(bucketBlobs).Get([]byte(id)) != nil {
 			return ErrExists
+		}
+		// Someone here it is for, or from, is still active as it is recorded:
+		// one who left meanwhile had their files dropped (C176).
+		if !activeHere(tx, to) || !activeHere(tx, from) {
+			return ErrNotHere
 		}
 		if err := s.blobs.Rename(tmp, id); err != nil {
 			return storageError(err)
@@ -410,8 +429,8 @@ func (s *Store) putBlob(id, from, to string, r io.Reader, sum []byte) (Blob, err
 	}
 	// A file renamed in a change that did not last has no record; the sweep
 	// removes it.
-	if errors.Is(err, ErrExists) {
-		return Blob{}, ErrExists
+	if errors.Is(err, ErrExists) || errors.Is(err, ErrNotHere) {
+		return Blob{}, err
 	}
 	if !errors.Is(err, ErrStorage) {
 		err = storageError(err)

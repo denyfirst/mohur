@@ -336,7 +336,7 @@ func (s *Service) make() (Copy, error) {
 	size := s.Store.Size()
 	free := s.free
 	if free == nil {
-		free = freeSpace
+		free = store.FreeSpace
 	}
 	if room, known := free(dir); known && room < uint64(2*size)+minFree { // #nosec G115 -- a database's size is never negative
 		return Copy{}, &failure{fmt.Sprintf("There is not enough room on the disk: %s is free, a copy needs %s, and %s must stay free after it", mib(room), mib(uint64(size)), mib(uint64(size)+minFree)), nil} // #nosec G115 -- as above

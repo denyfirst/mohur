@@ -1,12 +1,12 @@
 //go:build linux
 
-package backups
+package store
 
 import "syscall"
 
-// freeSpace is the room left on the disk that holds dir for an unprivileged
+// FreeSpace is the room left on the disk that holds dir for an unprivileged
 // writer.
-func freeSpace(dir string) (uint64, bool) {
+func FreeSpace(dir string) (uint64, bool) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(dir, &st); err != nil || st.Bsize <= 0 {
 		return 0, false

@@ -104,7 +104,7 @@ func joinWithPreKeys(t *testing.T, s *Store, user string, n int) Person {
 
 func putBlob(t *testing.T, s *Store, id string) {
 	t.Helper()
-	if _, err := s.PutBlob(id, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", strings.NewReader("sealed bytes of "+id)); err != nil {
+	if _, err := s.PutBlob(id, "kamran@beta.e2e.test", "aylin@alpha.e2e.test", -1, strings.NewReader("sealed bytes of "+id)); err != nil {
 		t.Fatal(err)
 	}
 }

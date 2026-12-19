@@ -917,17 +917,72 @@ func (s *Server) blobUpload(w http.ResponseWriter, r *http.Request, c clientSess
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, proto.MaxBlob)
-	b, err := s.st.PutBlob(randomID(), c.user+"@"+o.Domain, to, r.Body)
-	if errors.Is(err, store.ErrStorage) {
+	b, err := s.st.PutBlob(randomID(), c.user+"@"+o.Domain, to, r.ContentLength, r.Body)
+	switch {
+	case errors.Is(err, store.ErrSenderFiles):
+		fail(w, http.StatusRequestEntityTooLarge, "Files you sent may take up to "+sizeWords(s.st.FileLimits().Sender)+" on your server at once, and each waits there up to 30 days. Send a smaller file, or try again later.")
+	case errors.Is(err, store.ErrNoRoom):
+		s.fileRefused(err, "")
+		fail(w, http.StatusInsufficientStorage, "Your server is short of disk space, so it takes no files now. Messages still go. Tell your admin.")
+	case errors.Is(err, store.ErrNotHere):
+		// The sender, or the person here it was for, left during the upload.
+		if p, err := s.st.Person(c.user); err != nil || p.State != store.Active {
+			fail(w, http.StatusUnauthorized, "Sign in again.")
+			return
+		}
+		if user, _, err := proto.Address(to); err == nil && s.leftHere(w, user) {
+			return
+		}
+		fail(w, http.StatusGone, "That person is no longer at "+o.Name+".")
+	case errors.Is(err, store.ErrStorage):
 		s.log.Warn("a file could not be stored", "err", err)
 		fail(w, http.StatusServiceUnavailable, "Your server cannot store files now. Try again later.")
-		return
-	}
-	if err != nil {
+	case err != nil:
 		fail(w, http.StatusBadRequest, "The file could not be stored. Files can be up to 100 MB.")
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"id": b.ID})
+	}
+}
+
+// sizeWords says a size in whole gigabytes or megabytes, as the bounds on
+// files are set.
+func sizeWords(n int64) string {
+	if n >= 1<<30 {
+		return strconv.FormatInt(n>>30, 10) + " GB"
+	}
+	return strconv.FormatInt(n>>20, 10) + " MB"
+}
+
+// fileRefused logs a file refused for want of room, at most once a minute
+// for each reason and partner, so a flood of refusals is no flood of lines.
+// partner is empty for one of our people, and is a partner only once its
+// signature was checked, so no one else can name what is logged. One of our
+// people at their own bound is told, and not logged.
+func (s *Server) fileRefused(err error, partner string) {
+	var key, msg string
+	switch {
+	case errors.Is(err, store.ErrNoRoom):
+		key, msg = "room", "files are refused: they would leave too little room on the disk"
+	case partner == "":
+		return
+	case errors.Is(err, store.ErrPartnerFiles):
+		key, msg = "partner|"+partner, "a partner's files are refused: its people's files waiting here are at their limit"
+	case errors.Is(err, store.ErrSenderFiles):
+		key, msg = "sender|"+partner, "a file from a partner's person is refused: that person's files waiting here are at their limit"
+	default:
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": b.ID})
+	s.mu.Lock()
+	now := s.limits.take("log|files|"+key, s.now(), 1, s.log)
+	s.mu.Unlock()
+	if !now {
+		return
+	}
+	if partner == "" {
+		s.log.Warn(msg)
+		return
+	}
+	s.log.Warn(msg, "partner", partner)
 }
 
 func (s *Server) blobDownload(w http.ResponseWriter, r *http.Request, c clientSession) {

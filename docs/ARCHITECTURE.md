@@ -518,6 +518,22 @@ copied it, and a saved file stays where it was saved.
   one still being received. A full disk is told apart from a sender that
   stopped: the app hears that its server cannot store files now, and a
   partner that it may try again.
+- The files waiting on a server are bounded, so no one person and no one
+  partner can fill its disk: one sender may have 5 GB waiting there, all of
+  one partner's people together 20 GB, and each file must leave 2 GB free
+  on the disk, so mail, backups and updates go on when files cannot. A file
+  counts from its upload until it goes, and is held to the bounds by the
+  size it declares, before a byte of it is read; no more than that is read,
+  and one that declares none counts as 100 MB. Files still coming in hold
+  their room, so two uploads that begin together cannot both take the last
+  of a bound. One of our people past their bound is told why and how much
+  may wait; a partner is answered so that it keeps the mail and tries
+  again, and the admin's log says which partner, at most once a minute and
+  only once its signature checked, never which person. The room on the
+  disk is read on Linux. A file for, or from, someone here who left while
+  it came is refused in the same change that would record it, so nothing
+  of theirs stays. A received file stays its 30 days even once it was
+  fetched: the app fetches it from its server each time it is opened.
 
 ## Files
 
