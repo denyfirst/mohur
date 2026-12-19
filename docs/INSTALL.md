@@ -118,8 +118,9 @@ organization, your admin account and an authenticator app. Then the Domain
 page shows the one DNS record to add. Until setup is done,
 `sudo cat /var/lib/mohur/setup-code` shows the code again. A code works for
 24 hours, then the server puts a new one in its place. It is never
-written to the log, so log lines can be shared when asking for help. Nothing
-in the `~/mohur-V` folder is needed afterwards.
+written to the log. Log lines can be shared when asking for help, once user
+names and IP addresses are taken out of them. Nothing in the `~/mohur-V`
+folder is needed afterwards.
 
 Without a certificate yet, the install says why in plain words: for example,
 that the name does not point at the server, or that Let's Encrypt could not

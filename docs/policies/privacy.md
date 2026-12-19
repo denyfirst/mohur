@@ -1,6 +1,6 @@
 # Mohur privacy
 
-Last changed 10 December 2026.
+Last changed 19 December 2026.
 
 Mohur lets people at organizations that each run their own server write to each other, end to end encrypted. It is two programs: the Mohur app for Windows, and the Mohur server, `mohurd`, which each organization runs for itself. denyfirst writes both and publishes them as free software under the AGPL-3.0. denyfirst runs no Mohur server for you.
 
@@ -83,7 +83,7 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 - The reports you send, until 90 days after your admin handled them.
 - The partners your admin connected, and those of their people you may write to.
 - How long your organization's apps keep messages, and whether a removed person's app deletes them, as your admin chose.
-- A log of events, such as a device joining, a person being removed or a report arriving, with user names. It holds no message content and not the IP address of anyone who connects. Your organization decides how long the log is kept.
+- A log of events, such as a device joining, a person being removed or a report arriving, with user names. It holds no message content and not who writes with whom. It holds the IP address of someone who connects in two cases only: where an admin sets up the server, signs in or changes their own sign-in, or someone tries to, and where the server turns connections away because one network, or all together, hold too many. Your organization decides how long the log is kept.
 - If you leave, once your admin removes you: your keys, your devices and everything waiting for you are deleted. The server keeps, for good, your user name, your display name, the day you left, which admin removed you, which partners you could write with then and whether your app was to delete your conversations, so that your user name is never given to anyone else and no one is taken for you.
 - A copy of its database each day, of which it keeps the newest seven. Something deleted from the server stays in those copies for up to seven days, also while no new copy can be made. When an admin puts a copy back, the database it replaces is kept with the copies, for seven days too. Encrypted files waiting to be collected are kept beside the database, not in the copies.
 - In memory only: the IP addresses of recent requests, for at most eleven minutes, to limit how often anyone may call.
