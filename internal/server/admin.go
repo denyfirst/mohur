@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -617,6 +618,9 @@ type personView struct {
 	App    string `json:"app,omitempty"`
 	// Devices are all of the person's devices, oldest first.
 	Devices []deviceView `json:"devices"`
+	// Removed are devices another of the person's devices removed lately, the
+	// newest first: a stolen one could do that.
+	Removed []removedView `json:"removed"`
 	// Known says whether the person ever had a device, so removing them is
 	// recorded and their user name is kept from anyone else.
 	Known bool `json:"known"`
@@ -639,6 +643,38 @@ type deviceView struct {
 	Seen int64 `json:"seen,omitempty"`
 }
 
+// removedView is a device that another of the person's devices removed, as
+// the People page shows it.
+type removedView struct {
+	Label string `json:"label"`
+	By    string `json:"by"`
+	// ByGone says the device that did it was removed too since.
+	ByGone bool  `json:"byGone,omitempty"`
+	At     int64 `json:"at"`
+}
+
+// The People page shows a removed device for removedShown, and at most
+// removedMost of one person's.
+const (
+	removedShown = 30 * 24 * time.Hour
+	removedMost  = proto.MaxDevices
+)
+
+// removedLately lists the devices that others of the person's devices
+// removed lately, the newest first.
+func removedLately(p store.Person, now time.Time) []removedView {
+	out := []removedView{}
+	for _, g := range slices.Backward(p.Removed) {
+		if len(out) == removedMost {
+			break
+		}
+		if g.By != 0 && now.Sub(time.Unix(g.Removed, 0)) <= removedShown {
+			out = append(out, removedView{Label: g.Label, By: g.ByLabel, ByGone: p.Device(g.By) == nil, At: g.Removed})
+		}
+	}
+	return out
+}
+
 func (s *Server) peopleList(w http.ResponseWriter, _ *http.Request, _ string) {
 	o, _, _ := s.org()
 	people, err := s.st.People()
@@ -651,7 +687,7 @@ func (s *Server) peopleList(w http.ResponseWriter, _ *http.Request, _ string) {
 	out := make([]personView, 0, len(people))
 	for _, p := range people {
 		v := personView{Username: p.Username, Address: p.Username + "@" + o.Domain, Name: p.Name, State: p.State, InviteExpires: p.InviteExpires,
-			Created: p.Created, Known: p.NextDevice > 1, Devices: []deviceView{}, Partners: []string{}, PartnerDomains: []string{}}
+			Created: p.Created, Known: p.NextDevice > 1, Devices: []deviceView{}, Removed: removedLately(p, s.now()), Partners: []string{}, PartnerDomains: []string{}}
 		for i, d := range p.Devices {
 			if i == 0 {
 				v.Device, v.Joined, v.App = d.Label, d.Joined, d.App

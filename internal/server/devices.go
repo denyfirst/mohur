@@ -44,7 +44,10 @@ func (s *Server) devicesList(w http.ResponseWriter, _ *http.Request, c clientSes
 }
 
 // devicesRemove removes one of the person's devices, this one included, but
-// never their last.
+// never their last. The request carries a signature with this device's
+// sign-in key (proto.ContextRemove) over the person's address and the numbers
+// of both devices, so a session token alone removes nothing (S14). The
+// signature is in a header, which a server from before it passes over.
 func (s *Server) devicesRemove(w http.ResponseWriter, r *http.Request, c clientSession) {
 	var in struct {
 		Device uint32 `json:"device"`
@@ -53,19 +56,47 @@ func (s *Server) devicesRemove(w http.ResponseWriter, r *http.Request, c clientS
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
-	err := s.st.RemoveDevice(c.user, in.Device)
+	sigs := r.Header.Values(hSig)
+	if len(sigs) == 0 {
+		fail(w, http.StatusForbidden, "This Mohur app is too old to remove a computer. Update Mohur, or ask your admin to remove it.")
+		return
+	}
+	o, _, _ := s.org()
+	me, err := s.st.Person(c.user)
+	dev := me.Device(c.device)
+	if err != nil || dev == nil {
+		fail(w, http.StatusUnauthorized, "Sign in again.")
+		return
+	}
+	auth, err := proto.PublicKey(dev.Cert.AuthKey)
+	if err != nil || len(sigs) > 1 || !proto.Verify(auth, sigs[0], proto.ContextRemove, c.user+"@"+o.Domain, deviceNumber(c.device), deviceNumber(in.Device)) {
+		fail(w, http.StatusForbidden, "Refused.")
+		return
+	}
+	err = s.st.RemoveDevice(c.user, in.Device, c.device)
 	switch {
+	case err == nil:
 	case errors.Is(err, store.ErrLastDevice):
 		fail(w, http.StatusConflict, "This is your only device, so it stays. If it is lost, your admin can give you a new one with New device.")
 		return
-	case err != nil:
+	case errors.Is(err, store.ErrRefused):
+		// This device was removed meanwhile.
+		fail(w, http.StatusUnauthorized, "Sign in again.")
+		return
+	case errors.Is(err, store.ErrNotFound):
 		fail(w, http.StatusNotFound, "That device is not on your account.")
+		return
+	default:
+		fail(w, http.StatusInternalServerError, "The server could not save this, so the device stays. Try again later.")
 		return
 	}
 	s.deviceGone()
 	s.log.Info("device removed", "person", c.user, "device", in.Device, "by device", c.device)
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
+
+// deviceNumber is a device's number as signatures name it.
+func deviceNumber(id uint32) string { return strconv.FormatUint(uint64(id), 10) }
 
 // deviceGone lets apps here and partners read the directory at once, so
 // nobody encrypts to a removed device a minute longer, and wakes a removed
@@ -242,7 +273,7 @@ func (s *Server) peopleDeviceRemove(w http.ResponseWriter, r *http.Request, admi
 		fail(w, http.StatusBadRequest, "That device could not be removed.")
 		return
 	}
-	err := s.st.RemoveDevice(in.Username, in.Device)
+	err := s.st.RemoveDevice(in.Username, in.Device, 0)
 	switch {
 	case errors.Is(err, store.ErrLastDevice):
 		fail(w, http.StatusConflict, "That is their only device. To give them a new one, choose New device.")

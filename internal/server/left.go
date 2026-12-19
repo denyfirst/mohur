@@ -91,13 +91,32 @@ func (s *Server) tellLeft(w http.ResponseWriter, d store.Departure, gone *store.
 	fail(w, http.StatusGone, o.Name+" removed you from Mohur on "+day(d.Left)+". This app can no longer send or receive messages. Your conversations stay on this computer.")
 }
 
+// heldDays is how long an app removed by another of its person's devices
+// keeps their conversations, hidden, before it deletes them.
+const heldDays = 7
+
 // tellRemoved tells a device taken from its person, one at a time or with
 // all of theirs for a new invite, that it was. A removed device is lost,
 // stolen or replaced, so its app always deletes what it holds, then shows
 // these words.
+//
+// Which of two devices is the stolen one, the server cannot tell. So an app
+// that another of the person's devices removed is told by which, and "held":
+// it deletes its keys at once, hides the conversations, and deletes them
+// after heldDays, unless it joins again before (S14). An app from before
+// this reads only the rest, and deletes everything at once.
 func tellRemoved(w http.ResponseWriter, gone *store.GoneDevice) {
-	writeJSON(w, http.StatusGone, map[string]any{"erase": true,
-		"error": "This computer was removed from your Mohur account on " + day(gone.Removed) + ". This app can no longer send or receive messages, and it deleted your conversations from this computer."})
+	out := map[string]any{"erase": true,
+		"error": "This computer was removed from your Mohur account on " + day(gone.Removed) + ". This app can no longer send or receive messages, and it deleted your conversations from this computer."}
+	if gone.By != 0 {
+		from := "another of your computers"
+		if gone.ByLabel != "" {
+			from += ", " + gone.ByLabel
+		}
+		out["held"] = map[string]any{"days": heldDays,
+			"text": "This computer was removed from your Mohur account on " + day(gone.Removed) + ", from " + from + ". If you did not do that, tell your admin now: someone else may be using that computer."}
+	}
+	writeJSON(w, http.StatusGone, out)
 }
 
 // leftThere reports whether a partner's last directory said, signed, that

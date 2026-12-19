@@ -236,10 +236,10 @@ app.whenReady().then(async () => {
   }
   wire();
   createWindow();
-  if (engine.joined) {
-    engine.syncContacts().catch(() => {});
-    engine.start();
-  }
+  // An app not joined yet asks its server nothing, but what it set aside to
+  // join again is still deleted in time.
+  if (engine.joined) engine.syncContacts().catch(() => {});
+  engine.start();
 });
 
 app.on('window-all-closed', async () => {

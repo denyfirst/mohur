@@ -225,7 +225,7 @@ func TestTheCountIsOfWhatIsKept(t *testing.T) {
 			t.Fatalf("%s: counted %+v, kept %+v", from, *w.of(from), *x)
 		}
 	}
-	if err := l.s.RemoveDevice("aylin", l.one); err != nil {
+	if err := l.s.RemoveDevice("aylin", l.one, 0); err != nil {
 		t.Fatal(err)
 	}
 	if n, m := l.waits(l.one).all.n, l.waits(l.two).all.n; n != 0 || m != 5 {

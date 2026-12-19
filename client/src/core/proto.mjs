@@ -10,6 +10,8 @@ export const ContextLeft = 'mohur/left/v1';
 // ContextLink signs a person's approval of a computer they add, with the
 // sign-in key of the device that approves it.
 export const ContextLink = 'mohur/link/v1';
+// ContextRemove signs that one of a person's devices removes one of them.
+export const ContextRemove = 'mohur/remove/v1';
 // ContextLinkNumber names the number both computers show while one is added.
 const ContextLinkNumber = 'mohur/link-number/v1';
 

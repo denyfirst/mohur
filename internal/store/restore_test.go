@@ -80,13 +80,13 @@ func TestARestoreKeepsWhoAndWhatWasRemovedSince(t *testing.T) {
 	// samir's invite is withdrawn; murad joins.
 	since := time.Date(2026, 12, 3, 9, 30, 0, 0, time.UTC)
 	s.SetClock(func() time.Time { return since })
-	if err := s.RemoveDevice("aylin", 2); err != nil {
+	if err := s.RemoveDevice("aylin", 2, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AddDevice("aylin", 1, joinOther(3), func(*proto.DeviceCert) {}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RemoveDevice("aylin", 3); err != nil {
+	if err := s.RemoveDevice("aylin", 3, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AddDevice("aylin", 1, joinOther(5), func(*proto.DeviceCert) {}); err != nil {
@@ -580,7 +580,7 @@ func TestNoDeviceGetsANumberPastTheLast(t *testing.T) {
 	if err != nil || d.ID != proto.MaxDeviceID {
 		t.Fatalf("the last number: %+v, %v", d, err)
 	}
-	if err := s.RemoveDevice("aylin", proto.MaxDeviceID); err != nil {
+	if err := s.RemoveDevice("aylin", proto.MaxDeviceID, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AddDevice("aylin", 1, joinOther(3), func(*proto.DeviceCert) {}); !errors.Is(err, ErrNoNumbers) {

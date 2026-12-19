@@ -21,6 +21,11 @@ import (
 // answer is what a refusal carries: its words, and whether a removed app
 // must delete what it holds.
 type answer struct {
+	// Held is what an app removed by another of its person's devices is told.
+	Held *struct {
+		Days int    `json:"days"`
+		Text string `json:"text"`
+	} `json:"held"`
 	Error string `json:"error"`
 	Erase bool   `json:"erase"`
 }

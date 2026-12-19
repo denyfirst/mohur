@@ -152,7 +152,7 @@ func TestALinkCodeAddsOneDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RemoveDevice("aylin", third.ID); err != nil {
+	if err := s.RemoveDevice("aylin", third.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.LinkResult(code, "auth-3"); !errors.Is(err, ErrRefused) {
@@ -256,7 +256,7 @@ func TestALinkCodeStopsWorking(t *testing.T) {
 	}
 
 	// Asked with room, approved without: nothing is added.
-	if err := s.RemoveDevice("aylin", first+4); err != nil {
+	if err := s.RemoveDevice("aylin", first+4, 0); err != nil {
 		t.Fatal(err)
 	}
 	code, l, _ := s.NewLink("aylin", first)
@@ -274,7 +274,7 @@ func TestALinkCodeStopsWorking(t *testing.T) {
 	}
 
 	// The keys of a removed device never come back.
-	if err := s.RemoveDevice("aylin", first+3); err != nil {
+	if err := s.RemoveDevice("aylin", first+3, 0); err != nil {
 		t.Fatal(err)
 	}
 	code, _, _ = s.NewLink("aylin", first+1)
@@ -313,13 +313,13 @@ func TestRemovingOneDevice(t *testing.T) {
 		"another person's device":     {"murad", laptop.ID},
 		"no one's":                    {"nobody", 1},
 	} {
-		if err := s.RemoveDevice(try.user, try.id); !errors.Is(err, ErrNotFound) {
+		if err := s.RemoveDevice(try.user, try.id, 0); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
 
 	s.SetClock(func() time.Time { return at.Add(time.Hour) })
-	if err := s.RemoveDevice("aylin", laptop.ID); err != nil {
+	if err := s.RemoveDevice("aylin", laptop.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	p, _ := s.Person("aylin")
@@ -339,12 +339,12 @@ func TestRemovingOneDevice(t *testing.T) {
 	if n := len(rawLinks(t, s)); n != 0 {
 		t.Fatalf("the removed laptop's code is still kept: %d", n)
 	}
-	if err := s.RemoveDevice("aylin", laptop.ID); !errors.Is(err, ErrNotFound) {
+	if err := s.RemoveDevice("aylin", laptop.ID, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("removed twice: %v", err)
 	}
 
 	// The last one stays.
-	if err := s.RemoveDevice("aylin", first); !errors.Is(err, ErrLastDevice) {
+	if err := s.RemoveDevice("aylin", first, 0); !errors.Is(err, ErrLastDevice) {
 		t.Fatalf("the last device: %v", err)
 	}
 	// The number is not given again.
@@ -403,7 +403,7 @@ func TestRemovedDevicesAreBounded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.RemoveDevice("aylin", d.ID); err != nil {
+		if err := s.RemoveDevice("aylin", d.ID, 0); err != nil {
 			t.Fatal(err)
 		}
 		last = d.ID
