@@ -841,10 +841,15 @@ func (s *Server) fedDeliver(w http.ResponseWriter, _ *http.Request, c store.Conn
 		return
 	}
 	for _, to := range full {
-		// Every device of this person has as much waiting as a device keeps,
-		// so none of them is being opened.
+		// No device of this person has room for more from this sender: none of
+		// them is being opened, or the sender or the partner floods them.
 		user, _, _ := proto.Address(to)
-		s.log.Warn("mail from a partner left out: every device of the person has too much waiting", "partner", c.Domain, "person", user)
+		s.mu.Lock()
+		now := s.limits.take("log|mail|"+c.Domain+"|"+user, s.now(), 1, s.log)
+		s.mu.Unlock()
+		if now {
+			s.log.Warn("mail from a partner left out: every device of the person has too much waiting, in all or from that sender or partner", "partner", c.Domain, "person", user)
+		}
 	}
 	for _, user := range got {
 		s.notify(user)

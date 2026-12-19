@@ -50,9 +50,11 @@ func TestEachDeviceHasItsOwnBound(t *testing.T) {
 		return Mail{Env: proto.Envelope{ID: id, From: from, To: to, ToDevice: device}, Sent: now}
 	}
 
+	// From several colleagues, as no one of them may take it all.
+	some := func(i int) string { return fmt.Sprintf("colleague%d@alpha.e2e.test", i%senderShare) }
 	full := make([]Mail, MaxQueued)
 	for i := range full {
-		full[i] = mail(fmt.Sprintf("old-%d", i), murad, aylin, one)
+		full[i] = mail(fmt.Sprintf("old-%d", i), some(i), aylin, one)
 	}
 	if got, left, err := s.EnqueueAll(full, true); err != nil || !slices.Equal(got, []string{"aylin"}) || len(left) != 0 {
 		t.Fatalf("filling one device: %v %v %v", got, left, err)
@@ -81,7 +83,7 @@ func TestEachDeviceHasItsOwnBound(t *testing.T) {
 	// Every device full: nothing of the message is stored.
 	rest := make([]Mail, MaxQueued-1)
 	for i := range rest {
-		rest[i] = mail(fmt.Sprintf("two-%d", i), murad, aylin, two.ID)
+		rest[i] = mail(fmt.Sprintf("two-%d", i), some(i), aylin, two.ID)
 	}
 	if _, _, err := s.EnqueueAll(rest, true); err != nil {
 		t.Fatal(err)
@@ -130,7 +132,8 @@ func TestEachDeviceHasItsOwnBound(t *testing.T) {
 }
 
 // Waiting mail as servers up to 0.2.0 keep it, by the order it came alone,
-// moves under its device when the store opens, in the same order.
+// and as later ones did, by its device and that order, gets today's keys when
+// the store opens: in the same order, and counted for its sender.
 func TestOldWaitingMailMovesUnderItsDevice(t *testing.T) {
 	s, keyFile, _ := setUpAdmin(t, "a long enough admin password")
 	dir := filepath.Dir(keyFile)
@@ -140,6 +143,7 @@ func TestOldWaitingMailMovesUnderItsDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	expires := s.now().Add(time.Hour).Unix()
+	size := 0
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.Bucket(bucketQueue).CreateBucketIfNotExists([]byte("aylin"))
 		if err != nil {
@@ -158,6 +162,18 @@ func TestOldWaitingMailMovesUnderItsDevice(t *testing.T) {
 				return err
 			}
 		}
+		// Kept by a later server, with a key that names the device.
+		for _, id := range []string{"a2", ""} {
+			seq, _ := b.NextSequence()
+			raw := []byte("not json")
+			if id != "" {
+				raw, _ = json.Marshal(queued{Env: proto.Envelope{ID: id, From: "kamran@beta.e2e.test", To: "aylin@alpha.e2e.test", ToDevice: one}, Expires: expires})
+				size = len(raw)
+			}
+			if err := b.Put(binary.BigEndian.AppendUint64(devicePrefix(one), seq), raw); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -172,19 +188,26 @@ func TestOldWaitingMailMovesUnderItsDevice(t *testing.T) {
 	}
 	reopen()
 	defer func() { _ = s.Close() }()
-	if a, b := inboxIDs(t, s, "aylin", one), inboxIDs(t, s, "aylin", two.ID); !slices.Equal(a, []string{"a", "c"}) || !slices.Equal(b, []string{"b", "d"}) {
+	if a, b := inboxIDs(t, s, "aylin", one), inboxIDs(t, s, "aylin", two.ID); !slices.Equal(a, []string{"a", "c", "a2"}) || !slices.Equal(b, []string{"b", "d"}) {
 		t.Fatalf("after opening: %v %v", a, b)
 	}
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		w := waitingFor(tx.Bucket(bucketQueue).Bucket([]byte("aylin")), one)
+		if w.all.n != 3 || *w.of("kamran@beta.e2e.test") != (tally{1, int64(size)}) || *w.of("@beta.e2e.test") != (tally{1, int64(size)}) {
+			t.Errorf("counted after opening: %+v", w.all)
+		}
+		return nil
+	})
 	if err := s.Enqueue(proto.Envelope{ID: "e", To: "aylin@alpha.e2e.test", ToDevice: one}, s.now()); err != nil {
 		t.Fatal(err)
 	}
 	reopen()
-	if a := inboxIDs(t, s, "aylin", one); !slices.Equal(a, []string{"a", "c", "e"}) {
+	if a := inboxIDs(t, s, "aylin", one); !slices.Equal(a, []string{"a", "c", "a2", "e"}) {
 		t.Fatalf("after a new one and opening again: %v", a)
 	}
 	_ = s.db.View(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketQueue).Bucket([]byte("aylin")).ForEach(func(k, _ []byte) error {
-			if len(k) != queueKeyLen {
+			if len(k) < queueKeyLen {
 				t.Errorf("an old key stayed: %x", k)
 			}
 			return nil
