@@ -2,6 +2,7 @@ package proto
 
 import (
 	"crypto/ed25519"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -218,6 +219,18 @@ func (e Envelope) CheckShape() error {
 		}
 	}
 	return nil
+}
+
+// LeftOut is which of the devices in have, all of the person at address, none
+// of envs is for, less those in but.
+func LeftOut(envs []Envelope, address string, have, but []uint32) []uint32 {
+	var out []uint32
+	for _, id := range have {
+		if !slices.Contains(but, id) && !slices.ContainsFunc(envs, func(e Envelope) bool { return e.To == address && e.ToDevice == id }) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // ID reports whether s is a server-made identifier: 16 random bytes, base64url.

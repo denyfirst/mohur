@@ -320,15 +320,46 @@ while it lasts.
   at most five pinned devices.
 - **The directory decides the set.** A device the directory no longer
   lists gets nothing more. Its number, key and session are kept, the latest
-  100 per person, so what it sent before still opens; only the directory
-  brings it back, and only with the key it had. This computer stays in its
-  own set until its server says it was removed.
+  100 per person, with when it went, so what it sent before still opens;
+  only the directory brings it back, and only with the key it had. This
+  computer stays in its own set until its server says it was removed.
+- **What a removed device sent says so.** A message from a device the
+  directory listed and no longer lists shows "From a device Aylin no longer
+  has" above it, and a copy from one's own "From a device you no longer
+  have". It was on the way when the device was removed, or someone else
+  holds the device now, with a server that still takes it in; the app
+  cannot tell which, so it says what it knows. Mail waits on servers for at
+  most 30 days in all. So 31 days after the app saw the device go, nothing
+  from it is taken: the message is dropped and the conversation says that
+  one came and was refused. The same 31 days end what comes from someone who
+  left, from the day they left. A device known from its message or keys
+  alone, which a directory read a little earlier does not have yet, is not
+  called removed, but ends after the same time if no directory lists it.
 - **Every device gets each message.** The app encrypts a message for every
   device of the recipient, and a copy, naming the recipient, for each of the
   sender's other devices, and sends them in one request. A copy shows there
   as sent, and its file is fetched from the server. Receipts go to the other
-  person only. When the server says the recipient's devices changed, the app
-  reads the directory again and tries once more.
+  person only. When the server says the devices changed, the app reads the
+  directory again and tries once more; when they changed again meanwhile, the
+  message waits in the outbox.
+- **No device is left out in silence.** The app says in the request whose
+  devices the message must all reach, the recipient's, the sender's other
+  ones or both (`?every=to&every=own`), and which of them it leaves out
+  knowingly (`?without=to.3`), as when a device's keys do not check out. The
+  server refuses a message that leaves out any other with 409 and the
+  numbers of the devices missed, and takes nothing of it. Otherwise a person
+  who added a computer would miss on it what comes from apps that have not
+  read the directory since, and never know. Between people of one
+  organization this is checked in the change that takes the message, so a
+  device added at that moment is not missed either. For a person at a
+  partner it is checked against the list the sender's server last read from
+  there, which it reads again when the partner says it changed; until it
+  has, a message can still leave out a device added a moment ago. A device
+  the server lists and the app refuses, as one whose certificate does not
+  check out, is named as left out from the second try on, so it stops no
+  message. The request's address holds device numbers only, never who writes
+  to whom. An app of version 0.2.0 asks for nothing and is answered as
+  before, and a server of version 0.2.0 does not look at what is asked.
 - **Reads and blocks are passed on.** Messages read on one device, and
   someone blocked or unblocked there, go to the person's other devices,
   encrypted like messages. What another device passes on must name someone
@@ -340,6 +371,15 @@ while it lasts.
   approved it and those added before a device joined. It says the
   computer's name and when it was added, with **It was me** and **Remove
   it**, and goes with its device.
+- **So is a removed device that comes back.** A removed computer deletes its
+  keys and joins again under a new number, so no one brings an old number
+  back in the ordinary way. Someone who runs the organization's server, or
+  broke into it, could: give a stolen device back for an hour and take it
+  away again. The conversation says each time: "A device that was removed
+  from Aylin's account is back. It was confirmed by alpha.denyfirst.dev.
+  This is not usual: ask Aylin about it by phone or in person." On one's own
+  account the notice names the computer and says to remove it and tell the
+  admin, also on the device that once approved it.
 - **Adding a computer.** The device that shows the code keeps it in memory
   only. Both computers work out a six-digit number from the code and the new
   computer's two public keys (SHA-256 over `mohur/link-number/v1` and those

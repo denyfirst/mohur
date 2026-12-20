@@ -102,6 +102,15 @@ func (p *Person) Device(id uint32) *Device {
 	return nil
 }
 
+// DeviceIDs is the numbers of the devices the person has, oldest first.
+func (p *Person) DeviceIDs() []uint32 {
+	out := make([]uint32, len(p.Devices))
+	for i, d := range p.Devices {
+		out[i] = d.ID
+	}
+	return out
+}
+
 // Device is one of a person's devices and its public keys.
 type Device struct {
 	ID             uint32           `json:"id"`

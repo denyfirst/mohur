@@ -383,8 +383,10 @@ func (s *Server) partnerPeople(ctx context.Context, c store.Connection, fresh bo
 	select {
 	case <-done:
 	case <-ctx.Done():
-		return cached
 	}
+	// The list is taken as it is now, also when the wait ran out: another read
+	// may have ended meanwhile, and an app given an older list than it has
+	// would say that a device was removed and then came back.
 	people, _, err := s.st.Directory(c.Domain)
 	if err != nil {
 		return cached
@@ -725,6 +727,11 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
+	want, ok := readEvery(r.URL.Query())
+	if !ok {
+		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
 	o, _, _ := s.org()
 	me, err := s.st.Person(c.user)
 	dev := me.Device(c.device)
@@ -733,6 +740,11 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 		return
 	}
 	from := c.user + "@" + o.Domain
+	to, ok := want.recipient(in.Envelopes, from)
+	if !ok {
+		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
 	remote := map[string][]proto.Envelope{}
 	var local []proto.Envelope
 	ids := make([]string, len(in.Envelopes))
@@ -776,9 +788,27 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 	for _, e := range local {
 		user, _, _ := proto.Address(e.To)
 		if p, err := s.st.Person(user); err != nil || p.State != store.Active || p.Device(e.ToDevice) == nil {
-			fail(w, http.StatusConflict, "That person's devices changed. Try again.")
+			devicesChanged(w, missed{})
 			return
 		}
+	}
+	// So must every device be that the app asks for. Mail that stays here is
+	// looked at as it is stored, below; once a partner has a message, it is
+	// too late to refuse it.
+	every := want.here(to, from, c.device)
+	if len(remote) > 0 {
+		var m missed
+		if want.own {
+			m.Own = proto.LeftOut(in.Envelopes, from, me.DeviceIDs(), append([]uint32{c.device}, want.ownBut...))
+		}
+		if want.to {
+			m.To = proto.LeftOut(in.Envelopes, to, s.partnerDevices(c.user, to), want.toBut)
+		}
+		if len(m.To) > 0 || len(m.Own) > 0 {
+			devicesChanged(w, m)
+			return
+		}
+		every = nil
 	}
 	// Files sent to one's own other devices stay after the recipient has
 	// them, until they are QueueLifetime old.
@@ -860,9 +890,13 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 	for i, e := range local {
 		mail[i] = store.Mail{Env: e, Sent: time.Unix(e.Time, 0)}
 	}
-	got, _, err := s.st.EnqueueAll(mail, true)
+	got, _, err := s.st.EnqueueAll(mail, true, every...)
+	var left *store.MissedError
 	switch {
 	case err == nil:
+	case errors.As(err, &left):
+		devicesChanged(w, missed{To: left.Devices[to], Own: left.Devices[from]})
+		return
 	case len(remote) > 0:
 		// The message went to its recipient; only copies for the sender's
 		// other devices are missing, and the message stays sent.
@@ -871,7 +905,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 		fail(w, http.StatusServiceUnavailable, "Too much is waiting for that person. Mohur will try again.")
 		return
 	case errors.Is(err, store.ErrNotFound):
-		fail(w, http.StatusConflict, "That person's devices changed. Try again.")
+		devicesChanged(w, missed{})
 		return
 	default:
 		s.log.Warn("a message could not be stored", "err", err)

@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { domainToASCII } from 'node:url';
 import * as Signal from '@signalapp/libsignal-client';
-import { b64, unb64, sign, ContextSession, ContextLink, ContextRemove, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber } from './proto.mjs';
+import { b64, unb64, sign, ContextSession, ContextLink, ContextRemove, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber, MAX_DEVICE_ID } from './proto.mjs';
 import { HttpError, Unreachable } from './net.mjs';
 import { cleanFileName } from './files.mjs';
 import { applyReceipt, batches, MAX_IDS } from './receipts.mjs';
@@ -77,6 +77,9 @@ const MAX_DEVICES = 5;
 // The devices a person no longer has, by number and identity key, the most
 // recent kept per person: a number comes back only with the key it had.
 const MAX_GONE = 100;
+// What a removed device sent before is taken for this long after it went: mail
+// waits on servers for at most 30 days in all, and a day more is for clocks.
+const LATE = 31 * DAY;
 // What one's own other devices get a copy of.
 const COPIED = new Set(['text', 'file']);
 
@@ -104,15 +107,23 @@ const own = (o, k) => (o && Object.hasOwn(o, k) ? o[k] : null);
 // between devices, or one whose keys their organization hands out wrong.
 class Unverified extends Error {}
 
+// TooLate is a message from a device its person has no more, that came later
+// than any it sent while they had it could.
+class TooLate extends Error {}
+
 // TakenOut is a send stopped because its item left the outbox on the way: the
 // contacts read again showed that the person left, or that their
 // organization set up its server again. The message says why already.
 class TakenOut extends Error {}
 
+// missedIn is the devices a server says a message leaves out, when that is why
+// it refused it: the recipient's under to, this person's other ones under own.
+const missedIn = (e) => (e instanceof HttpError && e.status === 409 && e.body && e.body.missing && typeof e.body.missing === 'object' ? e.body.missing : null);
+
 // waitable is a failure for this recipient only, for now: their organization
-// cannot be reached, must update Mohur, or is busy, or they have no device
-// to send to yet.
-const waitable = (e) => e instanceof Unverified || (e instanceof HttpError && (e.status === 502 || e.status === 503));
+// cannot be reached, must update Mohur, or is busy, they have no device to
+// send to yet, or their devices changed again while the message was tried.
+const waitable = (e) => e instanceof Unverified || missedIn(e) !== null || (e instanceof HttpError && (e.status === 502 || e.status === 503));
 
 // askedAgain words a request that got no answer, for a screen that asks again
 // by itself every few seconds.
@@ -166,11 +177,15 @@ function newKeysLookRight(identityKey, authKey) {
 }
 
 // migratePins turns pins from before a person could have several devices,
-// which name one device each, into sets.
-function migratePins(pins) {
+// which name one device each, into sets, and gives the devices no longer
+// listed, which were kept by their key alone, the time now as when they went.
+function migratePins(pins, now) {
   for (const [address, p] of Object.entries(pins || {})) {
     if (p && !p.devices && Number.isInteger(p.device)) {
       pins[address] = { name: p.name, devices: { [p.device]: { identityKey: p.identityKey, issued: p.issued } }, gone: {} };
+    }
+    for (const [id, key] of Object.entries((p && p.gone) || {})) {
+      if (typeof key === 'string') p.gone[id] = { identityKey: key, at: now };
     }
   }
 }
@@ -209,8 +224,8 @@ class IdentityStore extends Signal.IdentityKeyStore {
   // key it had, for what it sent before; nothing is encrypted for it.
   #pinned(a) {
     const pin = own(this.st.e.vault.data.pins, a.name());
-    const dev = own(pin && pin.devices, a.deviceId());
-    return dev ? dev.identityKey : own(pin && pin.gone, a.deviceId());
+    const dev = own(pin && pin.devices, a.deviceId()) || own(pin && pin.gone, a.deviceId());
+    return dev ? dev.identityKey : null;
   }
   async saveIdentity(a, key) {
     return this.#pinned(a) === b64(key.serialize()) ? Signal.IdentityChange.NewOrUnchanged : Signal.IdentityChange.ReplacedExisting;
@@ -292,7 +307,8 @@ export class Engine extends EventEmitter {
     // Messages from before the app counted unread ones are taken as read.
     const d = vault.data;
     if (d && !d.read) { d.read = {}; d.readFrom = Date.now(); }
-    if (d) migratePins(d.pins);
+    // So are the pins set aside to join again, and those held meanwhile.
+    for (const at of [d, d && d.held, d && d.kept, d && d.kept && d.kept.held]) if (at) migratePins(at.pins, this.clock());
   }
 
   get joined() { return Boolean(this.vault.data && this.vault.data.me); }
@@ -631,9 +647,10 @@ export class Engine extends EventEmitter {
   // person's set. A number is never given to two devices, so a known number
   // with another key is refused, and so is a number that comes back with
   // another key than it had. It reports 'same', 'new' for a person not seen
-  // before, 'added' for one more device of someone known, 'gone' for a device
-  // no longer listed, whose messages from before still open, or 'rejected'.
-  // listed is a certificate from the directory.
+  // before, 'added' for one more device of someone known, 'back' for one that
+  // was no longer listed and is again, 'gone' for a device no longer listed,
+  // whose messages from before still open, or 'rejected'. listed is a
+  // certificate from the directory.
   acceptCert(cert, listed = false) {
     let domain;
     try { ({ domain } = parseAddress(cert.address)); } catch { return 'rejected'; }
@@ -645,55 +662,64 @@ export class Engine extends EventEmitter {
     if (known) {
       if (known.identityKey !== cert.identityKey) return 'rejected';
       pin.name = cert.name;
+      if (listed) delete known.unlisted;
       return 'same';
     }
     // Someone who left keeps the devices they had, for what they sent before;
     // their address is never given to anyone else, so nothing new is taken.
     if (this.#left(cert.address)) return 'rejected';
     const back = own(pin && pin.gone, cert.device);
-    if (back && back !== cert.identityKey) return 'rejected';
-    // Only the directory brings a device back, as an older copy of it may
-    // leave one out for a while.
+    if (back && back.identityKey !== cert.identityKey) return 'rejected';
+    // Only the directory brings a device back.
     if (back && !listed) return 'gone';
     if (pin && Object.keys(pin.devices).length >= MAX_DEVICES) return 'rejected';
-    const dev = { identityKey: cert.identityKey, issued: cert.issued };
+    // unlisted is a device known from a message or its keys alone: the
+    // directory, perhaps an older copy of a partner's, has not listed it yet.
+    const dev = { identityKey: cert.identityKey, issued: cert.issued, ...(listed ? {} : { unlisted: true }) };
     if (!pin) {
       pins[cert.address] = { name: cert.name, devices: { [cert.device]: dev }, gone: {} };
       return 'new';
     }
     pin.name = cert.name;
     pin.devices[cert.device] = dev;
-    // A device that comes back was told of the first time.
-    if (back) {
-      delete pin.gone[cert.device];
-      return 'same';
-    }
-    return 'added';
+    if (!back) return 'added';
+    delete pin.gone[cert.device];
+    // One the directory lists for the first time was told of when it was
+    // added. A removed one is told of each time it comes back, or whoever
+    // runs its organization's server could bring a stolen device back and
+    // take it away again without a word (S43).
+    return back.unlisted ? 'same' : 'back';
   }
 
-  // #accept takes a certificate as acceptCert does, tells of an added device,
-  // and reports whether it was not refused.
+  // #accept takes a certificate as acceptCert does, tells of a device that
+  // was added or came back, and reports whether it was not refused.
   #accept(cert, listed = false) {
     const r = this.acceptCert(cert, listed);
-    if (r === 'added') this.#deviceAdded(cert);
+    if (r === 'added' || r === 'back') this.#deviceAdded(cert, r === 'back');
     return r !== 'rejected';
   }
 
   // #deviceAdded tells of a device someone known added: in the conversation
   // with them, or, for this person's own, as a notice on this computer with a
   // way to remove it. A device this computer approved, and those the person
-  // had before this computer joined, need no notice.
-  #deviceAdded(cert) {
+  // had before this computer joined, need no notice. One that was removed and
+  // is back does, whoever approved it once: a removed computer deletes its
+  // keys and joins again under a new number, so no one brings it back in the
+  // ordinary way.
+  #deviceAdded(cert, back) {
     const d = this.vault.data;
     if (cert.address === this.me.address) {
       // There is at most one for each device the person has: a notice goes
       // with its device.
-      if (!d.devicesKnown || this.#approved.has(cert.device)) return;
-      (d.notices ||= []).push({ id: newId(), kind: 'device-added', device: cert.device, at: Date.now() });
+      if (!back && (!d.devicesKnown || this.#approved.has(cert.device))) return;
+      (d.notices ||= []).push({ id: newId(), kind: 'device-added', device: cert.device, at: Date.now(), ...(back ? { back } : {}) });
       return;
     }
     if (Array.isArray(d.convs[cert.address]) && d.convs[cert.address].length) {
-      this.#system(cert.address, `${cert.name} added a device. It was confirmed by ${parseAddress(cert.address).domain}.`);
+      const by = `It was confirmed by ${parseAddress(cert.address).domain}.`;
+      this.#system(cert.address, back
+        ? `A device that was removed from ${cert.name}'s account is back. ${by} This is not usual: ask ${cert.name} about it by phone or in person.`
+        : `${cert.name} added a device. ${by}`);
     }
   }
 
@@ -708,7 +734,8 @@ export class Engine extends EventEmitter {
     pin.gone ||= {};
     for (const id of Object.keys(pin.devices).map(Number)) {
       if (listed.includes(id) || (address === this.me.address && id === this.me.device)) continue;
-      pin.gone[id] = pin.devices[id].identityKey;
+      const { identityKey, unlisted } = pin.devices[id];
+      pin.gone[id] = { identityKey, at: this.clock(), ...(unlisted ? { unlisted } : {}) };
       delete pin.devices[id];
       if (address === this.me.address) d.notices = (d.notices || []).filter((n) => !(n.kind === 'device-added' && n.device === id));
     }
@@ -1039,6 +1066,8 @@ export class Engine extends EventEmitter {
       people.push({ address: p.address, name: p.name, domain: parseAddress(p.address).domain });
     }
     d.people = people;
+    // What this list still leaves out of it is asked about again.
+    this.#unlisted.clear();
     // From now on, a device this person adds is told of here.
     d.devicesKnown = true;
     for (const dep of Array.isArray(res.left) ? res.left.slice(0, 2000) : []) this.#acceptDeparture(dep);
@@ -1252,25 +1281,54 @@ export class Engine extends EventEmitter {
   // there. A payload for this person's own address goes to their other
   // devices only. When the recipient's devices changed since the app last
   // read them, it reads them again and tries once more.
+  //
+  // The request says whose devices the message must all reach, and which of
+  // them this app leaves out, so the server refuses one that leaves out a
+  // device this app has not heard of (C30). A server of version 0.2.0 does
+  // not look at it.
   async #deliver(item, again = true) {
     const envs = [];
-    for (const id of await this.#ensureSessions(item.to)) envs.push(await this.#encryptFor(item.to, id, item.payload));
-    if (item.to !== this.me.address && COPIED.has(item.payload.kind)) {
-      const copy = { ...item.payload, to: item.to };
-      for (const id of await this.#ensureSessions(this.me.address)) envs.push(await this.#encryptFor(this.me.address, id, copy));
-    }
+    const asks = new URLSearchParams();
+    const encrypt = async (who, address, payload) => {
+      const ready = await this.#ensureSessions(address);
+      for (const id of ready) envs.push(await this.#encryptFor(address, id, payload));
+      asks.append('every', who);
+      const out = this.#devices(address).filter((id) => !ready.includes(id));
+      for (const id of new Set([...out, ...(this.#unlisted.get(address) || [])])) asks.append('without', `${who}.${id}`);
+    };
+    const self = item.to === this.me.address;
+    await encrypt(self ? 'own' : 'to', item.to, item.payload);
+    if (!self && COPIED.has(item.payload.kind)) await encrypt('own', this.me.address, { ...item.payload, to: item.to });
     if (!envs.length) return;
     if (item.blobs) for (const env of envs) env.blobs = item.blobs;
     await this.vault.save();
     try {
-      await this.api('POST', '/api/v1/send', { body: { envelopes: envs } });
+      await this.api('POST', '/api/v1/send?' + asks, { body: { envelopes: envs } });
     } catch (e) {
       if (!again || !(e instanceof HttpError) || e.status !== 409) throw e;
       await this.#syncNow(true);
+      this.#noteUnlisted(item.to, missedIn(e));
       // The list read again may have taken it out, with its reason: it goes
       // nowhere.
       if (!this.vault.data.outbox.includes(item)) throw new TakenOut();
       await this.#deliver(item, false);
+    }
+  }
+
+  // The devices our server said a message leaves out, and which this app does
+  // not take even now that it read the directory again, by address, until the
+  // next time it reads it. It tells the server that it leaves them out, so
+  // one device whose certificate does not check out stops no message.
+  #unlisted = new Map();
+
+  #noteUnlisted(to, missed) {
+    if (!missed) return;
+    const of = { own: this.me.address, ...(to === this.me.address ? {} : { to }) };
+    for (const [who, address] of Object.entries(of)) {
+      const known = this.#devices(address);
+      const ids = (Array.isArray(missed[who]) ? missed[who] : []).slice(0, MAX_DEVICES)
+        .filter((id) => Number.isInteger(id) && id > 0 && id <= MAX_DEVICE_ID && !known.includes(id));
+      if (ids.length) this.#unlisted.set(address, ids);
     }
   }
 
@@ -1510,9 +1568,9 @@ export class Engine extends EventEmitter {
     if (p.to === this.me.address) throw new Error('unknown payload');
     const at = typeof p.at === 'number' && Number.isFinite(p.at) ? p.at : Date.now();
     if (p.kind === 'text' && typeof p.text === 'string') {
-      this.#store(p.to, { id: p.id, dir: 'out', kind: 'text', text: p.text.slice(0, 20000), at, status: 'sent', copy: true });
+      this.#store(p.to, { id: p.id, dir: 'out', kind: 'text', text: p.text.slice(0, 20000), at, status: 'sent', copy: true, ...this.#fromGone(env) });
     } else if (p.kind === 'file' && p.file && env.blobs && env.blobs.includes(p.file.blob)) {
-      this.#store(p.to, { id: p.id, dir: 'out', kind: 'file', file: { ...this.#fileOf(p.file), copy: true }, at, status: 'sent', copy: true });
+      this.#store(p.to, { id: p.id, dir: 'out', kind: 'file', file: { ...this.#fileOf(p.file), copy: true }, at, status: 'sent', copy: true, ...this.#fromGone(env) });
     } else if (p.kind === 'seen' && Array.isArray(p.ids)) {
       const conv = d.convs[p.to];
       if (!Array.isArray(conv)) return;
@@ -1542,6 +1600,13 @@ export class Engine extends EventEmitter {
     if (!env.fromCert || env.fromCert.address !== env.from || env.fromCert.device !== env.fromDevice || !this.#accept(env.fromCert)) {
       throw new Error('sender not verified');
     }
+    // What a device sent while its person had it is here within 30 days of
+    // when it went. After that it can only be someone else who holds it now,
+    // with a server that still takes it in.
+    const went = this.#wentAt(env.from, env.fromDevice);
+    if (went !== null && this.clock() - went > LATE) {
+      throw new TooLate(`A message came from a device that ${env.fromCert.name} no longer has. It was refused.`);
+    }
     const from = Signal.ProtocolAddress.new(env.from, env.fromDevice);
     const body = unb64(env.body);
     let plain;
@@ -1554,6 +1619,24 @@ export class Engine extends EventEmitter {
       throw new Error('unknown message type');
     }
     return JSON.parse(unpad(Buffer.from(plain)).toString('utf8'));
+  }
+
+  // #wentAt is when a device stopped being its person's: when the directory
+  // first left it out, or the day the person left. Null is one they have.
+  #wentAt(address, id) {
+    if (this.#left(address)) return this.vault.data.left[address].at;
+    const pin = own(this.vault.data.pins, address);
+    const gone = own(pin && pin.gone, id);
+    return gone ? gone.at : null;
+  }
+
+  // #fromGone says whether a message came from a device that the directory
+  // listed once and lists no more. It may have been on the way when the
+  // device was removed, or be from whoever holds it now, so it says so.
+  #fromGone(env) {
+    const pin = own(this.vault.data.pins, env.from);
+    const gone = own(pin && pin.gone, env.fromDevice);
+    return gone && !gone.unlisted ? { gone: true } : {};
   }
 
   async #receive(envs) {
@@ -1570,11 +1653,11 @@ export class Engine extends EventEmitter {
         // Opened so the keys stay in step; nothing from a blocked person is kept or answered.
         if (this.#blocked(env.from)) continue;
         if (p.kind === 'text' && typeof p.text === 'string') {
-          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'text', text: p.text.slice(0, 20000), at: p.at || Date.now(), received: Date.now() })) {
+          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'text', text: p.text.slice(0, 20000), at: p.at || Date.now(), received: Date.now(), ...this.#fromGone(env) })) {
             (receipts[env.from] ||= []).push(p.id);
           }
         } else if (p.kind === 'file' && p.file && env.blobs && env.blobs.includes(p.file.blob)) {
-          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'file', file: this.#fileOf(p.file), at: p.at || Date.now(), received: Date.now() })) {
+          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'file', file: this.#fileOf(p.file), at: p.at || Date.now(), received: Date.now(), ...this.#fromGone(env) })) {
             (receipts[env.from] ||= []).push(p.id);
           }
         } else if (p.kind === 'receipt' || p.kind === 'read') {
@@ -1583,7 +1666,7 @@ export class Engine extends EventEmitter {
       } catch (e) {
         if (e && e.code === Signal.ErrorCode.DuplicatedMessage) continue;
         this.log(`a message from ${env.from} could not be opened: ${e.message}`);
-        if (env.from !== this.me.address && /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(env.from || '')) this.#system(env.from, 'A message could not be opened and was dropped.');
+        if (env.from !== this.me.address && /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(env.from || '')) this.#system(env.from, e instanceof TooLate ? e.message : 'A message could not be opened and was dropped.');
       }
     }
     // The receipts wait in the outbox from the same save as the messages, so
@@ -2135,7 +2218,7 @@ export class Engine extends EventEmitter {
     const now = Date.now();
     for (const [a, list] of Object.entries(d.convs)) {
       convs[a] = list.map((m) => ({ id: m.id, dir: m.dir, kind: m.kind, text: m.text, at: m.at, status: m.status, deliveredAt: m.deliveredAt, readAt: m.readAt,
-        reason: m.status === 'failed' && typeof m.reason === 'string' ? m.reason : undefined,
+        reason: m.status === 'failed' && typeof m.reason === 'string' ? m.reason : undefined, gone: m.gone === true || undefined,
         file: m.file ? { name: cleanFileName(m.file.name), size: m.file.size, type: m.file.type, saveable: this.#saveable(m, now) } : undefined }));
     }
     return {
@@ -2147,8 +2230,9 @@ export class Engine extends EventEmitter {
       retention: RETENTION_DAYS.includes(d.retention) ? d.retention : 0,
       me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain, device: this.me.device },
       people, convs,
-      // Devices added to this person's account since this computer joined.
-      added: (d.notices || []).filter((n) => n.kind === 'device-added').map((n) => ({ id: n.id, device: n.device, at: n.at })),
+      // Devices added to this person's account since this computer joined,
+      // or back on it after they were removed.
+      added: (d.notices || []).filter((n) => n.kind === 'device-added').map((n) => ({ id: n.id, device: n.device, at: n.at, back: n.back === true })),
       partners: Object.entries(d.orgs).filter(([k]) => k !== this.me.domain).map(([domain, o]) => ({ domain, name: o.name, blocked: Boolean(o.blocked) })),
     };
   }

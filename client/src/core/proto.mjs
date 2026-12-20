@@ -98,11 +98,13 @@ export function checkOrgDoc(d) {
   return verify(d.key, d.sig, ContextOrg, d.domain, d.name, d.server, d.key);
 }
 
+// The Signal library takes device numbers from 1 to 127.
+export const MAX_DEVICE_ID = 127;
+
 export function checkCert(c, orgKey, domain) {
   try {
     const { domain: d } = parseAddress(c.address);
-    // The Signal library takes device numbers from 1 to 127.
-    if (d !== domain || !Number.isInteger(c.device) || c.device < 1 || c.device > 127) return false;
+    if (d !== domain || !Number.isInteger(c.device) || c.device < 1 || c.device > MAX_DEVICE_ID) return false;
     const ik = unb64(c.identityKey);
     if (ik.length !== 33 || ik[0] !== 5 || unb64(c.authKey).length !== 32) return false;
     return verify(orgKey, c.sig, ContextDevice, c.address, c.name, String(c.device), c.identityKey, c.authKey, String(c.issued));

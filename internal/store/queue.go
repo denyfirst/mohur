@@ -99,6 +99,19 @@ func (s *Store) Enqueue(e proto.Envelope, sent time.Time) error {
 	})
 }
 
+// Every names one of this server's people whose devices must all be among
+// those mail is for, but for the ones in But.
+type Every struct {
+	Address string
+	But     []uint32
+}
+
+// MissedError is mail that leaves out devices its recipients have, by
+// address. Nothing of it was stored.
+type MissedError struct{ Devices map[string][]uint32 }
+
+func (e *MissedError) Error() string { return "the mail leaves out devices its recipients have" }
+
 // EnqueueAll stores envelopes for this server's people in one change: all of
 // them, less those left out, or none. Left out are an envelope whose time is
 // over, one for a device its recipient no longer has, and one for a device
@@ -113,9 +126,17 @@ func (s *Store) Enqueue(e proto.Envelope, sent time.Time) error {
 // sender's own devices is only left out. For mail from a partner, a person
 // between devices has none, and their mail is left out like mail for a
 // removed one.
-func (s *Store) EnqueueAll(mail []Mail, fromApp bool) (got, full []string, err error) {
+//
+// every names the people whose devices must all be among those the mail is
+// for. A device one of them has and it leaves out is a *MissedError. It is
+// looked at in the same change, so a device added just before this misses
+// nothing.
+func (s *Store) EnqueueAll(mail []Mail, fromApp bool, every ...Every) (got, full []string, err error) {
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		got, full = nil, nil
+		if err := missed(tx, mail, every); err != nil {
+			return err
+		}
 		counts := map[string]*waits{}
 		// By sender and recipient: a partner's request may carry mail from
 		// several people, and one of them may be at their bound alone.
@@ -157,6 +178,36 @@ func (s *Store) EnqueueAll(mail []Mail, fromApp bool) (got, full []string, err e
 		return nil, nil, err
 	}
 	return got, full, nil
+}
+
+// missed is a *MissedError when mail leaves out devices of the people in
+// every. Someone who is not here now is left to enqueue.
+func missed(tx *bolt.Tx, mail []Mail, every []Every) error {
+	envs := make([]proto.Envelope, len(mail))
+	for i, m := range mail {
+		envs[i] = m.Env
+	}
+	devices := map[string][]uint32{}
+	for _, want := range every {
+		user, _, err := proto.Address(want.Address)
+		if err != nil {
+			return ErrRefused
+		}
+		p, err := get[Person](tx, bucketPeople, user)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if out := proto.LeftOut(envs, want.Address, p.DeviceIDs(), want.But); len(out) > 0 {
+			devices[want.Address] = out
+		}
+	}
+	if len(devices) > 0 {
+		return &MissedError{Devices: devices}
+	}
+	return nil
 }
 
 // Inbox returns up to limit waiting envelopes for a person's device, oldest first.

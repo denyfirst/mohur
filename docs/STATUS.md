@@ -45,7 +45,9 @@
   the device that showed the code approves it with its own key. A new
   computer whose answers were lost, or whose network was down for days, still
   finishes being added, and no computer's own clock decides that a code is
-  over. Each device gets its own mail.
+  over. Each device gets its own mail, and a message that leaves one out is
+  refused and goes again to all. A removed device that comes back is told of,
+  and what it sends says where it came from.
   The People page lists each person's devices, which device added each and
   when, its app version and the day it last signed in, and an admin can
   remove one; the last one stays until New device, which makes the new
@@ -405,7 +407,11 @@
   Each device gets
   and acknowledges only its own mail, from colleagues and partners, with
   files; a person's devices fetch files the person sent; a partner's mail for
-  a device no longer listed is dropped. A removed device is signed out at
+  a device no longer listed is dropped. A message that leaves out a device
+  of the recipient or of the sender is refused with the device's number and
+  nothing of it is taken, also when the device is added while the message
+  goes; one left out on purpose is named, and twenty-two malformed asks are
+  refused. A removed device is signed out at
   once, loses its mail and is told to delete, by the person, by itself or by
   the admin, and still after its person left; numbers are never given again.
   Removing one takes a signature with the device's own key: none, another
@@ -419,11 +425,16 @@
   it cannot be reached, is busy or runs an older Mohur, waits instead of
   failing. In the app, without servers: pins as a set, what the directory
   adds, drops and brings back, notices, link codes and the number, and odd
-  answers. On two running servers, one person on three computers: adding
+  answers; a message the server says left out a device goes again to it too,
+  one the app does not take stops no message, and devices that keep changing
+  make it wait; a removed device that comes back is told of each time, its
+  messages say where they came from, and 31 days after it went none is
+  taken. On two running servers, one person on four computers: adding
   with matching numbers, every device getting each message with copies,
   receipts and a file, reads and blocks passed on, ten odd payloads from
-  one's own device, removal erasing at once, and spent, cancelled, replaced
-  and foreign codes.
+  one's own device, removal erasing at once, a computer added a moment ago
+  missing nothing from a colleague, a partner or one's own other computer,
+  and spent, cancelled, replaced and foreign codes.
   Releases: CI builds the release on Linux and on Windows and requires the
   same bytes, also with a machine's own Go settings in the way. The release
   check accepts a signed release
