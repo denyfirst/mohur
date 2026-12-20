@@ -624,5 +624,5 @@ test('a computer joining again with a code says what that does to what it set as
   await e.addedYet();
   assert.equal(e.vault.data.kept, undefined);
   assert.deepEqual(e.vault.data.convs[nigar].map((m) => m.text), ['Hello, Aylin.']);
-  assert.deepEqual(e.vault.data.read, { [nigar]: 1 });
+  assert.equal(e.vault.data.convs[nigar][0].seen, true);
 });

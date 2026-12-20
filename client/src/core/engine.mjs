@@ -11,7 +11,8 @@ import * as Signal from '@signalapp/libsignal-client';
 import { b64, unb64, sign, ContextSession, ContextLink, ContextRemove, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber, MAX_DEVICE_ID } from './proto.mjs';
 import { HttpError, Unreachable } from './net.mjs';
 import { cleanFileName } from './files.mjs';
-import { applyReceipt, batches, MAX_IDS } from './receipts.mjs';
+import { applyReceipt, batches, within, MAX_IDS } from './receipts.mjs';
+import { DAY, heard, passed } from './time.mjs';
 
 // One-time prekeys. A batch of 100 goes up when the server holds fewer than
 // 20 of this device's, and a server holds at most 200. One the server no
@@ -42,7 +43,9 @@ const REPORT_REASONS = ['spam', 'abuse', 'illegal', 'other'];
 // How long an organization may have its apps keep messages, in days; 0 is no
 // limit. Anything else from a server is ignored.
 const RETENTION_DAYS = [0, 365, 180, 90, 30, 7];
-const DAY = 24 * 60 * 60 * 1000;
+// No message was written before this: an earlier time is a wrong clock's, or
+// made up.
+const FIRST = Date.UTC(2026, 0, 1);
 // MAX_HELD_DAYS bounds how long a server may have a removed app hold what it
 // hides (S14).
 const MAX_HELD_DAYS = 30;
@@ -176,6 +179,33 @@ function newKeysLookRight(identityKey, authKey) {
   }
 }
 
+// had is when this computer got a message, or wrote it: what an organization's
+// choice of how long apps keep messages counts from.
+const had = (m) => m.received || m.at;
+
+// migrateRead turns the times up to which conversations were read, as apps up
+// to 0.2.0 kept them, into a mark on each message seen (C28).
+function migrateRead(d) {
+  if (!d.read) return;
+  for (const [address, conv] of Object.entries(d.convs || {})) {
+    const mark = own(d.read, address) || d.readFrom || 0;
+    for (const m of conv) if (m.dir === 'in' && (had(m) || 0) <= mark) m.seen = true;
+  }
+  delete d.read;
+  delete d.readFrom;
+}
+
+// newestIn is the latest time a vault knows of, from before apps kept the
+// time their server gave: it was at least that late.
+function newestIn(parts) {
+  const times = [];
+  for (const d of parts) {
+    times.push(d.me && d.me.joined, d.removed && d.removed.at);
+    for (const conv of Object.values(d.convs || {})) for (const m of conv) times.push(m.dir === 'in' ? m.received : m.at);
+  }
+  return times.reduce((t, x) => (Number.isFinite(x) ? Math.max(t, x) : t), 0);
+}
+
 // migratePins turns pins from before a person could have several devices,
 // which name one device each, into sets, and gives the devices no longer
 // listed, which were kept by their key alone, the time now as when they went.
@@ -283,12 +313,15 @@ class KyberStore extends Signal.KyberPreKeyStore {
 // ── The engine ────────────────────────────────────────────────────────────
 
 export class Engine extends EventEmitter {
-  constructor(vault, net, { label = 'Computer', log = () => {}, appVersion, clock = Date.now } = {}) {
+  constructor(vault, net, { label = 'Computer', log = () => {}, appVersion, clock = () => Date.now(), ticks = () => performance.now() } = {}) {
     super();
     if (appVersion !== undefined && !APP_VERSION.test(appVersion)) throw new Error('The app version must look like 0.1.0.');
     this.appVersion = appVersion;
-    // clock dates the keys and decides when they are replaced; tests move it.
+    // clock is this computer's clock, which anyone may set, also back. ticks
+    // only goes on, and no one sets it: every wait is measured by it, so a
+    // clock put back keeps nothing waiting (C103). Tests move both.
     this.clock = clock;
+    this.ticks = ticks;
     // outdated is the server's request to update, while it refuses this app.
     this.outdated = '';
     this.vault = vault;
@@ -304,11 +337,25 @@ export class Engine extends EventEmitter {
     this.prekeys = new PreKeyStore(st);
     this.signed = new SignedPreKeyStore(st);
     this.kyber = new KyberStore(st);
-    // Messages from before the app counted unread ones are taken as read.
+    // What is set aside to join again is migrated too, and what is held.
+    for (const at of this.#parts()) {
+      migratePins(at.pins, this.clock());
+      migrateRead(at);
+    }
     const d = vault.data;
-    if (d && !d.read) { d.read = {}; d.readFrom = Date.now(); }
-    // So are the pins set aside to join again, and those held meanwhile.
-    for (const at of [d, d && d.held, d && d.kept, d && d.kept && d.kept.held]) if (at) migratePins(at.pins, this.clock());
+    if (d && !d.time) {
+      const at = newestIn(this.#parts()) || this.clock();
+      d.time = heard(at, Math.min(at, this.clock()));
+    }
+  }
+
+  // #parts is every set of conversations this app holds: what the window
+  // shows, what it hides for a while after it was removed, and what it set
+  // aside to join again.
+  #parts() {
+    const d = this.vault.data;
+    const kept = d && d.kept;
+    return [d, d && d.held, kept, kept && kept.held].filter(Boolean);
   }
 
   get joined() { return Boolean(this.vault.data && this.vault.data.me); }
@@ -323,6 +370,66 @@ export class Engine extends EventEmitter {
   }
 
   changed() { this.emit('update'); }
+
+  // ── How late it is ──
+  //
+  // Two clocks say how late it is: this computer's, and its server's, carried
+  // on from the last answer (time.mjs). Deleting by age waits until both say
+  // it is time, so neither a wrong clock here nor one there loses a message
+  // (C69); what an age counts from is taken from the later one, for the same
+  // reason. The server decides nothing else by its clock: what messages say
+  // about when they were written, and how long keys last, go by this
+  // computer's, or it could date what people write and keep old keys alive.
+
+  #heard = (t) => {
+    if (this.joined) this.vault.data.time = heard(t, this.clock());
+  };
+
+  #bothClocks() {
+    const now = this.clock();
+    const { time } = this.vault.data || {};
+    return [now, time ? passed(time, now).at : now];
+  }
+
+  #earliest() { return Math.min(...this.#bothClocks()); }
+  #latest() { return Math.max(...this.#bothClocks()); }
+
+  // #tick carries the server's time on, and reports whether that is worth
+  // saving.
+  #tick() {
+    const d = this.vault.data;
+    if (!d || !d.time || Math.abs(this.clock() - d.time.clock) < 60 * 60000) return false;
+    d.time = passed(d.time, this.clock());
+    return true;
+  }
+
+  // #noFuture takes back times later than both clocks say it is: a clock that
+  // was ahead wrote them, and what they date would stay for too long. It
+  // reports whether there were any.
+  #noFuture() {
+    const now = this.#latest();
+    let changed = false;
+    const set = (o, k, t) => {
+      if (o[k] === t) return;
+      o[k] = t;
+      changed = true;
+    };
+    for (const d of this.#parts()) {
+      for (const conv of Object.values(d.convs || {})) {
+        for (const m of conv) {
+          if (m.received > now) set(m, 'received', now);
+          set(m, 'at', within(m.at, FIRST, m.received || now));
+        }
+      }
+      for (const pin of Object.values(d.pins || {})) {
+        for (const g of Object.values((pin && pin.gone) || {})) if (g.at > now) set(g, 'at', now);
+      }
+      const s = d.signal || {};
+      for (const r of s.retired || []) if (r.at > now) set(r, 'at', now);
+      for (const k of Object.values(s.preKeyAt || {})) if (k.gone > now) set(k, 'gone', now);
+    }
+    return changed;
+  }
 
   // ── Organization verification ──
 
@@ -405,7 +512,7 @@ export class Engine extends EventEmitter {
     const kept = this.vault.data && this.vault.data.kept;
     this.vault.data = {
       v: 1,
-      ...(kept ? { kept } : {}),
+      ...(kept ? { kept, time: this.vault.data.time } : {}),
       me: null,
       pending: { domain, server: doc.server, orgKey: doc.key, orgName: doc.name, identityKey, authKey },
       signal: { sessions: {}, prekeys: {}, signed: {}, kyber: {}, kyberUsed: [], nextPreKey: 1 },
@@ -416,7 +523,6 @@ export class Engine extends EventEmitter {
       orgs: { [domain]: { name: doc.name, key: doc.key } },
       people: [],
       convs: {},
-      read: {},
       outbox: [],
       notices: [],
     };
@@ -435,7 +541,7 @@ export class Engine extends EventEmitter {
       throw new Error('The server returned a certificate that does not match this device.');
     }
     d.me = { address: cert.address, name: cert.name, device: cert.device, domain: p.domain, server: p.server, orgKey: p.orgKey, orgName: p.orgName, cert,
-      identity: d.identityPriv, registrationId: d.registrationId, auth: d.authPriv, joined: Date.now() };
+      identity: d.identityPriv, registrationId: d.registrationId, auth: d.authPriv, joined: this.clock() };
     delete d.pending; delete d.identityPriv; delete d.authPriv;
     d.pins[cert.address] = { name: cert.name, devices: { [cert.device]: { identityKey: cert.identityKey, issued: cert.issued } }, gone: {} };
     this.#takeBack(d);
@@ -460,7 +566,7 @@ export class Engine extends EventEmitter {
       if (!d.removed && !d.unknown) throw new Error('This app is still part of its organization.');
       this.running = false;
       this.token = null;
-      this.vault.data = { v: d.v, me: null, kept: d };
+      this.vault.data = { v: d.v, me: null, kept: d, time: d.time };
       await this.vault.save();
       this.changed();
     });
@@ -472,7 +578,7 @@ export class Engine extends EventEmitter {
     return this.serial(async () => {
       const d = this.vault.data;
       if (!d || !d.kept) throw new Error('There is nothing to go back to.');
-      this.vault.data = d.kept;
+      this.vault.data = { ...d.kept, time: d.time };
       await this.vault.save();
       this.changed();
     });
@@ -488,7 +594,7 @@ export class Engine extends EventEmitter {
   #takeBack(d) {
     const was = d.kept;
     if (!was || !was.me || was.me.domain !== d.me.domain) return;
-    if (was.held && Date.now() >= was.held.until) return;
+    if (was.held && this.#latest() >= was.held.until) return;
     const sameKey = was.me.orgKey === d.me.orgKey;
     // What another of the person's computers made this one hide is in held.
     const k = was.held || was;
@@ -497,8 +603,6 @@ export class Engine extends EventEmitter {
       for (const m of conv) if (m.dir === 'out' && (m.status === 'sending' || m.status === 'waiting')) m.status = 'failed';
     }
     d.convs = convs;
-    d.read = k.read || {};
-    if (k.readFrom) d.readFrom = k.readFrom;
     if (k.left) d.left = k.left;
     if (k.blocked) d.blocked = k.blocked;
     if (RETENTION_DAYS.includes(k.retention)) d.retention = k.retention;
@@ -568,12 +672,12 @@ export class Engine extends EventEmitter {
     // server answers: the answer is then for what was set aside, and changes
     // nothing in what came after it.
     const d = this.vault.data;
-    const ch = await this.net.request('POST', this.url('/api/v1/session/challenge'), { body: { address: me.address, device: me.device } });
+    const ch = await this.net.request('POST', this.url('/api/v1/session/challenge'), { body: { address: me.address, device: me.device }, dated: this.#heard });
     const key = crypto.createPrivateKey({ key: unb64(me.auth), format: 'der', type: 'pkcs8' });
     const sig = sign(key, ContextSession, me.domain, me.address, String(me.device), ch.nonce);
     let res;
     try {
-      res = await this.net.request('POST', this.url('/api/v1/session'), { body: { address: me.address, device: me.device, nonce: ch.nonce, sig }, app: this.appVersion });
+      res = await this.net.request('POST', this.url('/api/v1/session'), { body: { address: me.address, device: me.device, nonce: ch.nonce, sig }, app: this.appVersion, dated: this.#heard });
     } catch (e) {
       if (this.vault.data !== d) throw e;
       // The server says this device was removed only once the device proved
@@ -584,7 +688,7 @@ export class Engine extends EventEmitter {
         // a stolen one, it hides the conversations first (S14).
         const held = e.body.erase === true ? heldOf(e.body.held) : null;
         if (e.body.erase === true) this.#erase(held ? held.days : 0);
-        this.vault.data.removed = { text: held ? held.text : e.message, at: Date.now() };
+        this.vault.data.removed = { text: held ? held.text : e.message, at: this.clock() };
         this.running = false;
         await this.vault.save();
         this.changed();
@@ -600,7 +704,7 @@ export class Engine extends EventEmitter {
       // may know it again.
       if (e instanceof HttpError && e.status === 401 && e.body.code === 'unknown') {
         if (!d.unknown || d.unknown.text !== e.message) {
-          d.unknown = { text: e.message, at: Date.now() };
+          d.unknown = { text: e.message, at: this.clock() };
           await this.vault.save();
           this.changed();
         }
@@ -624,13 +728,14 @@ export class Engine extends EventEmitter {
     // A removed app asks its server nothing more.
     if (this.vault.data.removed) throw new Error(this.vault.data.removed.text);
     if (!this.token) await this.signIn();
+    const ask = () => this.net.request(method, this.url(path), { ...opts, token: this.token, dated: this.#heard });
     try {
-      return await this.net.request(method, this.url(path), { ...opts, token: this.token });
+      return await ask();
     } catch (e) {
       if (!(e instanceof HttpError) || e.status !== 401) throw e;
       this.token = null;
       await this.signIn();
-      return this.net.request(method, this.url(path), { ...opts, token: this.token });
+      return ask();
     }
   }
 
@@ -712,7 +817,7 @@ export class Engine extends EventEmitter {
       // There is at most one for each device the person has: a notice goes
       // with its device.
       if (!back && (!d.devicesKnown || this.#approved.has(cert.device))) return;
-      (d.notices ||= []).push({ id: newId(), kind: 'device-added', device: cert.device, at: Date.now(), ...(back ? { back } : {}) });
+      (d.notices ||= []).push({ id: newId(), kind: 'device-added', device: cert.device, at: this.clock(), ...(back ? { back } : {}) });
       return;
     }
     if (Array.isArray(d.convs[cert.address]) && d.convs[cert.address].length) {
@@ -777,7 +882,7 @@ export class Engine extends EventEmitter {
 
   #system(address, text) {
     const conv = (this.vault.data.convs[address] ||= []);
-    conv.push({ id: newId(), dir: 'system', kind: 'notice', text, at: Date.now() });
+    conv.push({ id: newId(), dir: 'system', kind: 'notice', text, at: this.clock(), received: this.#latest() });
   }
 
   // #erase deletes what this app holds, as a removed person's organization
@@ -787,7 +892,7 @@ export class Engine extends EventEmitter {
   // what waited to go out go at once either way.
   #erase(days = 0) {
     const d = this.vault.data;
-    const held = days ? { held: { until: Date.now() + days * DAY, convs: d.convs, read: d.read, readFrom: d.readFrom, left: d.left, blocked: d.blocked,
+    const held = days ? { held: { until: this.#latest() + days * DAY, convs: d.convs, left: d.left, blocked: d.blocked,
       retention: d.retention, pins: d.pins, orgs: d.orgs } } : {};
     const me = d.me;
     const own = d.orgs[me.domain];
@@ -799,9 +904,9 @@ export class Engine extends EventEmitter {
       orgs: own ? { [me.domain]: own } : {},
       people: [],
       convs: {},
-      read: {},
       outbox: [],
       notices: [],
+      time: d.time,
       ...held,
     };
   }
@@ -809,17 +914,20 @@ export class Engine extends EventEmitter {
   // #prune deletes messages older than the organization lets its apps keep
   // them, and what is held, once its days are over. It looks into what is set
   // aside to join again too. It reports whether anything went.
-  #prune(now = Date.now()) {
+  //
+  // What is held goes once either clock says its days are over: deleting is
+  // what the organization chose for it, and a clock put back stretches
+  // nothing.
+  #prune() {
     let gone = false;
-    const d = this.vault.data;
-    for (const at of [d, d && d.kept]) {
-      if (!at) continue;
-      if (at.held && now >= at.held.until) {
-        delete at.held;
-        gone = true;
-      }
-      for (const part of [at, at.held]) if (part && this.#pruneOld(part, now)) gone = true;
+    const late = this.#latest();
+    for (const at of this.#parts()) {
+      if (!at.held || late < at.held.until) continue;
+      delete at.held;
+      gone = true;
     }
+    const now = this.#earliest();
+    for (const at of this.#parts()) if (this.#pruneOld(at, now)) gone = true;
     return gone;
   }
 
@@ -830,12 +938,14 @@ export class Engine extends EventEmitter {
     const cutoff = now - d.retention * DAY;
     let gone = false;
     for (const [address, conv] of Object.entries(d.convs)) {
-      const kept = conv.filter((m) => (m.dir === 'in' ? m.received || m.at : m.at) >= cutoff);
+      const kept = conv.filter((m) => had(m) >= cutoff);
       if (kept.length === conv.length) continue;
       gone = true;
       if (kept.length) d.convs[address] = kept; else delete d.convs[address];
     }
-    const outbox = (d.outbox || []).filter((item) => typeof item.payload.at !== 'number' || item.payload.at >= cutoff);
+    // What waits goes with its message; a receipt has none, only its time.
+    const waits = ({ to, payload }) => (d.convs[to] || []).some((m) => m.dir === 'out' && m.id === payload.id) || typeof payload.at !== 'number' || payload.at >= cutoff;
+    const outbox = (d.outbox || []).filter(waits);
     if (d.outbox && outbox.length !== d.outbox.length) { d.outbox = outbox; gone = true; }
     return gone;
   }
@@ -843,7 +953,10 @@ export class Engine extends EventEmitter {
   // #tidy prunes and saves, if anything went.
   async #tidy() {
     await this.serial(async () => {
-      if (this.#prune()) { await this.vault.save(); this.changed(); }
+      const ticked = this.#tick();
+      const changed = [this.#noFuture(), this.#prune()].some(Boolean);
+      if (ticked || changed) await this.vault.save();
+      if (changed) this.changed();
       await this.#sweepSent();
     });
   }
@@ -885,10 +998,10 @@ export class Engine extends EventEmitter {
   }
 
   // #saveable says whether a file message can still be saved.
-  #saveable(m, now = Date.now()) {
+  #saveable(m, now = this.#earliest()) {
     if (m.kind !== 'file' || !m.file) return false;
     if (m.dir === 'out' && !m.file.local && !m.file.copy) return false;
-    return (m.dir === 'in' ? m.received || m.at : m.at) >= now - FILE_DAYS * DAY;
+    return had(m) >= now - FILE_DAYS * DAY;
   }
 
   // #sweepSent deletes every copy whose message is gone or too old, and
@@ -900,11 +1013,10 @@ export class Engine extends EventEmitter {
     try { names = await fs.readdir(dir); } catch { return; }
     const keep = new Set();
     // Conversations set aside to join again keep their copies too.
-    const d = this.vault.data || {};
-    const kept = d.kept || {};
-    for (const convs of [d.convs, d.held && d.held.convs, kept.convs, kept.held && kept.held.convs]) {
+    const now = this.#earliest();
+    for (const { convs } of this.#parts()) {
       for (const conv of Object.values(convs || {})) {
-        for (const m of conv) if (m.dir === 'out' && this.#saveable(m)) keep.add(m.id);
+        for (const m of conv) if (m.dir === 'out' && this.#saveable(m, now)) keep.add(m.id);
       }
     }
     for (const n of names) {
@@ -1000,7 +1112,7 @@ export class Engine extends EventEmitter {
   // still running is not started again, and an answer that comes late is
   // kept for the next read.
   async #partnerKeys(orgs) {
-    const now = Date.now();
+    const now = this.ticks();
     const keys = new Map();
     const waits = [];
     for (const o of orgs) {
@@ -1016,7 +1128,7 @@ export class Engine extends EventEmitter {
           .then((records) => parseTXT(records, o.domain).key)
           .catch(() => null)
           .then((key) => {
-            this.#dns.set(o.domain, { key, until: Date.now() + DNS_KEEP, running: null });
+            this.#dns.set(o.domain, { key, until: this.ticks() + DNS_KEEP, running: null });
             return key;
           });
         e = { key: null, until: 0, running };
@@ -1073,12 +1185,13 @@ export class Engine extends EventEmitter {
     for (const dep of Array.isArray(res.left) ? res.left.slice(0, 2000) : []) this.#acceptDeparture(dep);
     // The organization's choice of how long to keep messages applies at once.
     if (RETENTION_DAYS.includes(res.retention)) d.retention = res.retention;
+    this.#noFuture();
     const pruned = this.#prune();
     // The server's directory version as of this list; a newer one in the
     // mail means people or partners changed, and the list is read again.
     this.directory = res.directory;
     this.directoryChanged = false;
-    this.syncedAt = Date.now();
+    this.syncedAt = this.ticks();
     await this.vault.save();
     this.changed();
     if (pruned) await this.#sweepSent();
@@ -1088,7 +1201,7 @@ export class Engine extends EventEmitter {
   // The window calls it whenever it comes to the front, so a change that was
   // somehow missed shows up without anyone asking.
   refreshIfStale(maxAge = 15000) {
-    if (!this.joined || Date.now() - (this.syncedAt || 0) < maxAge) return Promise.resolve(false);
+    if (!this.joined || this.ticks() - this.syncedAt < maxAge) return Promise.resolve(false);
     return this.syncContacts().then(() => true);
   }
 
@@ -1111,7 +1224,7 @@ export class Engine extends EventEmitter {
   block(address) {
     return this.serial(async () => {
       this.#person(address);
-      const at = Date.now();
+      const at = this.clock();
       (this.vault.data.blocked ||= {})[address] = at;
       await this.vault.save();
       this.changed();
@@ -1125,7 +1238,7 @@ export class Engine extends EventEmitter {
       if (this.vault.data.blocked) delete this.vault.data.blocked[address];
       await this.vault.save();
       this.changed();
-      await this.#passOn({ v: 1, kind: 'block', id: newId(), to: address, on: false, at: Date.now() });
+      await this.#passOn({ v: 1, kind: 'block', id: newId(), to: address, on: false, at: this.clock() });
     });
   }
 
@@ -1148,14 +1261,14 @@ export class Engine extends EventEmitter {
 
   // ── Read and unread ──
 
-  #readMark(address) {
-    const d = this.vault.data;
-    return (d.read && Object.hasOwn(d.read, address) && d.read[address]) || d.readFrom || 0;
-  }
-
-  #unread(address, conv) {
-    const mark = this.#readMark(address);
-    return conv.filter((m) => m.dir === 'in' && (m.received || m.at || 0) > mark).length;
+  // #see marks the messages from the other side as seen, up to the last one
+  // last holds for, and returns the ids of those that were not. Messages are
+  // in the order they came, so no clock decides what is unread (C28).
+  #see(conv, last = () => true) {
+    const upTo = conv.findLastIndex((m) => m.dir === 'in' && last(m));
+    const fresh = conv.slice(0, upTo + 1).filter((m) => m.dir === 'in' && !m.seen);
+    for (const m of fresh) m.seen = true;
+    return fresh.map((m) => m.id);
   }
 
   // markRead records that a conversation was seen up to its newest message
@@ -1166,14 +1279,11 @@ export class Engine extends EventEmitter {
     return this.serial(async () => {
       const d = this.vault.data;
       if (!this.joined || !Object.hasOwn(d.convs, address) || !Array.isArray(d.convs[address])) return false;
-      const mark = this.#readMark(address);
-      const newest = d.convs[address].reduce((t, m) => (m.dir === 'in' ? Math.max(t, m.received || m.at || 0) : t), 0);
-      if (newest <= mark) return false;
-      const seen = d.convs[address].filter((m) => m.dir === 'in' && (m.received || m.at || 0) > mark).map((m) => m.id);
-      (d.read ||= {})[address] = newest;
+      const seen = this.#see(d.convs[address]);
+      if (!seen.length) return false;
       await this.vault.save();
       this.changed();
-      const at = Date.now();
+      const at = this.clock();
       if (!d.removed && !this.#blocked(address) && !this.#left(address)) {
         for (const ids of batches(seen)) {
           await this.#sendPayload(address, { v: 1, kind: 'read', id: newId(), ids, at }).catch((e) => this.log('read receipt not sent: ' + e.message));
@@ -1221,7 +1331,7 @@ export class Engine extends EventEmitter {
     if (self && !ids.length) return [];
     const missing = ids.filter((id) => !this.#current(address, id));
     if (ids.length && !missing.length) return ids;
-    const now = this.clock();
+    const now = this.ticks();
     const asked = missing.filter((id) => !(this.#keysAgain.get(`${address}.${id}`)?.at > now));
     if (!ids.length || asked.length) await this.#askKeys(address, ids.length ? asked : null, now);
     const ready = this.#devices(address).filter((id) => this.#current(address, id));
@@ -1402,7 +1512,7 @@ export class Engine extends EventEmitter {
       this.#canWrite(to);
       text = String(text || '').trim();
       if (!text || text.length > 20000) throw new Error('Messages can be up to 20,000 characters.');
-      const msg = { id: newId(), dir: 'out', kind: 'text', text, at: Date.now(), status: 'sending' };
+      const msg = { id: newId(), dir: 'out', kind: 'text', text, at: this.clock(), received: this.#latest(), status: 'sending' };
       this.#store(to, msg);
       await this.#settle(msg, this.#sendPayload(to, { v: 1, kind: 'text', id: msg.id, text, at: msg.at }));
       return msg.id;
@@ -1437,7 +1547,7 @@ export class Engine extends EventEmitter {
         // Whether a copy was kept is this app's own business; the payload
         // below carries the file without it.
         const local = await this.#keepSent(id, sealed);
-        msg = { id, dir: 'out', kind: 'file', file: { ...file, local }, at: Date.now(), status: 'sending' };
+        msg = { id, dir: 'out', kind: 'file', file: { ...file, local }, at: this.clock(), received: this.#latest(), status: 'sending' };
         this.#store(to, msg);
       } finally {
         this.#sending.delete(id);
@@ -1497,10 +1607,10 @@ export class Engine extends EventEmitter {
       // The outbox as it is now: reading the contacts again on the way may
       // take items out of it, or put a new one in its place.
       const box = () => this.vault.data.outbox;
-      if (!box().length || this.clock() < this.#retryAt) return;
+      if (!box().length || this.ticks() < this.#retryAt) return;
       const later = () => {
         this.#retryWait = Math.min(Math.max(RETRY_FIRST, 2 * this.#retryWait), RETRY_MOST);
-        this.#retryAt = this.clock() + this.#retryWait;
+        this.#retryAt = this.ticks() + this.#retryWait;
       };
       const waits = new Set();
       for (const item of [...box()]) {
@@ -1566,17 +1676,17 @@ export class Engine extends EventEmitter {
     const d = this.vault.data;
     try { parseAddress(p.to); } catch { throw new Error('unknown payload'); }
     if (p.to === this.me.address) throw new Error('unknown payload');
-    const at = typeof p.at === 'number' && Number.isFinite(p.at) ? p.at : Date.now();
+    const at = within(p.at, FIRST, this.clock());
+    const received = this.#latest();
     if (p.kind === 'text' && typeof p.text === 'string') {
-      this.#store(p.to, { id: p.id, dir: 'out', kind: 'text', text: p.text.slice(0, 20000), at, status: 'sent', copy: true, ...this.#fromGone(env) });
+      this.#store(p.to, { id: p.id, dir: 'out', kind: 'text', text: p.text.slice(0, 20000), at, received, status: 'sent', copy: true, ...this.#fromGone(env) });
     } else if (p.kind === 'file' && p.file && env.blobs && env.blobs.includes(p.file.blob)) {
-      this.#store(p.to, { id: p.id, dir: 'out', kind: 'file', file: { ...this.#fileOf(p.file), copy: true }, at, status: 'sent', copy: true, ...this.#fromGone(env) });
+      this.#store(p.to, { id: p.id, dir: 'out', kind: 'file', file: { ...this.#fileOf(p.file), copy: true }, at, received, status: 'sent', copy: true, ...this.#fromGone(env) });
     } else if (p.kind === 'seen' && Array.isArray(p.ids)) {
       const conv = d.convs[p.to];
       if (!Array.isArray(conv)) return;
       const named = new Set(p.ids.slice(0, MAX_IDS));
-      const newest = conv.reduce((t, m) => (m.dir === 'in' && named.has(m.id) ? Math.max(t, m.received || m.at || 0) : t), 0);
-      if (newest > this.#readMark(p.to)) (d.read ||= {})[p.to] = newest;
+      this.#see(conv, (m) => named.has(m.id));
     } else if (p.kind === 'block' && typeof p.on === 'boolean') {
       if (p.on) (d.blocked ||= {})[p.to] = at;
       else if (d.blocked) delete d.blocked[p.to];
@@ -1641,7 +1751,8 @@ export class Engine extends EventEmitter {
 
   async #receive(envs) {
     const receipts = {};
-    const arrived = Date.now();
+    const arrived = this.clock();
+    const received = this.#latest();
     for (const env of envs) {
       try {
         const p = await this.#open(env);
@@ -1652,16 +1763,18 @@ export class Engine extends EventEmitter {
         }
         // Opened so the keys stay in step; nothing from a blocked person is kept or answered.
         if (this.#blocked(env.from)) continue;
+        // A sender's clock dates a message no later than it came.
+        const at = within(p.at, FIRST, arrived);
         if (p.kind === 'text' && typeof p.text === 'string') {
-          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'text', text: p.text.slice(0, 20000), at: p.at || Date.now(), received: Date.now(), ...this.#fromGone(env) })) {
+          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'text', text: p.text.slice(0, 20000), at, received, ...this.#fromGone(env) })) {
             (receipts[env.from] ||= []).push(p.id);
           }
         } else if (p.kind === 'file' && p.file && env.blobs && env.blobs.includes(p.file.blob)) {
-          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'file', file: this.#fileOf(p.file), at: p.at || Date.now(), received: Date.now(), ...this.#fromGone(env) })) {
+          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'file', file: this.#fileOf(p.file), at, received, ...this.#fromGone(env) })) {
             (receipts[env.from] ||= []).push(p.id);
           }
         } else if (p.kind === 'receipt' || p.kind === 'read') {
-          applyReceipt(this.vault.data.convs[env.from], p.kind === 'read' ? 'read' : 'delivered', p.ids, p.at, Date.now());
+          applyReceipt(this.vault.data.convs[env.from], p.kind === 'read' ? 'read' : 'delivered', p.ids, p.at, arrived);
         }
       } catch (e) {
         if (e && e.code === Signal.ErrorCode.DuplicatedMessage) continue;
@@ -1821,7 +1934,9 @@ export class Engine extends EventEmitter {
       id = undefined;
       delete s.next;
     }
-    if (id === undefined && now - (await this.signed.getSignedPreKey(current)).timestamp() >= ROTATE_EVERY) {
+    // One dated well ahead was made while this computer's clock was: it is
+    // replaced too, not kept until that day comes.
+    if (id === undefined && Math.abs(now - (await this.signed.getSignedPreKey(current)).timestamp()) >= ROTATE_EVERY) {
       id = current + 1;
       await this.#makePair(await this.identity.getIdentityKey(), id);
       s.next = id;
@@ -1869,16 +1984,16 @@ export class Engine extends EventEmitter {
       let syncAfter = 0;
       while (this.running && round === this.#round) {
         try {
-          if (Date.now() >= syncAfter && (this.directoryChanged || Date.now() >= syncAt)) {
+          if (this.ticks() >= syncAfter && (this.directoryChanged || this.ticks() >= syncAt)) {
             try {
               await this.syncContacts();
-              syncAt = Date.now() + SYNC_EVERY;
+              syncAt = this.ticks() + SYNC_EVERY;
             } catch (e) {
               // Mail still goes and comes while the contacts cannot be read:
               // a partner, or the server, too slow to list them holds up no
               // message. What the app refuses to take stops the round.
               if (!(e instanceof HttpError) && !(e instanceof Unreachable)) throw e;
-              syncAt = syncAfter = Date.now() + SYNC_AGAIN;
+              syncAt = syncAfter = this.ticks() + SYNC_AGAIN;
               this.log('contacts not read: ' + e.message);
             }
             // Keys not refreshed hold up no message either: they are seen to
@@ -2211,11 +2326,11 @@ export class Engine extends EventEmitter {
       const last = conv[conv.length - 1];
       return { address: p.address, name: p.name, org: orgName(p.domain), domain: p.domain, own: p.domain === this.me.domain,
         last: last ? (last.kind === 'file' ? '📎 ' + cleanFileName(last.file.name) : last.text) : '', lastOut: Boolean(last && last.dir === 'out'),
-        lastAt: last ? last.at : 0, unread: this.#blocked(p.address) ? 0 : this.#unread(p.address, conv), blocked: this.#blocked(p.address),
+        lastAt: last ? last.at : 0, unread: this.#blocked(p.address) ? 0 : conv.filter((m) => m.dir === 'in' && !m.seen).length, blocked: this.#blocked(p.address),
         left: p.left || 0, leftOn: p.left ? day(p.left) : '', away: Boolean(p.away) };
     });
     const convs = {};
-    const now = Date.now();
+    const now = this.#earliest();
     for (const [a, list] of Object.entries(d.convs)) {
       convs[a] = list.map((m) => ({ id: m.id, dir: m.dir, kind: m.kind, text: m.text, at: m.at, status: m.status, deliveredAt: m.deliveredAt, readAt: m.readAt,
         reason: m.status === 'failed' && typeof m.reason === 'string' ? m.reason : undefined, gone: m.gone === true || undefined,

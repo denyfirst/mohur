@@ -133,15 +133,15 @@ test('reading tells the other person once, in batches, and never someone blocked
   assert.equal(await app.markRead('kamran@beta.example'), true);
   // Each batch tries to reach Kamran's keys; none here gets further.
   assert.deepEqual(asked, Array(3).fill('/api/v1/keys?address=kamran%40beta.example'));
-  assert.equal(data.read['kamran@beta.example'], data.convs['kamran@beta.example'].at(-1).received);
+  assert.ok(data.convs['kamran@beta.example'].every((m) => m.seen));
   asked.length = 0;
   assert.equal(await app.markRead('kamran@beta.example'), false, 'nothing new was seen');
-  // A blocked person and someone who left are not told; the mark still moves.
+  // A blocked person and someone who left are not told; it still counts as read.
   assert.equal(await app.markRead('leyla@beta.example'), true);
   assert.equal(await app.markRead('murad@beta.example'), true);
   assert.deepEqual(asked, []);
-  assert.ok(data.read['leyla@beta.example'] && data.read['murad@beta.example']);
-  // Only what arrived since the last mark is told.
+  assert.ok([...data.convs['leyla@beta.example'], ...data.convs['murad@beta.example']].every((m) => m.seen));
+  // Only what arrived since then is told.
   data.convs['kamran@beta.example'].push({ id: 'new', dir: 'in', kind: 'text', text: 'x', at: Date.now(), received: Date.now() });
   assert.equal(await app.markRead('kamran@beta.example'), true);
   assert.equal(asked.length, 1);

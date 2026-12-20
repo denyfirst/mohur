@@ -11,7 +11,9 @@ export const MAX_IDS = 500;
 // its sending was lost on the way back; its receipt then shows it.
 const RANK = { failed: 0, sending: 1, waiting: 2, sent: 3, delivered: 4, read: 5 };
 
-const within = (t, low, high) => (typeof t === 'number' && Number.isFinite(t) ? Math.min(Math.max(t, low), high) : high);
+// within is a time someone else gave, no earlier than low and no later than
+// high; high when it is not a time at all.
+export const within = (t, low, high) => (typeof t === 'number' && Number.isFinite(t) ? Math.min(Math.max(t, low), high) : high);
 
 // applyReceipt marks one's own messages in a conversation as delivered or
 // read, and reports whether anything changed. A message marked as not sent

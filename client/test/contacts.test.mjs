@@ -130,10 +130,8 @@ test('a DNS key is kept for five minutes while it agrees or the lookup failed, a
     answers: { '/api/v1/contacts': () => contacts(server) },
     dns: async (domain) => (domain === beta.domain ? txtOf(beta, betaDNS) : gammaDNS()),
   });
-  const realNow = Date.now;
-  let now = realNow();
-  Date.now = () => now;
-  t.after(() => { Date.now = realNow; });
+  let now = 0;
+  e.ticks = () => now;
   const blocked = (d) => e.vault.data.orgs[d].blocked;
 
   await e.syncContacts();

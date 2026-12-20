@@ -149,7 +149,7 @@ test('joining again in time brings the hidden conversations back, with who is bl
   const d = e.vault.data;
   assert.equal(d.me.device, 4);
   assert.deepEqual(d.convs[nigar].map((m) => [m.id, m.status]), [['m1', undefined], ['m2', 'sent'], ['o1', 'failed']]);
-  assert.deepEqual([d.read, d.blocked], [{ [nigar]: NOW - DAY }, { [kamran]: NOW - DAY }]);
+  assert.deepEqual([d.convs[nigar][0].seen, d.blocked], [true, { [kamran]: NOW - DAY }]);
   assert.equal(d.pins[nigar].devices[1].identityKey, 'hers');
   assert.deepEqual(Object.keys(d.pins[me].devices), ['4']);
   assert.equal(d.orgs['beta.example'].key, 'beta-key');
@@ -210,14 +210,20 @@ test('what the organization no longer keeps is deleted from hidden conversations
   await assert.rejects(set.signIn());
   await set.joinAgain();
   e.vault.data.held.until += 30 * DAY;
-  t.mock.timers.setTime(NOW + 11 * DAY);
-  await tidy(e);
-  await tidy(set);
+  // Neither app hears its server any more: each counts the days it runs.
+  const days = async (from, to, ...apps) => {
+    for (let n = from; n <= to; n++) {
+      t.mock.timers.setTime(NOW + n * DAY);
+      for (const a of apps) await tidy(a);
+    }
+  };
+  await days(1, 10, e, set);
+  assert.deepEqual(ids(e.vault.data.held.convs), ['m1', 'm2', 'o1']);
+  await days(11, 11, e, set);
   assert.deepEqual(ids(e.vault.data.held.convs), ['m2', 'o1']);
   assert.deepEqual(ids(set.vault.data.kept.convs), ['m2', 'o1']);
   await e.joinAgain();
-  t.mock.timers.setTime(NOW + 30 * DAY);
-  await tidy(e);
+  await days(12, 30, e);
   assert.deepEqual(ids(e.vault.data.kept.held.convs), ['o1']);
 });
 

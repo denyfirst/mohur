@@ -94,7 +94,8 @@
   takes no new message. An app whose organization removed it says so, stops
   and keeps its conversations, unless the organization chose that it deletes
   them. An app deletes messages older than its organization keeps them,
-  counted from when they reached it, and says so in every conversation.
+  counted from when they reached it, and says so in every conversation; a
+  wrong clock on its computer, or at its server, deletes nothing early.
   Several devices: **Your devices** lists them and adds a computer with a
   code, and both computers show the same six-digit number before **Add**;
   a message goes to every device of the recipient and, as sent, to the
@@ -271,6 +272,19 @@
   picked for, kinds and labels from names, the kept copies (checked, offered
   for 30 days, swept as the app starts, ids that are not ids name nothing),
   and no hidden or direction character anywhere in the app's code.
+  A wrong clock, without servers and with: one that jumps ahead by days or a
+  hundred years deletes no message and no sent file's copy while the server
+  cannot be reached, nor does this computer's clock or the server's alone;
+  both together do, to the moment; an app that hears no server still deletes,
+  by the days it sees and later after a long stretch; a computer that was
+  behind loses nothing once it is right, and what one ahead wrote stays no
+  longer than the rest; what a removed app hides goes by either clock; a
+  message that comes after the clock went back is unread and its sender hears
+  when it is read, on the person's other computer too, and what 0.2.0 counted
+  as read stays read; a sender's time is believed only from 2026 to when the
+  message came (future, past and malformed times, from one's own computers
+  too); no wait grows as the clock goes back; and keys dated ahead are
+  replaced at once.
   Receipts without servers: a time is believed only between sending and
   arrival (future, past and malformed times), read never before delivered,
   the first time stays, nothing moves back, only one's own sent messages that

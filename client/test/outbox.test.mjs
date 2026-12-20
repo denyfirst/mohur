@@ -124,7 +124,7 @@ function app({ data = vaultData(), listed = [nigar, samir, kamran] } = {}) {
     },
   };
   const vault = { data, save: async () => { w.saved.push(structuredClone(vault.data)); } };
-  w.e = new Engine(vault, net, { appVersion: '0.1.6', log: (s) => w.logged.push(s), clock: () => w.now });
+  w.e = new Engine(vault, net, { appVersion: '0.1.6', log: (s) => w.logged.push(s), clock: () => w.now, ticks: () => w.now });
   w.msg = (to, id) => w.e.snapshot().convs[to].find((m) => m.id === id);
   w.status = (to, id) => w.msg(to, id).status;
   w.queued = () => w.e.vault.data.outbox.map((i) => i.to);
