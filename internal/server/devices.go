@@ -222,7 +222,8 @@ type linkAskRequest struct {
 }
 
 // linkAsk is the new computer's side: it sends its public keys with the code
-// and waits for the person's approval. The code is spent then.
+// and waits for the person's approval. The code is spent then; the same
+// computer, with the same keys, may ask again after an answer was lost.
 func (s *Server) linkAsk(w http.ResponseWriter, r *http.Request) {
 	var in linkAskRequest
 	if !s.allow(r, "link-ask", 10) || readJSON(r, 64<<10, &in) != nil {
@@ -259,7 +260,8 @@ func (s *Server) linkAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 // linkResult tells the new computer, by the sign-in key it sent, whether it
-// was added, with its certificate once it was.
+// was added, with its certificate once it was, however late it asks, until it
+// first signs in.
 func (s *Server) linkResult(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Code    string `json:"code"`

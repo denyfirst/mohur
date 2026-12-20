@@ -81,7 +81,9 @@ added by the person:
    approving device's sign-in key (`mohur/link/v1`). The server checks that
    signature against the approving device's certificate, and only then signs
    the new device's certificate.
-5. **Cancel**, a different number or ten minutes add nothing.
+5. **Cancel**, a different number or ten minutes without **Add** add nothing.
+   Once added, the new computer may be away for longer: it finishes when it
+   is back.
 
 Why it works this way:
 

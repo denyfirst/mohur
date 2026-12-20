@@ -10,7 +10,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as Signal from '@signalapp/libsignal-client';
 import { Engine } from '../src/core/engine.mjs';
-import { HttpError, Net } from '../src/core/net.mjs';
+import { HttpError, Net, Unreachable } from '../src/core/net.mjs';
 import { b64 } from '../src/core/proto.mjs';
 import { Vault } from '../src/core/vault.mjs';
 
@@ -39,8 +39,12 @@ after(() => {
 
 const appVersion = JSON.parse(fs.readFileSync(path.join(root, 'client', 'package.json'), 'utf8')).version;
 
+// engine is the app on the computer of this name; asked for again, the same
+// computer started again, with what it kept.
+const vaultKeys = new Map();
 async function engine(name) {
-  const key = crypto.randomBytes(32);
+  if (!vaultKeys.has(name)) vaultKeys.set(name, crypto.randomBytes(32));
+  const key = vaultKeys.get(name);
   const vault = await Vault.open(path.join(tmp, name, 'vault.bin'), async () => key);
   const net = new Net({ resolver: lab.resolver, extraCA: fs.readFileSync(lab.ca, 'utf8') });
   return new Engine(vault, net, { label: name.toUpperCase(), appVersion });
@@ -315,6 +319,34 @@ test('a computer removes itself and deletes what it holds; the last one stays', 
 });
 
 // What the question before removing this computer promises (C3).
+test('a computer whose answer was lost is added once, with the number both screens show (C161)', async () => {
+  const before = (await laptop.ownDevices()).devices.map((d) => d.id);
+  let pc = await engine('lossy');
+  const { code } = await laptop.showCode();
+  const request = pc.net.request.bind(pc.net);
+  pc.net.request = async (method, url, opts) => {
+    const res = await request(method, url, opts);
+    if (url.endsWith('/devices/link/ask')) throw new Unreachable('socket hang up');
+    return res;
+  };
+  const asked = await pc.askToAdd(code);
+  const shown = await laptop.codeAnswered();
+  assert.equal(shown.number, asked.number);
+  await laptop.approveCode();
+  // The list tells it from a computer in use until it comes back.
+  const fresh = (await laptop.ownDevices()).devices.filter((d) => !before.includes(d.id));
+  assert.deepEqual(fresh.map((d) => [d.label, d.app]), [['LOSSY', '']]);
+  // It was switched off and on again since.
+  pc = await engine('lossy');
+  assert.equal(pc.snapshot().linking.number, asked.number);
+  assert.equal((await pc.addedYet()).state, 'added');
+  assert.equal(pc.me.device, fresh[0].id);
+  await pc.syncContacts();
+  const after = (await laptop.ownDevices()).devices.filter((d) => !before.includes(d.id));
+  assert.deepEqual(after.map((d) => [d.id, d.label, d.app]), [[fresh[0].id, 'LOSSY', appVersion]]);
+  await laptop.removeDevice(fresh[0].id);
+});
+
 test('a computer that removed itself joins again with a new code, as a new device', async () => {
   const old = desktop.me;
   await desktop.joinAgain();

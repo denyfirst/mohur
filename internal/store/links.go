@@ -8,8 +8,8 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// LinkLifetime is how long a link code works. A device approved with one has
-// as long again, from the approval, to take its certificate.
+// LinkLifetime is how long a link code works, the approval included. A device
+// approved in that time may take its certificate whenever it comes back.
 const LinkLifetime = 10 * time.Minute
 
 // Link is a person's way of adding a device: a one-time code that one of
@@ -23,15 +23,22 @@ type Link struct {
 	By uint32 `json:"by"`
 	// ID is what the approval signs besides the new device's keys, so it
 	// counts for this link alone.
-	ID      string `json:"id"`
-	Expires int64  `json:"expires"`
+	ID string `json:"id"`
+	// Expires is when a link not approved by then is over.
+	Expires int64 `json:"expires"`
 	// Asked is what the new device sent with the code; nil until then. The
-	// code is spent then: it is never taken twice.
+	// code is spent then: no other keys are taken with it.
 	Asked *Join `json:"asked,omitempty"`
 	// Device is the number the new device got when it was approved; zero
-	// until then.
+	// until then. The link stays until that device first signs in, so it
+	// holds its certificate, or is removed.
 	Device uint32 `json:"device,omitempty"`
 }
+
+// over reports whether the link's time ran out. An approved one has no end:
+// the person added that device, and it counts as theirs, so it must not hear
+// that it was not added (C19).
+func (l Link) over(now int64) bool { return l.Device == 0 && l.Expires <= now }
 
 // ErrMostDevices means a person has proto.MaxDevices, the most one can have.
 var ErrMostDevices = errors.New("the person has the most devices one can have")
@@ -63,7 +70,9 @@ func (s *Store) NewLink(username string, by uint32) (string, Link, error) {
 
 // AskLink spends a link code for a new device: what it sends waits for the
 // approval of the device that showed the code. The code is taken once, while
-// it works, and only while the person could add a device with these keys.
+// it works, and only while the person could add a device with these keys. A
+// device that asks again with the same keys, after an answer was lost, hears
+// the same and changes nothing, also once it was approved.
 func (s *Store) AskLink(code string, j Join) (Link, error) {
 	now := s.now().Unix()
 	var l Link
@@ -71,12 +80,21 @@ func (s *Store) AskLink(code string, j Join) (Link, error) {
 		k := inviteKey(code)
 		var err error
 		l, err = get[Link](tx, bucketLinks, k)
-		if err != nil || l.Expires <= now || l.Asked != nil {
+		if err != nil || l.over(now) {
+			return ErrRefused
+		}
+		if l.Asked != nil && (l.Asked.AuthKey != j.AuthKey || l.Asked.IdentityKey != j.IdentityKey) {
 			return ErrRefused
 		}
 		p, err := get[Person](tx, bucketPeople, l.Username)
 		if err != nil {
 			return refusedIfMissing(err)
+		}
+		if l.Asked != nil {
+			if l.Device != 0 && (p.State != Active || p.Device(l.Device) == nil) {
+				return ErrRefused
+			}
+			return nil
 		}
 		if !canAdd(p, l.By, j) {
 			return ErrRefused
@@ -105,7 +123,8 @@ func (s *Store) WaitingLink(username string, by uint32) (Link, error) {
 
 // ApproveLink certifies the device that asked with a person's link, once
 // their device by approved it: the link with this id, still working and not
-// yet approved. The new device then has LinkLifetime to take its certificate.
+// yet approved. The link then waits for the new device to take its
+// certificate.
 func (s *Store) ApproveLink(username string, by uint32, id string, sign func(*proto.DeviceCert)) (Device, error) {
 	now := s.now()
 	o, _, err := s.Org()
@@ -124,7 +143,7 @@ func (s *Store) ApproveLink(username string, by uint32, id string, sign func(*pr
 		// What is kept is what the new device shows when it asks for its
 		// certificate; its one-time prekeys are with the device now.
 		l.Asked.PreKeys = nil
-		l.Device, l.Expires = d.ID, now.Add(LinkLifetime).Unix()
+		l.Device = d.ID
 		return put(tx, bucketLinks, string(k), l)
 	})
 	return d, err
@@ -140,13 +159,13 @@ func (s *Store) CancelLink(username string, by uint32) error {
 // LinkResult tells the device that asked with a link code, by the sign-in
 // key it sent, what became of it: the certificate once approved, a zero one
 // while it waits, and ErrRefused when the code does not work, was cancelled,
-// was taken by other keys, or the device was removed since.
+// was taken by other keys, or the device was removed or signed in since.
 func (s *Store) LinkResult(code, authKey string) (proto.DeviceCert, error) {
 	now := s.now().Unix()
 	var cert proto.DeviceCert
 	err := s.db.View(func(tx *bolt.Tx) error {
 		l, err := get[Link](tx, bucketLinks, inviteKey(code))
-		if err != nil || l.Expires <= now || l.Asked == nil || l.Asked.AuthKey != authKey {
+		if err != nil || l.over(now) || l.Asked == nil || l.Asked.AuthKey != authKey {
 			return ErrRefused
 		}
 		if l.Device == 0 {

@@ -42,7 +42,10 @@
   given twice. The first joins with an invite; the person
   adds each further one from a device they already have, with a one-time code
   that works for ten minutes, and the server signs the new device only once
-  the device that showed the code approves it with its own key. Each device gets its own mail.
+  the device that showed the code approves it with its own key. A new
+  computer whose answers were lost, or whose network was down for days, still
+  finishes being added, and no computer's own clock decides that a code is
+  over. Each device gets its own mail.
   The People page lists each person's devices, which device added each and
   when, its app version and the day it last signed in, and an admin can
   remove one; the last one stays until New device, which makes the new
@@ -358,7 +361,8 @@
   Several devices, on the server: a link code is stored hashed, taken once
   and only within ten minutes, ends when cancelled or replaced, and is not
   made for a sixth device; only the device that showed it approves, and
-  forged, misdirected and replayed approvals, known or removed keys, eleven
+  forged, misdirected and replayed approvals, known or removed keys, other
+  keys for a spent code, eleven
   shapes of a bad request and every rate limit are refused. Limits per
   source count an IPv4 address or an IPv6 /64, hold at most 65,536 sources
   and then refuse a new one, and drop a window once its minute is over. An
