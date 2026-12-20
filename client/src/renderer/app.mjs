@@ -402,7 +402,7 @@ function openReport() {
   closeMenu();
   $('report-form').reset();
   $('report-title').textContent = 'Report ' + p.name + ' to your admin';
-  $('report-block-text').textContent = 'Also block ' + p.name.split(/\s+/)[0] + ' on this computer';
+  $('report-block-text').textContent = 'Also block ' + p.name.split(/\s+/)[0];
   $('report-block').checked = !p.blocked;
   $('report-block').parentElement.hidden = Boolean(p.blocked);
   $('report-notice').textContent = '';
@@ -435,7 +435,7 @@ async function toggleBlock() {
   if (!p) return;
   try {
     if (p.blocked) { await m.unblock(p.address); toast(p.name + ' is unblocked.'); }
-    else { await m.block(p.address); toast(p.name + ' is blocked on this computer.'); }
+    else { await m.block(p.address); toast(p.name + ' is blocked.'); }
   } catch (e) { toast(e.message, 'bad'); }
 }
 

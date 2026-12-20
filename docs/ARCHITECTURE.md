@@ -363,8 +363,9 @@ while it lasts.
   before, and a server of version 0.2.0 does not look at what is asked.
 - **Reads and blocks are passed on.** Messages read on one device, and
   someone blocked or unblocked there, go to the person's other devices,
-  encrypted like messages. What another device passes on must name someone
-  else, and be one of those kinds; anything else is dropped.
+  encrypted like messages, and so does the whole list of blocks now and then,
+  as "Blocking and reports" says. What another device passes on must name
+  someone else, and be one of those kinds; anything else is dropped.
 - **Additions are told of.** A device someone added shows as one line in
   the conversation with them, if there is one: "Aylin added a device. It was
   confirmed by alpha.denyfirst.dev." A device added to one's own account
@@ -806,11 +807,36 @@ deliver and keys answer 410 when a person left.
 ## Blocking and reports
 
 A person can block someone from the conversation menu. Blocking happens on
-their own computer:
+the person's own devices:
 - Messages from a blocked person are still opened, so the conversation keys
   stay in step, but they are not kept and get no delivery or read receipt.
-- The blocked person is not told.
+  One that cannot be opened leaves no line in the conversation, and nothing
+  that comes while someone is blocked, such as a line that they added a
+  device, moves their conversation up the list.
+- What waits to go to them goes no more: receipts are dropped, and messages
+  show as not sent, with why. Unblocking sends none of it.
+- Neither the blocked person nor any server is told: a block goes to the
+  person's other devices encrypted like a message.
 - Unblocking picks the conversation up where the keys are.
+
+Each block and unblock carries when it was made, and on every device the
+latest change for each person wins, in whatever order the changes arrive. A
+change is dated by the earlier of the device's clock and its server's, and is
+always later than the last one that device knows of, by a millisecond at
+least. So a device whose clock is wrong decides nothing for good: the next
+change made after its own was heard of comes after it. A change from another
+device dated more than a day past both clocks is taken as that day, so no
+time, a stolen device's neither, keeps a block for ever. Two changes at the
+same moment leave the person blocked. From a device the person no longer has,
+which may be a stolen one, a block is taken for the 31 days its messages are,
+and unblocking is not.
+
+Each device also passes the whole list, with times, to the person's other
+devices whenever the set of them changes, and once a week. A computer added
+later has it from the one that approved it at once, and one that missed a
+change, as after a month switched off, within a week. A device takes from the
+list only what is not older than what it holds. An app its organization
+removed passes nothing on, and keeps only messages waiting to go out.
 
 A person can also report someone to their own organization's admin. A report
 holds:

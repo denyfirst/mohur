@@ -3,7 +3,7 @@
 import crypto from 'node:crypto';
 import * as Signal from '@signalapp/libsignal-client';
 import { Engine } from '../src/core/engine.mjs';
-import { b64, sign, ContextDevice } from '../src/core/proto.mjs';
+import { b64, unb64, sign, ContextDevice } from '../src/core/proto.mjs';
 
 const pair = crypto.generateKeyPairSync('ed25519');
 export const alpha = { key: b64(pair.publicKey.export({ format: 'der', type: 'spki' }).subarray(12)), privateKey: pair.privateKey };
@@ -91,5 +91,24 @@ function device(s, address, id) {
   w.texts = (a) => w.conv(a).map((m) => (m.dir === 'system' ? m.text : `${m.dir}${m.gone ? ' (gone)' : ''}: ${m.text ?? m.file.name}`));
   w.last = () => w.sends.at(-1);
   w.pins = (a) => Object.keys(w.e.vault.data.pins[a].devices).map(Number);
+  // w.raw sends a payload to one device as an app sends one, encrypted with
+  // this device's keys: what a changed or an older app may send.
+  w.raw = async (to, toId, payload) => {
+    const them = Signal.ProtocolAddress.new(to, toId);
+    const self = Signal.ProtocolAddress.new(address, id);
+    if (!w.e.vault.data.signal.sessions[`${to}.${toId}`]) {
+      const b = s.devices[`${to}.${toId}`].bundle();
+      const bundle = Signal.PreKeyBundle.new(b.registrationId, toId, null, null,
+        b.signedPreKey.id, Signal.PublicKey.deserialize(unb64(b.signedPreKey.pub)), unb64(b.signedPreKey.sig), Signal.PublicKey.deserialize(unb64(b.cert.identityKey)),
+        b.kyberPreKey.id, Signal.KEMPublicKey.deserialize(unb64(b.kyberPreKey.pub)), unb64(b.kyberPreKey.sig));
+      await Signal.processPreKeyBundle(bundle, them, self, w.e.sessions, w.e.identity, new Date(s.now));
+    }
+    const json = Buffer.from(JSON.stringify(payload));
+    const padded = Buffer.alloc(Math.ceil((json.length + 1) / 160) * 160);
+    json.copy(padded);
+    padded[json.length] = 0x80;
+    const ct = await Signal.signalEncrypt(padded, them, self, w.e.sessions, w.e.identity, new Date(s.now));
+    s.box[`${to}.${toId}`].push({ id: crypto.randomUUID(), from: address, fromDevice: id, fromCert: cert, type: ct.type(), body: b64(ct.serialize()) });
+  };
   return w;
 }

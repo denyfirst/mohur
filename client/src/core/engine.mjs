@@ -85,6 +85,13 @@ const MAX_GONE = 100;
 const LATE = 31 * DAY;
 // What one's own other devices get a copy of.
 const COPIED = new Set(['text', 'file']);
+// Whom a person blocked is passed whole to their other devices, with when
+// each was blocked or unblocked, whenever the set of their devices changed
+// and once a week: one added since, or one that missed a change, has it then
+// (C70).
+const BLOCKS_EVERY = 7 * DAY;
+// What a block that was unblocked says about why a message was not sent.
+const BLOCKED_BEFORE = 'You blocked this person before this was sent.';
 
 // Plaintexts are padded to 160-byte steps (ISO/IEC 7816-4), so a message's
 // length shows only roughly how long it is.
@@ -347,6 +354,12 @@ export class Engine extends EventEmitter {
       const at = newestIn(this.#parts()) || this.clock();
       d.time = heard(at, Math.min(at, this.clock()));
     }
+    // An older app kept waiting what no longer goes: what was for someone
+    // blocked since, and, once removed, what read marks it passed on.
+    if (d && d.me && Array.isArray(d.outbox)) {
+      for (const address of Object.keys(d.blocked || {})) this.#notSentTo(address, BLOCKED_BEFORE);
+      if (d.removed) this.#onlyMessages();
+    }
   }
 
   // #parts is every set of conversations this app holds: what the window
@@ -423,6 +436,11 @@ export class Engine extends EventEmitter {
       }
       for (const pin of Object.values(d.pins || {})) {
         for (const g of Object.values((pin && pin.gone) || {})) if (g.at > now) set(g, 'at', now);
+      }
+      // A block's time may be up to a day later (#setBlock). Only one more
+      // than a day past that is from a clock that was ahead.
+      for (const m of [d.blocked, d.unblocked]) {
+        for (const [a, t] of Object.entries(m || {})) if (t > now + 2 * DAY) set(m, a, now + DAY);
       }
       const s = d.signal || {};
       for (const r of s.retired || []) if (r.at > now) set(r, 'at', now);
@@ -586,7 +604,7 @@ export class Engine extends EventEmitter {
 
   // #takeBack brings back what was set aside, into the data of the computer
   // that just joined, when it joined the same organization: conversations,
-  // who left, who is blocked, and the keys this app trusted for people, so a
+  // who left, who is blocked and unblocked, and the keys this app trusted for people, so a
   // changed key is still noticed. A new key for the organization itself
   // drops what was trusted under the old one. This computer's old self, its
   // sessions and what waited to go out stay behind; those messages show as
@@ -605,6 +623,7 @@ export class Engine extends EventEmitter {
     d.convs = convs;
     if (k.left) d.left = k.left;
     if (k.blocked) d.blocked = k.blocked;
+    if (k.unblocked) d.unblocked = k.unblocked;
     if (RETENTION_DAYS.includes(k.retention)) d.retention = k.retention;
     for (const [address, pin] of Object.entries(k.pins || {})) {
       if (address === was.me.address || Object.hasOwn(d.pins, address)) continue;
@@ -689,6 +708,7 @@ export class Engine extends EventEmitter {
         const held = e.body.erase === true ? heldOf(e.body.held) : null;
         if (e.body.erase === true) this.#erase(held ? held.days : 0);
         this.vault.data.removed = { text: held ? held.text : e.message, at: this.clock() };
+        this.#onlyMessages();
         this.running = false;
         await this.vault.save();
         this.changed();
@@ -892,7 +912,7 @@ export class Engine extends EventEmitter {
   // what waited to go out go at once either way.
   #erase(days = 0) {
     const d = this.vault.data;
-    const held = days ? { held: { until: this.#latest() + days * DAY, convs: d.convs, left: d.left, blocked: d.blocked,
+    const held = days ? { held: { until: this.#latest() + days * DAY, convs: d.convs, left: d.left, blocked: d.blocked, unblocked: d.unblocked,
       retention: d.retention, pins: d.pins, orgs: d.orgs } } : {};
     const me = d.me;
     const own = d.orgs[me.domain];
@@ -944,7 +964,10 @@ export class Engine extends EventEmitter {
       if (kept.length) d.convs[address] = kept; else delete d.convs[address];
     }
     // What waits goes with its message; a receipt has none, only its time.
-    const waits = ({ to, payload }) => (d.convs[to] || []).some((m) => m.dir === 'out' && m.id === payload.id) || typeof payload.at !== 'number' || payload.at >= cutoff;
+    // A block passed on is no message and stays, and so does a list of them,
+    // which has no time.
+    const waits = ({ to, payload }) => payload.kind === 'block' || (d.convs[to] || []).some((m) => m.dir === 'out' && m.id === payload.id)
+      || typeof payload.at !== 'number' || payload.at >= cutoff;
     const outbox = (d.outbox || []).filter(waits);
     if (d.outbox && outbox.length !== d.outbox.length) { d.outbox = outbox; gone = true; }
     return gone;
@@ -1207,9 +1230,76 @@ export class Engine extends EventEmitter {
 
   // ── Blocking and reporting ──
 
+  //
+  // Who is blocked is the person's choice on all their devices, so each
+  // change goes to their other ones with its time, and the latest change for
+  // each person wins, wherever it was made (C71). A change made here is
+  // later than the last one this app knows of, by a millisecond at least: a
+  // computer whose clock was ahead decides nothing for good, as the next
+  // change made anywhere after it is heard of comes after it. A change made
+  // here is dated by the earlier of the two clocks (#earliest), and one passed
+  // on that is more than a day later than both clocks here is taken as that
+  // day, so no time, a stolen device's neither, can make a block stay for
+  // ever. Two changes at the same moment leave the person blocked.
+
   #blocked(address) {
     const b = this.vault.data.blocked;
     return Boolean(b && Object.hasOwn(b, address));
+  }
+
+  // #blockedAt is when blocking address last changed, as far as this app
+  // knows: 0 for someone never blocked.
+  #blockedAt(address) {
+    const d = this.vault.data;
+    const t = (v) => (Number.isSafeInteger(v) && v > 0 ? v : 0);
+    return Math.max(t(own(d.blocked, address)), t(own(d.unblocked, address)));
+  }
+
+  // #setBlock takes a change of blocking address made at, if it is not older
+  // than the last one here, and reports whether anything changed. Nothing
+  // goes to someone blocked, not even a receipt for what came before, so
+  // what waits for them is taken out of the outbox (C36).
+  #setBlock(address, on, at) {
+    const d = this.vault.data;
+    const last = this.#blockedAt(address);
+    if (at < last || (at === last && this.#blocked(address))) return false;
+    const [to, from] = on ? ['blocked', 'unblocked'] : ['unblocked', 'blocked'];
+    (d[to] ||= {})[address] = at;
+    if (d[from]) delete d[from][address];
+    if (on) this.#notSentTo(address, BLOCKED_BEFORE);
+    return true;
+  }
+
+  // #takeBlock takes a change of a block that another of this person's
+  // devices passed on, {to, on, at}, and reports whether it reads as one.
+  // From a device the person no longer has, which may be a stolen one, a
+  // block is taken, as it may have been on its way as the device went, but
+  // no unblocking.
+  #takeBlock(c, gone) {
+    if (!c || typeof c.on !== 'boolean' || !Number.isSafeInteger(c.at) || c.at <= 0) return false;
+    if (typeof c.to !== 'string' || c.to === this.me.address) return false;
+    try { parseAddress(c.to); } catch { return false; }
+    if (c.on || !gone) this.#setBlock(c.to, c.on, Math.min(c.at, this.#latest() + DAY));
+    return true;
+  }
+
+  // #notSentTo takes what waits for address out of the outbox: receipts go,
+  // and messages show as not sent, with why.
+  #notSentTo(address, why) {
+    const d = this.vault.data;
+    d.outbox = d.outbox.filter((item) => {
+      if (item.to !== address) return true;
+      this.#markFailed(item, why);
+      return false;
+    });
+  }
+
+  // #onlyMessages keeps only messages waiting in the outbox of an app its
+  // organization removed: it passes nothing on, and they show as waiting
+  // until it joins again (C73).
+  #onlyMessages() {
+    const d = this.vault.data;
+    d.outbox = d.outbox.filter((item) => item.payload && COPIED.has(item.payload.kind));
   }
 
   #person(address) {
@@ -1218,33 +1308,56 @@ export class Engine extends EventEmitter {
     if (address === this.me.address) throw new Error('That is you.');
   }
 
-  // block stops showing a person's messages on this computer. Their
+  // block stops showing a person's messages on this person's devices. Their
   // messages are still opened, so the conversation keys stay in step, but
   // they are not kept and get no delivery receipt. They are not told.
-  block(address) {
+  block(address) { return this.#block(address, true); }
+
+  unblock(address) { return this.#block(address, false); }
+
+  // #block blocks or unblocks someone here and passes it on. Asked for what
+  // is so already, it changes nothing and tells no one.
+  #block(address, on) {
     return this.serial(async () => {
       this.#person(address);
-      const at = this.clock();
-      (this.vault.data.blocked ||= {})[address] = at;
+      if (this.#blocked(address) === on) return;
+      const at = Math.max(this.#earliest(), this.#blockedAt(address) + 1);
+      this.#setBlock(address, on, at);
       await this.vault.save();
       this.changed();
-      await this.#passOn({ v: 1, kind: 'block', id: newId(), to: address, on: true, at });
+      await this.#passOn({ v: 1, kind: 'block', id: newId(), to: address, on, at });
     });
   }
 
-  unblock(address) {
+  // passBlocks passes the whole list of whom this person blocked and
+  // unblocked, with when, to their other devices, whenever the set of them
+  // changed since it last did, and once a week by this computer's clock,
+  // forward or back. The loop calls it every round. The other devices take
+  // only what is not older than what they hold.
+  passBlocks() {
     return this.serial(async () => {
-      this.#person(address);
-      if (this.vault.data.blocked) delete this.vault.data.blocked[address];
+      const d = this.vault.data;
+      if (!this.joined || d.removed) return;
+      const others = this.#devices(this.me.address);
+      const told = d.blocksTold;
+      if (told && String(told.devices) === String(others) && Math.abs(this.clock() - told.at) < BLOCKS_EVERY) return;
+      d.blocksTold = { devices: others, at: this.clock() };
+      const list = [];
+      for (const [map, on] of [[d.blocked, true], [d.unblocked, false]]) {
+        for (const to of Object.keys(map || {})) list.push({ to, on, at: this.#blockedAt(to) });
+      }
+      const items = others.length ? batches(list.filter((c) => c.at > 0)).map((part) => ({ to: this.me.address, payload: { v: 1, kind: 'blocks', id: newId(), list: part } })) : [];
+      d.outbox.push(...items);
       await this.vault.save();
-      this.changed();
-      await this.#passOn({ v: 1, kind: 'block', id: newId(), to: address, on: false, at: this.clock() });
+      for (const item of items) await this.#first(item).catch((e) => this.log('blocks not passed on: ' + e.message));
     });
   }
 
   // #passOn tells this person's other devices what changed here, encrypted
-  // like a message. An app its organization removed asks its server nothing.
+  // like a message. An app its organization removed asks its server nothing,
+  // and keeps nothing to pass on later (C73).
   async #passOn(payload) {
+    if (this.vault.data.removed) return;
     await this.#sendPayload(this.me.address, payload).catch((e) => this.log('not passed on to your other devices: ' + e.message));
   }
 
@@ -1671,9 +1784,16 @@ export class Engine extends EventEmitter {
 
   // #fromOwn takes what another of this person's devices passed on, each
   // naming the other person in `to`: a copy of a message it sent there, the
-  // messages read there, or someone blocked or unblocked there.
+  // messages read there, or someone blocked or unblocked there; or the whole
+  // list of whom it blocked and unblocked, of which it takes each change that
+  // reads as one.
   #fromOwn(p, env) {
     const d = this.vault.data;
+    const gone = this.#wentAt(env.from, env.fromDevice) !== null;
+    if (p.kind === 'blocks' && Array.isArray(p.list)) {
+      for (const c of p.list.slice(0, MAX_IDS)) this.#takeBlock(c, gone);
+      return;
+    }
     try { parseAddress(p.to); } catch { throw new Error('unknown payload'); }
     if (p.to === this.me.address) throw new Error('unknown payload');
     const at = within(p.at, FIRST, this.clock());
@@ -1687,9 +1807,8 @@ export class Engine extends EventEmitter {
       if (!Array.isArray(conv)) return;
       const named = new Set(p.ids.slice(0, MAX_IDS));
       this.#see(conv, (m) => named.has(m.id));
-    } else if (p.kind === 'block' && typeof p.on === 'boolean') {
-      if (p.on) (d.blocked ||= {})[p.to] = at;
-      else if (d.blocked) delete d.blocked[p.to];
+    } else if (p.kind === 'block' && this.#takeBlock(p, gone)) {
+      // Taken.
     } else {
       throw new Error('unknown payload');
     }
@@ -1779,7 +1898,10 @@ export class Engine extends EventEmitter {
       } catch (e) {
         if (e && e.code === Signal.ErrorCode.DuplicatedMessage) continue;
         this.log(`a message from ${env.from} could not be opened: ${e.message}`);
-        if (env.from !== this.me.address && /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(env.from || '')) this.#system(env.from, e instanceof TooLate ? e.message : 'A message could not be opened and was dropped.');
+        // Someone blocked leaves no line in the conversation (S32).
+        if (env.from !== this.me.address && /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(env.from || '') && !this.#blocked(env.from)) {
+          this.#system(env.from, e instanceof TooLate ? e.message : 'A message could not be opened and was dropped.');
+        }
       }
     }
     // The receipts wait in the outbox from the same save as the messages, so
@@ -1787,7 +1909,8 @@ export class Engine extends EventEmitter {
     // all duplicates, which get none.
     const queued = [];
     for (const [to, ids] of Object.entries(receipts)) {
-      if (this.#left(to)) continue;
+      // Blocked by another of this person's devices in the same batch.
+      if (this.#left(to) || this.#blocked(to)) continue;
       for (const batch of batches(ids)) {
         const item = { to, payload: { v: 1, kind: 'receipt', id: newId(), ids: batch, at: arrived } };
         this.vault.data.outbox.push(item);
@@ -2007,6 +2130,9 @@ export class Engine extends EventEmitter {
             await this.pollOnce();
             this.#retryAt = 0;
           }
+          // After the first poll, so what another device changed meanwhile is
+          // known here first.
+          await this.passBlocks().catch((e) => this.log('blocks not passed on: ' + e.message));
           await this.flushOutbox();
           if (!this.online) { this.online = true; this.changed(); }
           await this.pollOnce(true);
@@ -2240,8 +2366,10 @@ export class Engine extends EventEmitter {
     this.#link = null;
     if (Number.isInteger(res && res.device)) this.#approved.add(res.device);
     // The computer is added once the server said so; the list read after
-    // that shows it, or the next one does.
+    // that shows it, or the next one does. Whom this person blocked goes to
+    // it at once, before anyone else knows of it.
     await this.syncContacts(true).catch((e) => this.log('contacts not read after adding a computer: ' + e.message));
+    await this.passBlocks().catch((e) => this.log('blocks not passed on: ' + e.message));
     return { device: res.device };
   }
 
@@ -2323,7 +2451,9 @@ export class Engine extends EventEmitter {
       .map((address) => ({ address, name: d.pins[address].name, domain: parseAddress(address).domain, away: true }));
     const people = [...d.people, ...gone, ...away].map((p) => {
       const conv = d.convs[p.address] || [];
-      const last = conv[conv.length - 1];
+      // Nothing that comes while someone is blocked, such as a line that they
+      // added a device, moves their conversation up the list (S32).
+      const last = this.#blocked(p.address) ? conv.findLast((m) => m.dir !== 'system') : conv[conv.length - 1];
       return { address: p.address, name: p.name, org: orgName(p.domain), domain: p.domain, own: p.domain === this.me.domain,
         last: last ? (last.kind === 'file' ? '📎 ' + cleanFileName(last.file.name) : last.text) : '', lastOut: Boolean(last && last.dir === 'out'),
         lastAt: last ? last.at : 0, unread: this.#blocked(p.address) ? 0 : conv.filter((m) => m.dir === 'in' && !m.seen).length, blocked: this.#blocked(p.address),
