@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
 import { Engine } from '../src/core/engine.mjs';
+import { HttpError, Unreachable } from '../src/core/net.mjs';
 import { b64, sign, linkNumber, ContextDevice, ContextOrg } from '../src/core/proto.mjs';
 
 function org(domain) {
@@ -236,14 +237,16 @@ test('a code is made, answered and approved only through this person\'s server, 
   await assert.rejects(e.approveCode(), /No computer has answered/);
   assert.deepEqual(await e.codeAnswered(), { state: 'over' });
   for (const odd of [{ code: 'beta.example/ABCD-EFGH-IJKL-MNOP', link: 'l', expires: 9 }, { code: 'alpha.example/ABCD-EFGH-IJKL-MNOP', expires: 9 },
-    { code: 'alpha.example/ABCD-EFGH-IJKL-MNOP', link: 'l' }, { code: 'nonsense', link: 'l', expires: 9 }, null]) {
+    { code: 'nonsense', link: 'l', expires: 9 }, null]) {
     answer = { 'POST /api/v1/devices/link': odd };
     await assert.rejects(e.showCode(), Error, JSON.stringify(odd));
   }
   answer = { 'POST /api/v1/devices/link': { code: 'alpha.example/ABCD-EFGH-IJKL-MNOP', link: 'l1', expires: 9 } };
-  assert.deepEqual(await e.showCode(), { code: 'alpha.example/ABCD-EFGH-IJKL-MNOP', expires: 9000 });
+  // When it runs out, by the server's clock, is not for this computer, whose
+  // own may be hours off: here it was over in 1970 (C39).
+  assert.deepEqual(await e.showCode(), { code: 'alpha.example/ABCD-EFGH-IJKL-MNOP' });
   answer = { 'GET /api/v1/devices/link': { link: 'l1', expires: 9 } };
-  assert.equal((await e.codeAnswered()).state, 'waiting');
+  assert.deepEqual(await e.codeAnswered(), { state: 'waiting', code: 'alpha.example/ABCD-EFGH-IJKL-MNOP' });
   // Keys of the wrong shape end the code; nothing can be approved with it.
   answer = { 'GET /api/v1/devices/link': { link: 'l1', expires: 9, asked: { label: 'PC', identityKey: b64(Buffer.alloc(33, 6)), authKey: b64(crypto.randomBytes(32)) } } };
   assert.equal((await e.codeAnswered()).state, 'over');
@@ -260,7 +263,7 @@ test('a code is made, answered and approved only through this person\'s server, 
   const ak = b64(crypto.randomBytes(32));
   answer = { 'GET /api/v1/devices/link': { link: 'l3', expires: 9, asked: { label: 'DESKTOP‮-7Q2', identityKey: ik, authKey: ak } } };
   const got = await e.codeAnswered();
-  assert.deepEqual(got, { state: 'asked', code: 'alpha.example/ABCD-EFGH-IJKL-MNOP', expires: 9000, label: 'DESKTOP-7Q2',
+  assert.deepEqual(got, { state: 'asked', code: 'alpha.example/ABCD-EFGH-IJKL-MNOP', label: 'DESKTOP-7Q2',
     number: linkNumber('alpha.example/ABCDEFGHIJKLMNOP', ik, ak) });
   answer = { 'POST /api/v1/devices/link/approve': { device: 2 } };
   // The contacts the approval reads again are the test's: none.
@@ -328,10 +331,13 @@ test('a new computer takes only a certificate for its own keys, from its own org
   assert.deepEqual(e.snapshot(), { joined: false });
   await assert.rejects(e.addedYet(), /Enter a code first/);
   await e.forgetLink();
-  const again = await e.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOP');
+  // The same code goes with the same keys, as the server may have them; a
+  // new code with new ones.
+  assert.equal((await e.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOP')).number, asked.number);
+  const again = await e.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOQ');
   assert.notEqual(e.vault.data.pending.identityKey, p.identityKey, 'the keys sent with the first code are used again');
   Object.assign(p, e.vault.data.pending);
-  assert.equal(again.number, linkNumber('alpha.example/ABCDEFGHIJKLMNOP', p.identityKey, p.authKey));
+  assert.equal(again.number, linkNumber('alpha.example/ABCDEFGHIJKLMNOQ', p.identityKey, p.authKey));
   const mine = (o, fields = {}) => signed(o, { address: me, name: 'Aylin', device: 2, identityKey: p.identityKey, authKey: p.authKey, issued: 7, ...fields });
   for (const [name, c] of Object.entries({
     'another identity key': mine(alpha, { identityKey: identityKey() }),
@@ -353,6 +359,207 @@ test('a new computer takes only a certificate for its own keys, from its own org
   await assert.rejects(e.addedYet(), /already joined/);
   await assert.rejects(e.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOP'), /already joined/);
   await assert.rejects(e.forgetLink(), /already joined/);
+});
+
+// linkServer is a server that one code adds one computer to, as a real one
+// does it. What it is asked, and what it says, can be lost on the way.
+function linkServer({ knowsRepeats = true } = {}) {
+  const doc = { v: 1, domain: 'alpha.example', name: 'Alpha LLC', server: 'mohur.alpha.example', key: alpha.key };
+  doc.sig = sign(alpha.privateKey, ContextOrg, doc.domain, doc.name, doc.server, doc.key);
+  const s = { doc, code: 'alpha.example/ABCDEFGHIJKLMNOP', asked: null, approved: false, over: false, calls: [], fail: () => {} };
+  const refused = () => { throw new HttpError(403, 'That code has expired or was already used.'); };
+  s.net = {
+    txt: async () => [`v=mohur1 server=${doc.server} key=${doc.key}`],
+    request: async (method, url, { body, app: version } = {}) => {
+      const call = new URL(url).pathname.split('/').at(-1);
+      if (call === 'mohur') return doc;
+      s.calls.push(call);
+      await s.fail(call, 'asked');
+      let res;
+      if (call === 'ask') {
+        assert.equal(version, '0.1.6');
+        const same = s.asked && knowsRepeats && s.asked.authKey === body.authKey && s.asked.identityKey === body.identityKey;
+        if (body.code !== s.code || s.over || (s.asked && !same)) refused();
+        s.asked ||= structuredClone(body);
+        res = { expires: 9 };
+      } else if (call === 'result') {
+        if (body.code !== s.code || s.over || !s.asked || s.asked.authKey !== body.authKey) refused();
+        res = s.approved ? { state: 'added', cert: signed(alpha, { address: me, name: 'Aylin', device: 2, identityKey: s.asked.identityKey, authKey: s.asked.authKey, issued: 7 }) } : { state: 'waiting' };
+      } else {
+        throw new Error('not asked here: ' + call);
+      }
+      await s.fail(call, 'answered');
+      return structuredClone(res);
+    },
+  };
+  return s;
+}
+
+// newPC is a new computer whose vault is written as it would be on disk, so
+// a test can start it again from what was kept.
+function newPC(s, kept = null) {
+  const vault = { data: kept, disk: kept, save: async () => { vault.disk = structuredClone(vault.data); } };
+  return new Engine(vault, s.net, { label: 'DESKTOP', appVersion: '0.1.6' });
+}
+
+const CODE = 'alpha.example/abcd-efgh-ijkl-mnop';
+const lost = () => { throw new Unreachable('socket hang up'); };
+
+for (const knowsRepeats of [true, false]) {
+  for (const when of ['asked', 'answered']) {
+    for (const how of ['by itself', 'after a restart', 'with the code entered again']) {
+      test(`a computer whose keys were ${when === 'asked' ? 'not sent' : 'sent, but not answered,'} is added ${how}, ${knowsRepeats ? '' : 'also by a server that refuses a repeat, '}with the same keys (C161)`, async () => {
+        const s = linkServer({ knowsRepeats });
+        s.fail = (call, stage) => { if (stage === when) lost(); };
+        let e = newPC(s);
+        // It waits with its number, as the other computer may show it by now.
+        const asked = await e.askToAdd(CODE);
+        assert.deepEqual(e.snapshot().linking, { org: 'Alpha LLC', domain: 'alpha.example', number: asked.number });
+        const { authKey, identityKey } = e.vault.data.pending;
+        assert.equal(asked.number, linkNumber(s.code, identityKey, authKey));
+        assert.equal(s.asked && s.asked.authKey, when === 'answered' ? authKey : null);
+        // Still no network: it says so and keeps waiting.
+        await assert.rejects(e.addedYet(), /Your server cannot be reached now\. Asking again/);
+        assert.equal(e.snapshot().linking.number, asked.number);
+        // Each try waits for one answer at most, unless it was refused.
+        assert.deepEqual(s.calls, when === 'answered' && !knowsRepeats ? ['ask', 'ask', 'result'] : ['ask', 'ask']);
+        // The person presses Add on the other computer before this one is back.
+        if (when === 'answered') s.approved = true;
+        s.fail = () => {};
+        if (how === 'after a restart') {
+          e = newPC(s, e.vault.disk);
+          assert.equal(e.snapshot().linking.number, asked.number);
+        } else if (how === 'with the code entered again') {
+          await e.forgetLink();
+          assert.equal(e.snapshot().linking, undefined);
+          assert.equal((await e.askToAdd(' ALPHA.example/ABCDEFGH ijklmnop ')).number, asked.number);
+        }
+        if (when === 'asked') {
+          assert.deepEqual(await e.addedYet(), { state: 'waiting' });
+          s.approved = true;
+        }
+        assert.equal((await e.addedYet()).state, 'added');
+        assert.equal(s.asked.authKey, authKey, 'other keys were sent');
+        assert.equal(s.asked.identityKey, identityKey, 'other keys were sent');
+        assert.equal(e.me.cert.authKey, authKey);
+        assert.equal(e.vault.data.pending, undefined);
+        // Sent twice with no network and once with it, and then not again.
+        assert.equal(s.calls.filter((c) => c === 'ask').length, 3, s.calls.join());
+      });
+    }
+  }
+}
+
+test('keys the server certainly took are sent once, and a certain refusal ends the wait', async () => {
+  const s = linkServer();
+  const e = newPC(s);
+  await e.askToAdd(CODE);
+  for (let i = 0; i < 3; i++) assert.deepEqual(await e.addedYet(), { state: 'waiting' });
+  assert.deepEqual(s.calls, ['ask', 'result', 'result', 'result']);
+  s.over = true;
+  await assert.rejects(e.addedYet(), /expired or was already used/);
+  assert.deepEqual(e.snapshot(), { joined: false });
+  await assert.rejects(e.addedYet(), /Enter a code first/);
+
+  // A code refused at once: spent by another computer, or never made.
+  const spent = linkServer();
+  spent.asked = { authKey: 'another', identityKey: 'another' };
+  const late = newPC(spent);
+  await assert.rejects(late.askToAdd(CODE), /expired or was already used/);
+  assert.deepEqual(late.snapshot(), { joined: false });
+  assert.deepEqual(newPC(spent, late.vault.disk).snapshot(), { joined: false });
+
+  // Out of time while the answer was on its way.
+  const slow = linkServer();
+  slow.fail = lost;
+  const pc = newPC(slow);
+  await pc.askToAdd(CODE);
+  slow.over = true;
+  slow.fail = () => {};
+  await assert.rejects(pc.addedYet(), /expired or was already used/);
+  assert.deepEqual(pc.snapshot(), { joined: false });
+});
+
+test('an answer that says no more than that the server could not do it leaves the computer waiting; one about the app or the code does not', async () => {
+  for (const [status, waits] of [[500, true], [502, true], [503, true], [400, false], [409, false], [426, false]]) {
+    const s = linkServer();
+    s.fail = (call) => { if (call === 'ask') throw new HttpError(status, 'answer ' + status); };
+    const e = newPC(s);
+    if (waits) {
+      await e.askToAdd(CODE);
+      await assert.rejects(e.addedYet(), { message: 'answer ' + status });
+      assert.ok(e.snapshot().linking, String(status));
+      s.fail = () => {};
+      assert.deepEqual(await e.addedYet(), { state: 'waiting' });
+    } else {
+      await assert.rejects(e.askToAdd(CODE), { message: 'answer ' + status });
+      assert.deepEqual(e.snapshot(), { joined: false }, String(status));
+      // Nothing was taken, so the same code works once that is put right.
+      s.fail = () => {};
+      await e.askToAdd(CODE);
+      assert.deepEqual(await e.addedYet(), { state: 'waiting' });
+    }
+  }
+  // A refused repeat whose second look fails too is not a refusal yet.
+  const s = linkServer({ knowsRepeats: false });
+  s.fail = (call, stage) => { if (stage === 'answered') lost(); };
+  const e = newPC(s);
+  await e.askToAdd(CODE);
+  await assert.rejects(e.addedYet(), /cannot be reached now/);
+  assert.ok(e.snapshot().linking, 'a lost answer ended the wait');
+});
+
+test('a computer that waited since before an update still waits', async () => {
+  const s = linkServer();
+  const e = newPC(s);
+  const { number } = await e.askToAdd(CODE);
+  // As 0.2.0 kept it: the code alone, once the server had answered.
+  const kept = structuredClone(e.vault.disk);
+  delete kept.pending.ask;
+  delete kept.pending.unsure;
+  const after = newPC(s, kept);
+  assert.equal(after.snapshot().linking.number, number);
+  s.calls = [];
+  assert.deepEqual(await after.addedYet(), { state: 'waiting' });
+  s.approved = true;
+  assert.equal((await after.addedYet()).state, 'added');
+  assert.deepEqual(s.calls, ['result', 'result']);
+});
+
+test('an approval whose answer was lost says that the computer was added, and only when it was', async () => {
+  for (const counted of [true, false]) {
+    const added = cert(alpha, me, 2, { name: 'Aylin' });
+    let directory = [];
+    const e = app(() => directory);
+    const own = e.me.cert;
+    const inner = e.net.request;
+    let waiting = { link: 'l1', asked: { label: 'DESKTOP', identityKey: added.identityKey, authKey: added.authKey } };
+    let approving = () => { throw new Unreachable('socket hang up'); };
+    e.net.request = async (method, url, opts = {}) => {
+      const path = new URL(url).pathname;
+      if (path === '/api/v1/devices/link/approve') return approving();
+      if (path !== '/api/v1/devices/link') return inner(method, url, opts);
+      if (method === 'POST') return { code: CODE, link: 'l1', expires: 9 };
+      if (!waiting) throw new HttpError(404, 'No code is waiting.');
+      return waiting;
+    };
+    await e.showCode();
+    assert.equal((await e.codeAnswered()).state, 'asked');
+    await assert.rejects(e.approveCode(), /did not answer\. If this question stays, press Add again/);
+    // The question stays while the server has no approval.
+    assert.equal((await e.codeAnswered()).state, 'asked');
+    waiting = null;
+    directory = [{ address: me, name: 'Aylin', devices: counted ? [own, added] : [own] }];
+    // Not known yet while the list cannot be read.
+    const request = e.net.request;
+    e.net.request = async (method, url, opts) => (new URL(url).pathname === '/api/v1/contacts' ? lost() : request(method, url, opts));
+    await assert.rejects(e.codeAnswered(), /cannot be reached now/);
+    e.net.request = request;
+    assert.deepEqual(await e.codeAnswered(), counted ? { state: 'added', label: 'DESKTOP' } : { state: 'over' });
+    assert.deepEqual(await e.codeAnswered(), { state: 'over' });
+    approving = () => ({ device: 2 });
+    await assert.rejects(e.approveCode(), /No computer has answered/);
+  }
 });
 
 test('a computer joining again with a code says what that does to what it set aside, while it waits too, and takes it back', async () => {

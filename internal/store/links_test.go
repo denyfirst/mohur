@@ -123,24 +123,23 @@ func TestALinkCodeAddsOneDevice(t *testing.T) {
 	if cert, err := s.LinkResult(code, "auth-2"); err != nil || cert.Device != d.ID {
 		t.Fatalf("after a late cancel: %+v, %v", cert, err)
 	}
-	// It may take it for LinkLifetime from the approval, and a new code
-	// does not take it away.
+	// It may take it whenever it comes back, and a new code, which runs out
+	// meanwhile, does not take it away.
 	if _, _, err := s.NewLink("aylin", first); err != nil {
 		t.Fatal(err)
 	}
-	s.SetClock(func() time.Time { return later.Add(LinkLifetime - time.Second) })
-	if cert, err := s.LinkResult(code, "auth-2"); err != nil || cert.Device != d.ID {
-		t.Fatalf("just before the time is over: %+v, %v", cert, err)
-	}
-	s.SetClock(func() time.Time { return later.Add(LinkLifetime) })
-	if _, err := s.LinkResult(code, "auth-2"); !errors.Is(err, ErrRefused) {
-		t.Fatalf("after the time is over: %v", err)
-	}
+	s.SetClock(func() time.Time { return later.Add(90 * 24 * time.Hour) })
 	if err := s.Sweep(); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(rawLinks(t, s)); n != 0 {
-		t.Fatalf("%d links outlived their time", n)
+	if n := len(rawLinks(t, s)); n != 1 {
+		t.Fatalf("%d links are left, not only the approved one", n)
+	}
+	if cert, err := s.LinkResult(code, "auth-2"); err != nil || cert.Device != d.ID {
+		t.Fatalf("long after the approval: %+v, %v", cert, err)
+	}
+	if _, err := s.LinkResult(code, "auth-3"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("another key read the result long after: %v", err)
 	}
 
 	// A device removed before it took its certificate does not get it.

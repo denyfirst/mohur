@@ -220,15 +220,21 @@ person, with a link code:
    replaces one not yet used, and none is made for someone with five devices.
 2. The new computer sends its public keys with the code
    (`POST /api/v1/devices/link/ask`). That spends the code, whatever happens
-   next. A sign-in key one of the person's devices has or had is refused, and
-   so is an identity key one has.
+   next: no other keys are taken with it. The same two keys may be sent
+   again, after an answer was lost, and change nothing. A sign-in key one of
+   the person's devices has or had is refused, and so is an identity key one
+   has.
 3. Only the device that showed the code sees what was sent, and only it can
    approve. It signs the link, the person's address and the new computer's
    name and keys with its sign-in key (`mohur/link/v1`). The server checks the
    signature against that device's certificate, and only then signs a
    certificate for the new one.
-4. The new computer takes its certificate within ten minutes of the approval
-   (`POST /api/v1/devices/link/result`), by the sign-in key it sent.
+4. The new computer takes its certificate
+   (`POST /api/v1/devices/link/result`), by the sign-in key it sent. Once
+   approved it counts as the person's, so it may come for it however late,
+   until it first signs in or is removed. A computer whose network was down
+   for a while would otherwise hear that it was not added, and leave a device
+   in the list that no one uses.
 
 Cancel, ten minutes or a newer code end a link that was not approved. One
 person makes at most ten codes a minute. From one address, the server takes
@@ -340,10 +346,18 @@ while it lasts.
   fields, as signatures frame them). A computer that spent the code first
   sent other keys, so the numbers differ, and the real new computer is
   refused. The new computer takes only a certificate from its own
-  organization for its own two keys.
+  organization for its own two keys. It keeps the code and its keys before it
+  sends them, as the server may have them when no answer comes: it then shows
+  its number and waits all the same, sends the same keys again until the
+  answer is certain, and uses them again for the same code. New keys would
+  leave the other computer asking to add one that no one has. Only the server
+  says that a code is over, never a computer's own clock, which may be hours
+  off. When the answer to **Add** is lost, the device that approved reads the
+  person's list to learn whether the computer was added.
 - **In the window.** **Your devices** lists the person's devices, with the
-  one that added each and its app version, and removes any but the last,
-  after a question that says what removing does. **Add a computer** there
+  one that added each and its app version, or that it has not connected yet,
+  and removes any but the last, after a question that says what removing
+  does. **Add a computer** there
   shows the code and waits; once a computer answers, it asks "Add NAME to
   your account?" with the number, and **Add** approves it. Closing it, or
   **Cancel**, ends the code. A new computer chooses **I use Mohur on another

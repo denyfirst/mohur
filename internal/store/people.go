@@ -512,8 +512,8 @@ func (s *Store) ResetDevice(username string) (string, Person, error) {
 var ErrLastDevice = errors.New("the person's last device")
 
 // RemoveDevice takes one device from an active person who has another. It can
-// no longer sign in, its waiting mail is dropped, and so is a code it showed
-// that no device used yet. Its number is never given again, and it is told it
+// no longer sign in, its waiting mail is dropped, and so are a code it showed
+// that added no device yet and the link it was added with. Its number is never given again, and it is told it
 // was removed when it next signs in. by is the person's device that removes
 // it, which must still be theirs (ErrRefused), or zero for the admin.
 func (s *Store) RemoveDevice(username string, id, by uint32) error {
@@ -536,7 +536,7 @@ func (s *Store) RemoveDevice(username string, id, by uint32) error {
 		if err := dropQueued(tx, username, func(e proto.Envelope) bool { return e.ToDevice == id }); err != nil {
 			return err
 		}
-		if err := dropLinks(tx, func(l Link) bool { return l.Username == username && l.By == id && l.Device == 0 }); err != nil {
+		if err := dropLinks(tx, func(l Link) bool { return l.Username == username && (l.Device == id || l.Device == 0 && l.By == id) }); err != nil {
 			return err
 		}
 		return put(tx, bucketPeople, username, p)
@@ -545,8 +545,9 @@ func (s *Store) RemoveDevice(username string, id, by uint32) error {
 
 // DeviceSignedIn records that one of a person's devices signed in: the app
 // version it gave, and the day. It writes only when either changed, so a
-// device costs at most one write a day. A device that is no longer theirs is
-// refused (ErrRefused).
+// device costs at most one write a day. A device that signs in holds its
+// certificate, so the link it was added with goes. A device that is no longer
+// theirs is refused (ErrRefused).
 func (s *Store) DeviceSignedIn(username string, device uint32, app string) error {
 	now := s.now()
 	changes := true
@@ -578,6 +579,9 @@ func (s *Store) DeviceSignedIn(username string, device uint32, app string) error
 			return nil
 		}
 		d.App, d.Seen = app, SeenDay(now)
+		if err := dropLinks(tx, func(l Link) bool { return l.Username == username && l.Device == device }); err != nil {
+			return err
+		}
 		return put(tx, bucketPeople, username, p)
 	})
 }

@@ -114,6 +114,10 @@ class TakenOut extends Error {}
 // to send to yet.
 const waitable = (e) => e instanceof Unverified || (e instanceof HttpError && (e.status === 502 || e.status === 503));
 
+// askedAgain words a request that got no answer, for a screen that asks again
+// by itself every few seconds.
+const askedAgain = (e) => (e instanceof Unreachable ? new Unreachable('Your server cannot be reached now. Asking again…') : e);
+
 // reasonOf is what a message that was not sent says about why.
 function reasonOf(e) {
   const text = e instanceof Error && typeof e.message === 'string' ? e.message.trim() : '';
@@ -1879,27 +1883,72 @@ export class Engine extends EventEmitter {
   // askToAdd is the new computer's side. It checks the organization, makes
   // this computer's keys and sends their public halves with the code, and
   // returns the number both screens show.
+  //
+  // The code and the keys are kept before they are sent. When no answer comes,
+  // the server may have them, and the other computer may ask to add this one
+  // by now: so this computer keeps waiting, with the same number, and asks
+  // again by itself (addedYet). The same code entered again goes with the
+  // same keys too. New keys would leave the person adding a computer that no
+  // one has (C161).
   async askToAdd(text) {
     if (this.joined) throw new Error('This app has already joined.');
     const { domain, code } = Engine.parseLinkCode(text);
-    const doc = await this.verifyOrg(domain);
-    const keys = await this.#newDevice(domain, doc);
     const link = `${domain}/${code}`;
-    await this.net.request('POST', `https://${doc.server}/api/v1/devices/link/ask`, { body: { code: link, label: this.label, ...keys }, app: this.appVersion });
-    this.vault.data.pending.link = link;
+    const doc = await this.verifyOrg(domain);
+    let p = this.vault.data && this.vault.data.pending;
+    if (!p || !p.ask || p.ask.code !== link || p.server !== doc.server || p.orgKey !== doc.key) {
+      const keys = await this.#newDevice(domain, doc);
+      p = this.vault.data.pending;
+      p.ask = { code: link, label: this.label, ...keys };
+    }
+    p.link = link;
+    p.unsure = true;
     await this.vault.save();
-    return { org: doc.name, domain, number: linkNumber(link, keys.identityKey, keys.authKey), ...this.#againstKept(doc) };
+    try {
+      await this.#sendKeys(p);
+    } catch (e) {
+      if (e instanceof HttpError && e.status < 500) {
+        delete p.link;
+        await this.vault.save();
+        throw e;
+      }
+      this.log('no certain answer to adding this computer: ' + e.message);
+    }
+    return { org: doc.name, domain, number: linkNumber(link, p.identityKey, p.authKey), ...this.#againstKept(doc) };
+  }
+
+  // #sendKeys sends this computer's keys with the code, and notes once the
+  // server has them. A server of version 0.2.0 refuses a code it already took,
+  // from the same computer too, so a refusal counts only when the server does
+  // not know this computer by the code either.
+  async #sendKeys(p) {
+    try {
+      await this.net.request('POST', `https://${p.server}/api/v1/devices/link/ask`, { body: p.ask, app: this.appVersion });
+    } catch (e) {
+      if (!(e instanceof HttpError) || e.status !== 403) throw e;
+      await this.#askedWith(p).catch((why) => { throw why instanceof HttpError && why.status === 403 ? e : why; });
+    }
+    delete p.unsure;
+    await this.vault.save();
+  }
+
+  // #askedWith asks the server what became of this computer.
+  #askedWith(p) {
+    return this.net.request('POST', `https://${p.server}/api/v1/devices/link/result`, { body: { code: p.link, authKey: p.authKey } });
   }
 
   // addedYet asks whether the person approved this computer. Once they did,
   // it takes the certificate the organization signed, and the app is joined.
+  // While it is not certain that the server has this computer's keys, they
+  // are sent again first.
   async addedYet() {
     if (this.joined) throw new Error('This app has already joined.');
     const p = this.vault.data && this.vault.data.pending;
     if (!p || !p.link) throw new Error('Enter a code first.');
     let res;
     try {
-      res = await this.net.request('POST', `https://${p.server}/api/v1/devices/link/result`, { body: { code: p.link, authKey: p.authKey } });
+      if (p.unsure) await this.#sendKeys(p);
+      res = await this.#askedWith(p);
     } catch (e) {
       // Cancelled, out of time or spent by another computer: a new code
       // starts again.
@@ -1907,7 +1956,7 @@ export class Engine extends EventEmitter {
         delete p.link;
         await this.vault.save();
       }
-      throw e;
+      throw askedAgain(e);
     }
     if (res && res.state === 'waiting') return { state: 'waiting' };
     if (!res || res.state !== 'added') throw new Error('Your server gave an answer this app does not know.');
@@ -1915,7 +1964,8 @@ export class Engine extends EventEmitter {
   }
 
   // forgetLink lets the new computer start again with another code, or with
-  // an invite. The keys it made are replaced then.
+  // an invite. The keys it made are replaced then; with the same code they
+  // are used again.
   async forgetLink() {
     if (this.joined) throw new Error('This app has already joined.');
     const p = this.vault.data && this.vault.data.pending;
@@ -1926,20 +1976,23 @@ export class Engine extends EventEmitter {
 
   // showCode asks this person's server for a code that adds a computer to
   // their account. It works once, for ten minutes; a newer one replaces it.
+  // Only the server says when the time is over: by this computer's clock,
+  // which may be hours off, a code could be over as it is shown (C39).
   async showCode() {
     const res = await this.api('POST', '/api/v1/devices/link', { body: {} });
     const { domain, code } = Engine.parseLinkCode(res && res.code);
-    if (domain !== this.me.domain || typeof res.link !== 'string' || !Number.isSafeInteger(res.expires)) {
+    if (domain !== this.me.domain || typeof res.link !== 'string') {
       throw new Error('Your server gave an answer this app does not know.');
     }
-    this.#link = { code: `${domain}/${code}`, shown: res.code.trim(), id: res.link, expires: res.expires * 1000, asked: null };
-    return { code: this.#link.shown, expires: this.#link.expires };
+    this.#link = { code: `${domain}/${code}`, shown: res.code.trim(), id: res.link, asked: null };
+    return { code: this.#link.shown };
   }
 
   // codeAnswered says what became of the code shown here: still waiting, or a
   // computer sent its keys with it, with that computer's name and the number
   // the two screens share. 'over' is a code cancelled, out of time or
-  // replaced.
+  // replaced, with which nothing was added; 'added' is one approved here
+  // whose answer was lost.
   async codeAnswered() {
     const l = this.#link;
     if (!l) return { state: 'over' };
@@ -1947,21 +2000,29 @@ export class Engine extends EventEmitter {
     try {
       res = await this.api('GET', '/api/v1/devices/link');
     } catch (e) {
-      if (!(e instanceof HttpError) || e.status !== 404) throw e;
+      if (!(e instanceof HttpError) || e.status !== 404) throw askedAgain(e);
     }
     if (this.#link !== l) return { state: 'over' };
     if (!res || res.link !== l.id) {
+      if (l.approved) {
+        await this.syncContacts(true).catch((e) => { throw askedAgain(e); });
+        const mine = this.vault.data.pins[this.me.address];
+        if (this.#link === l && mine && Object.values(mine.devices).some((d) => d.identityKey === l.asked.identityKey)) {
+          this.#link = null;
+          return { state: 'added', label: deviceName(l.asked.label) };
+        }
+      }
       this.#link = null;
       return { state: 'over' };
     }
     const a = res.asked;
-    if (!a) return { state: 'waiting', code: l.shown, expires: l.expires };
+    if (!a) return { state: 'waiting', code: l.shown };
     if (typeof a.label !== 'string' || !newKeysLookRight(a.identityKey, a.authKey)) {
       this.#link = null;
       return { state: 'over' };
     }
     l.asked = { label: a.label, identityKey: a.identityKey, authKey: a.authKey };
-    return { state: 'asked', code: l.shown, expires: l.expires, label: deviceName(a.label), number: linkNumber(l.code, a.identityKey, a.authKey) };
+    return { state: 'asked', code: l.shown, label: deviceName(a.label), number: linkNumber(l.code, a.identityKey, a.authKey) };
   }
 
   // approveCode adds the computer that answered the code shown here, once the
@@ -1973,7 +2034,11 @@ export class Engine extends EventEmitter {
     if (!l || !l.asked) throw new Error('No computer has answered the code yet.');
     const key = crypto.createPrivateKey({ key: unb64(this.me.auth), format: 'der', type: 'pkcs8' });
     const sig = sign(key, ContextLink, l.id, this.me.address, l.asked.label, l.asked.identityKey, l.asked.authKey);
-    const res = await this.api('POST', '/api/v1/devices/link/approve', { body: { link: l.id, sig } });
+    // From here on the server may have added it, whatever is heard of it.
+    l.approved = true;
+    const res = await this.api('POST', '/api/v1/devices/link/approve', { body: { link: l.id, sig } }).catch((e) => {
+      throw e instanceof Unreachable ? new Unreachable('Your server did not answer. If this question stays, press Add again.') : e;
+    });
     this.#link = null;
     if (Number.isInteger(res && res.device)) this.#approved.add(res.device);
     // The computer is added once the server said so; the list read after

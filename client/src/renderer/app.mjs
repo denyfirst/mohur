@@ -578,7 +578,9 @@ function drawDevices() {
   const only = list.length === 1;
   $('device-list').replaceChildren(...list.map((d) => {
     const how = !d.addedBy ? 'Joined with an invite' : byId.has(d.addedBy) ? `Added from ${byId.get(d.addedBy).label}` : 'Added from a device since removed';
-    const sub = [d.joined ? `${how}, ${longDay(d.joined)}` : how, d.app ? `Mohur\u00a0${d.app}` : ''].filter(Boolean).join(' · ');
+    // Every device gives its app's version as it signs in, so one without has
+    // not been here since it was added: of two with one name, the one to remove.
+    const sub = [d.joined ? `${how}, ${longDay(d.joined)}` : how, d.app ? `Mohur\u00a0${d.app}` : d.this ? '' : 'Not\u00a0connected\u00a0yet'].filter(Boolean).join(' · ');
     let remove = null;
     if (!only) {
       remove = el('button', { type: 'button', class: 'secondary danger-text', 'aria-label': d.this ? 'Remove this computer' : `Remove ${d.label}` }, 'Remove');
@@ -637,11 +639,11 @@ async function showCode() {
   $('over-again').disabled = true;
   try {
     const c = await m.showCode();
-    code = { expires: c.expires, asked: null };
+    code = { asked: null, adding: false };
     // The line breaks after the domain, never inside the code.
     const cut = c.code.indexOf('/') + 1;
     $('code-text').replaceChildren(el('span', {}, c.code.slice(0, cut)), document.createElement('wbr'), el('span', {}, c.code.slice(cut)));
-    $('code-wait').textContent = `Waiting for the new computer. The code works until ${time(c.expires)}.`;
+    codeWaits();
     pane('code');
     $('code-cancel').focus();
     clearInterval(codeTimer);
@@ -654,16 +656,27 @@ async function showCode() {
   $('over-again').disabled = false;
 }
 
+// codeWaits says that the code is waiting. It is read out once, not at every
+// check.
+function codeWaits() {
+  const text = 'Waiting for the new computer. The code works for ten minutes.';
+  if ($('code-wait').textContent !== text) $('code-wait').textContent = text;
+  delete $('code-state').dataset.kind;
+}
+
 // checkCode asks what became of the code shown here: a new computer's name
-// and the number both screens show, or a code that no longer works.
+// and the number both screens show, or a code that no longer works. Only the
+// server says that it no longer works, never this computer's clock (C39).
 async function checkCode() {
-  if (!code || checking) return;
+  if (!code || checking || code.adding) return;
   const mine = code;
   checking = true;
   try {
     const r = await m.codeAnswered();
-    if (code !== mine) return;
+    if (code !== mine || mine.adding) return;
     if (r.state === 'over') { codeOver(); return; }
+    if (r.state === 'added') { await codeAdded(r.label); return; }
+    codeWaits();
     if (r.state === 'asked') {
       $('asked-title').textContent = `Add ${r.label} to your account?`;
       $('asked-add').textContent = `Add ${r.label}`;
@@ -675,14 +688,13 @@ async function checkCode() {
       }
       mine.asked = r.label;
     }
-  } catch {
+  } catch (e) {
     // The server cannot be reached for a moment; it is asked again.
+    if (code !== mine) return;
+    $('code-wait').textContent = e.message;
+    $('code-state').dataset.kind = 'bad';
   } finally {
     checking = false;
-  }
-  if (code === mine && Date.now() > mine.expires) {
-    m.cancelCode().catch(() => {});
-    codeOver();
   }
 }
 
@@ -704,19 +716,25 @@ function cancelCode() {
   stopCode();
 }
 
+async function codeAdded(label) {
+  stopCode();
+  pane('list');
+  await loadDevices();
+  say('devices-notice', `${label} was added. It gets your messages from now on.`, 'good');
+}
+
 async function approve() {
-  if (!code || !code.asked) return;
-  const label = code.asked;
+  const mine = code;
+  if (!mine || !mine.asked) return;
+  mine.adding = true;
   $('asked-add').disabled = true;
   try {
     await m.approveCode();
-    stopCode();
-    pane('list');
-    await loadDevices();
-    say('devices-notice', `${label} was added. It gets your messages from now on.`, 'good');
+    await codeAdded(mine.asked);
   } catch (e) {
     say('asked-notice', e.message, 'bad');
   }
+  mine.adding = false;
   $('asked-add').disabled = false;
 }
 
