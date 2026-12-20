@@ -1,6 +1,6 @@
 # Mohur terms of use
 
-Last changed 24 November 2026.
+Last changed 20 December 2026.
 
 These terms are between you and denyfirst, who publish the Mohur app. You accept them when you join an organization in the app. Your organization may have rules of its own, and they apply as well.
 
@@ -20,7 +20,7 @@ Do not use Mohur to:
 
 ## If someone breaks these terms
 
-- **Block them.** In the conversation, open the menu and choose Block. This happens on your computer only, and they are not told.
+- **Block them.** In the conversation, open the menu and choose Block. This happens on your own computers only, and they are not told.
 - **Report them to your admin.** In the same menu, choose Report to your admin. Your admin sees your name, whom you reported, the reason and your note, never your messages.
 - **Your admin acts.** An admin can remove a person from their own organization, choose who may write with each partner, and disconnect a partner altogether.
 

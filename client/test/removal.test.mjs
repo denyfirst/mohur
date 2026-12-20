@@ -44,7 +44,7 @@ function app(gone = () => ({ erase: true, error: old, held: { days: 7, text: wor
   const e = new Engine({
     data: {
       v: 1, retention, orgs: { 'beta.example': { name: 'Beta', key: 'beta-key' } }, people: [{ address: nigar, name: 'Nigar', domain: 'alpha.example' }], notices: [],
-      read: { [nigar]: NOW - DAY }, blocked: { [kamran]: NOW - DAY },
+      read: { [nigar]: NOW - DAY }, blocked: { [kamran]: NOW - DAY }, unblocked: { 'murad@beta.example': NOW - 2 * DAY },
       outbox: [{ to: nigar, payload: { id: 'o1', at: NOW, kind: 'text', text: 'SECRET waiting' } }],
       convs: { [nigar]: [
         { id: 'm1', dir: 'in', kind: 'text', text: 'SECRET old', at: NOW - 20 * DAY, received: NOW - 20 * DAY },
@@ -137,7 +137,7 @@ test('a computer another one removed deletes its keys, hides the conversations, 
   assert.deepEqual([s.removed, s.held], [words, 0]);
 });
 
-test('joining again in time brings the hidden conversations back, with who is blocked and trusted', async (t) => {
+test('joining again in time brings the hidden conversations back, with who is blocked and unblocked, and trusted', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW });
   const { e } = await told();
   await e.joinAgain();
@@ -149,7 +149,7 @@ test('joining again in time brings the hidden conversations back, with who is bl
   const d = e.vault.data;
   assert.equal(d.me.device, 4);
   assert.deepEqual(d.convs[nigar].map((m) => [m.id, m.status]), [['m1', undefined], ['m2', 'sent'], ['o1', 'failed']]);
-  assert.deepEqual([d.convs[nigar][0].seen, d.blocked], [true, { [kamran]: NOW - DAY }]);
+  assert.deepEqual([d.convs[nigar][0].seen, d.blocked, d.unblocked], [true, { [kamran]: NOW - DAY }, { 'murad@beta.example': NOW - 2 * DAY }]);
   assert.equal(d.pins[nigar].devices[1].identityKey, 'hers');
   assert.deepEqual(Object.keys(d.pins[me].devices), ['4']);
   assert.equal(d.orgs['beta.example'].key, 'beta-key');

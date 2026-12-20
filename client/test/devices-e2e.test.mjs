@@ -182,7 +182,19 @@ test('what is read or blocked on one computer is so on the others', async () => 
   assert.equal(convOf(kamran, AYLIN).at(-1).status, 'read');
 
   const blocked = (e) => e.snapshot().people.find((p) => p.address === KAMRAN).blocked;
+  // Blocking tells the person's other computer alone, encrypted: no server
+  // is told whom.
+  const asked = [];
+  const request = desktop.net.request;
+  desktop.net.request = (...args) => { asked.push(args); return request.apply(desktop.net, args); };
   await desktop.block(KAMRAN);
+  desktop.net.request = request;
+  assert.ok(asked.length > 0);
+  for (const [, url, opts] of asked) {
+    assert.ok(['/api/v1/send', '/api/v1/keys'].includes(new URL(url).pathname), url);
+    assert.ok(((opts.body && opts.body.envelopes) || []).every((env) => env.to === AYLIN));
+    assert.equal(JSON.stringify([url, opts.body]).includes(KAMRAN.split('@')[0]), false);
+  }
   await laptop.pollOnce();
   assert.equal(blocked(laptop), true);
   await laptop.unblock(KAMRAN);

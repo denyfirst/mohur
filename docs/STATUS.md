@@ -87,7 +87,7 @@
   holding up no one else's and saying why when it is refused, a large file
   going up or coming down while mail goes on, unread counts that
   survive a restart, a Refresh button for the contact list, blocking a
-  person on this computer and reporting someone to one's own admin, the
+  person on all of one's computers and reporting someone to one's own admin, the
   privacy page and terms of use shown in the app (joining accepts them),
   crash reports that stay on the computer and go at the next start, and a
   colleague or partner who left: the conversation stays readable, says so and
@@ -308,6 +308,22 @@
   or with no DNS answer, changes nothing, and the old server's devices open
   nothing after the change; who left and who is blocked stay so; and
   certificates that do not read as one are dropped.
+  Blocking without servers, with real keys: a computer added later is given
+  whom the person blocked, from the one that approved it at once, and keeps
+  nothing from them and answers nothing; one that missed a change has it
+  within a week, by a clock forward or back, and when devices change; the
+  latest change wins in whatever order the changes come, whole lists
+  crossing too; a clock a year ahead or behind decides nothing for good; a
+  time far ahead is taken as a day ahead, two changes at one moment leave the
+  person blocked, an older one changes nothing, and a time two days past both
+  clocks in an older vault is taken back; from a removed computer a block is
+  taken and unblocking is not; a list gives each change that reads as one,
+  at most 500; what waits for someone blocked does not go, receipts dropped
+  and messages shown as not sent, also when the block came from another
+  computer in the same batch and in an older app's outbox; someone blocked
+  leaves no line and does not move up the list; a removed app passes nothing
+  on and keeps only messages waiting, older ones too; and a change waiting to
+  be passed on outlasts what the organization keeps.
   Files without servers: a file going up or coming down holds up no message
   and nothing queued; someone blocked before is not uploaded to, someone
   blocked while it went up gets no message, an app that set its
@@ -445,7 +461,8 @@
   messages say where they came from, and 31 days after it went none is
   taken. On two running servers, one person on four computers: adding
   with matching numbers, every device getting each message with copies,
-  receipts and a file, reads and blocks passed on, ten odd payloads from
+  receipts and a file, reads and blocks passed on (a block only to one's own
+  other computer, with nothing a server can read), ten odd payloads from
   one's own device, removal erasing at once, a computer added a moment ago
   missing nothing from a colleague, a partner or one's own other computer,
   and spent, cancelled, replaced and foreign codes.

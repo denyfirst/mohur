@@ -128,7 +128,9 @@ person against it is that every addition is visible (decision 4).
 - A message counts as delivered when the first of the recipient's devices
   takes it, and as read when the first reads it.
 - Reading, blocking and unblocking on one device are passed to the person's
-  other devices, encrypted like messages.
+  other devices, encrypted like messages. The whole list of blocks follows
+  whenever the person's devices change, and once a week, so a device added
+  later has it too.
 
 **A new device starts empty.** No conversation history is copied to it. Copying
 it would move every past message to a new machine in one go: the largest leak

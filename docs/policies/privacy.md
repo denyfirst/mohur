@@ -36,11 +36,11 @@ A report goes only to your own organization's admin. It holds who sent it, whom 
 
 **How you check it.** The server's tests `TestReportsReachOnlyTheReportersAdmin` and `TestReportNotesAreSealedAndReportsCapped`, and the app's report test. ID: `mohur-reports-carry-no-messages`.
 
-### Blocking stays on your computer
+### Blocking stays on your computers
 
-Blocking someone changes only your app. No server is asked, and nobody is told.
+Blocking someone changes only your own apps. Neither that person nor any server is told. If you use Mohur on more than one computer, your app tells your other ones in an end-to-end encrypted message, which your server sees only as something passing between your computers.
 
-**How you check it.** The app's blocking test fails if blocking or unblocking sends any request. ID: `mohur-blocking-stays-on-your-computer`.
+**How you check it.** The app's end-to-end tests fail if blocking or unblocking on a single computer sends any request, or if blocking on one of two computers sends anything but an encrypted message to the other. ID: `mohur-blocking-stays-on-your-computer`.
 
 ### Crashes stay on your computer
 
@@ -74,7 +74,7 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 ## What the app sends
 
 - **To your organization's server, when you join or add this computer to your account:** the invite or the code, this computer's name (your admin and your other devices see it as the device name), your public keys and the app's version number.
-- **To your organization's server, after that:** encrypted messages, files, and delivery and read receipts, requests for your contacts and their public keys, the reports you choose to send, and the app's version number each time it signs in.
+- **To your organization's server, after that:** encrypted messages, files, and delivery and read receipts; for your other computers, if you have any, what you read and whom you block, encrypted the same way; requests for your contacts and their public keys, the reports you choose to send, and the app's version number each time it signs in.
 - **To the DNS servers your computer uses:** the names it looks up, which are your organization's and your partners' domains.
 
 ## What your organization's server keeps
