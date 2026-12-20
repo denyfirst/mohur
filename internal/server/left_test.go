@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -303,6 +305,162 @@ func TestDeparturesAreShownForNinetyDays(t *testing.T) {
 	alpha.st.SetClock(time.Now)
 	if code, msg := murad.raw("GET", "/api/v1/keys?address=aylin@alpha.e2e.test", nil); code != 410 || !strings.HasPrefix(msg, "Aylin left Alpha LLC on ") {
 		t.Fatalf("keys for someone long gone: %d %q", code, msg)
+	}
+}
+
+// orgPub is the organization key of o.
+func orgPub(t *testing.T, o *org) ed25519.PublicKey {
+	t.Helper()
+	g, _, err := o.st.Org()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ed25519.PublicKey(g.Pub)
+}
+
+// countSigned counts the departures signed from now until the test ends.
+func countSigned(t *testing.T) *atomic.Int64 {
+	var n atomic.Int64
+	sign := signDeparture
+	signDeparture = func(d *proto.Departure, key ed25519.PrivateKey) {
+		n.Add(1)
+		sign(d, key)
+	}
+	t.Cleanup(func() { signDeparture = sign })
+	return &n
+}
+
+// The departures apps and partners are told of are signed once, and read
+// from the database and signed again only when one is recorded, or the
+// clock went back before the list was made (C79). Each read is a list of its
+// own.
+func TestDeparturesAreSignedOnceUntilOneIsRecorded(t *testing.T) {
+	l := newLab(t)
+	alpha := l.start("alpha.e2e.test")
+	for _, u := range []string{"murad", "aylin", "nigar", "samir"} {
+		alpha.join(alpha.invite(u, strings.ToUpper(u[:1])+u[1:]), 200)
+	}
+	at := time.Now().Truncate(time.Second)
+	alpha.st.SetClock(func() time.Time { return at })
+	alpha.srv.SetClock(func() time.Time { return at })
+	if _, _, err := alpha.st.Remove("aylin", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	signed := countSigned(t)
+	names := func(partner string) []string {
+		var out []string
+		for _, d := range alpha.srv.departuresFor(partner) {
+			if d.Check(orgPub(t, alpha), "alpha.e2e.test") != nil {
+				t.Fatalf("not signed: %+v", d)
+			}
+			out = append(out, d.Name)
+		}
+		return out
+	}
+	for range 3 {
+		if got := names(""); !slices.Equal(got, []string{"Aylin"}) {
+			t.Fatalf("shown %v", got)
+		}
+	}
+	if got := names("beta.e2e.test"); len(got) != 0 {
+		t.Fatalf("to a partner she did not write with: %v", got)
+	}
+	if n := signed.Load(); n != 1 {
+		t.Fatalf("signed %d times", n)
+	}
+	// What a caller does with its list is its own.
+	mine := alpha.srv.departuresFor("")
+	mine[0].Name = "Someone Else"
+	_ = append(mine[:0], proto.Departure{Name: "Another"})
+	if got := names(""); !slices.Equal(got, []string{"Aylin"}) {
+		t.Fatalf("after a caller changed its list: %v", got)
+	}
+
+	// One more recorded: built again, at once.
+	alpha.st.SetClock(func() time.Time { return at.Add(time.Minute) })
+	if _, _, err := alpha.st.Remove("nigar", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(""); !slices.Equal(got, []string{"Nigar", "Aylin"}) {
+		t.Fatalf("after a removal: %v", got)
+	}
+	if n := signed.Load(); n != 3 {
+		t.Fatalf("signed %d times after a removal", n)
+	}
+	// Time going on only filters.
+	alpha.srv.SetClock(func() time.Time { return at.Add(LeftShown + 30*time.Second) })
+	if got := names(""); !slices.Equal(got, []string{"Nigar"}) {
+		t.Fatalf("past Aylin's days: %v", got)
+	}
+	alpha.srv.SetClock(func() time.Time { return at.Add(LeftShown + 2*time.Minute) })
+	if got := names(""); len(got) != 0 {
+		t.Fatalf("past both: %v", got)
+	}
+	if n := signed.Load(); n != 3 {
+		t.Fatalf("signed %d times as time went on", n)
+	}
+	// Built when both were past, then the clock put back: both are back.
+	alpha.st.SetClock(func() time.Time { return at.Add(LeftShown + 2*time.Minute) })
+	if _, _, err := alpha.st.Remove("samir", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(""); !slices.Equal(got, []string{"Samir"}) {
+		t.Fatalf("built late: %v", got)
+	}
+	if n := signed.Load(); n != 4 {
+		t.Fatalf("signed %d times, built late: only what is shown is signed", n)
+	}
+	alpha.srv.SetClock(func() time.Time { return at.Add(2 * time.Minute) })
+	if got := names(""); !slices.Equal(got, []string{"Samir", "Nigar", "Aylin"}) {
+		t.Fatalf("the clock put back: %v", got)
+	}
+	if n := signed.Load(); n != 7 {
+		t.Fatalf("signed %d times after the clock was put back", n)
+	}
+}
+
+// Apps and partners read the departures at once, many at a time, while
+// people are removed: each sees a whole list, and every removal shows once
+// it is done. CI runs this under the race detector.
+func TestDeparturesReadByManyWhilePeopleLeave(t *testing.T) {
+	l := newLab(t)
+	alpha := l.start("alpha.e2e.test")
+	const leaving = 8
+	for i := range leaving {
+		u := "p" + strconv.Itoa(i)
+		alpha.join(alpha.invite(u, "Person "+u), 200)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var bad atomic.Value
+	for range 16 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				for _, d := range alpha.srv.departuresFor("") {
+					if d.Check(orgPub(t, alpha), "alpha.e2e.test") != nil {
+						bad.Store(d.Address)
+					}
+				}
+			}
+		})
+	}
+	for i := range leaving {
+		if _, _, err := alpha.st.Remove("p"+strconv.Itoa(i), "admin"); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(alpha.srv.departuresFor("")); got != i+1 {
+			t.Fatalf("after removal %d: %d shown", i+1, got)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if v := bad.Load(); v != nil {
+		t.Fatalf("a departure read meanwhile did not check: %v", v)
 	}
 }
 

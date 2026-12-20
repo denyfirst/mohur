@@ -14,14 +14,15 @@ export const MIN = 60000;
 export const DAY = 24 * 60 * MIN;
 
 // world is a server with Aylin's device 1 and Nigar's devices 1 and 2. listed
-// is the directory, by address; s.add makes one more device, listed or not.
+// is the directory, by address; s.add makes one more device, listed or not,
+// certified as issued then (in seconds; a small number by default).
 // What is sent waits in the box of the device it is for. A device's clock is
 // s.now unless it has its own, in now. The server gives the time, s.date, with
 // its answers once that is set.
 export function world(now = Date.now()) {
   const s = { now, date: undefined, retention: 0, listed: {}, devices: {}, box: {}, left: [] };
-  s.add = (address, id, listed = true) => {
-    const d = device(s, address, id);
+  s.add = (address, id, listed = true, issued = 1000 + id) => {
+    const d = device(s, address, id, issued);
     s.devices[`${address}.${id}`] = d;
     s.box[`${address}.${id}`] = [];
     if (listed) s.listed[address] = [...(s.listed[address] || []), id];
@@ -35,9 +36,9 @@ export function world(now = Date.now()) {
 
 // device is one of someone's devices: an app joined with real keys. Its sends
 // go to w.refuse first, which may throw the server's refusal.
-function device(s, address, id) {
+function device(s, address, id, issued) {
   const identity = Signal.PrivateKey.generate();
-  const c = { address, name: names[address], device: id, identityKey: b64(identity.getPublicKey().serialize()), authKey: b64(crypto.randomBytes(32)), issued: 1000 + id };
+  const c = { address, name: names[address], device: id, identityKey: b64(identity.getPublicKey().serialize()), authKey: b64(crypto.randomBytes(32)), issued };
   const cert = { ...c, sig: sign(alpha.privateKey, ContextDevice, c.address, c.name, String(c.device), c.identityKey, c.authKey, String(c.issued)) };
   const auth = crypto.generateKeyPairSync('ed25519');
   const spk = Signal.PrivateKey.generate();

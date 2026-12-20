@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/denyfirst/mohur/internal/proto"
@@ -18,11 +19,59 @@ const LeftShown = 90 * 24 * time.Hour
 // maxDepartures bounds the departures one directory carries. Tests lower it.
 var maxDepartures = 1000
 
+// signDeparture signs a departure as the organization. Tests count it.
+var signDeparture = proto.SignDeparture
+
 // departuresFor returns the signed departures of the last LeftShown, for
 // this server's own apps (partner "") or for one partner: only those the
 // partner could write with when they left, so a partner never learns of
-// anyone it was not shown.
+// anyone it was not shown. It filters the list recentLeft keeps, into a new
+// slice each time, as callers add to it.
 func (s *Server) departuresFor(partner string) []proto.Departure {
+	now := s.now()
+	out := []proto.Departure{}
+	for _, d := range s.recentLeft(now) {
+		if now.Sub(time.Unix(d.Left, 0)) > LeftShown || len(out) >= maxDepartures {
+			break
+		}
+		if partner != "" && !slices.Contains(d.partners, partner) {
+			continue
+		}
+		out = append(out, d.Departure)
+	}
+	return out
+}
+
+// leftList is the signed departures of the last LeftShown, newest first, as
+// they were when built. Every app reads its contacts each minute and every
+// partner the directory, so each read only filters it: nothing is read from
+// the database or signed again until the store records a departure, or the
+// clock goes back before the build, which may bring an older one back into
+// the window (C79).
+type leftList struct {
+	mu       sync.Mutex
+	recorded uint64
+	built    time.Time
+	list     []leftEntry
+}
+
+type leftEntry struct {
+	proto.Departure
+	// partners are the partners who could write with them when they left.
+	partners []string
+}
+
+// recentLeft returns the list, built again when it is old. The list is never
+// changed once built, only replaced, so it is read without the lock.
+func (s *Server) recentLeft(now time.Time) []leftEntry {
+	c := &s.left
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Read before the departures, so one recorded meanwhile builds again.
+	recorded := s.st.DeparturesRecorded()
+	if c.list != nil && recorded == c.recorded && !now.Before(c.built) {
+		return c.list
+	}
 	o, key, ok := s.org()
 	if !ok {
 		return nil
@@ -31,19 +80,17 @@ func (s *Server) departuresFor(partner string) []proto.Departure {
 	if err != nil {
 		return nil
 	}
-	out := []proto.Departure{}
+	list := []leftEntry{}
 	for _, d := range all {
-		if s.now().Sub(time.Unix(d.Left, 0)) > LeftShown || len(out) >= maxDepartures {
+		if now.Sub(time.Unix(d.Left, 0)) > LeftShown {
 			break
 		}
-		if partner != "" && !slices.Contains(d.Partners, partner) {
-			continue
-		}
 		p := proto.Departure{Address: d.Username + "@" + o.Domain, Name: d.Name, Left: d.Left}
-		proto.SignDeparture(&p, key)
-		out = append(out, p)
+		signDeparture(&p, key)
+		list = append(list, leftEntry{p, d.Partners})
 	}
-	return out
+	c.list, c.recorded, c.built = list, recorded, now
+	return list
 }
 
 // day is a date as the pages and apps say it, such as 3 December 2026.

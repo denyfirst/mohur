@@ -791,8 +791,13 @@ export class Engine extends EventEmitter {
       return 'same';
     }
     // Someone who left keeps the devices they had, for what they sent before;
-    // their address is never given to anyone else, so nothing new is taken.
-    if (this.#left(cert.address)) return 'rejected';
+    // their address is never given to anyone else, so nothing new is taken,
+    // but for a device their organization certified before they left: what
+    // they sent from it then still opens, within LATE of when they left, and
+    // nothing is sent to it (C72).
+    if (this.#left(cert.address) && !(Number.isSafeInteger(cert.issued) && cert.issued * 1000 <= this.vault.data.left[cert.address].at)) {
+      return 'rejected';
+    }
     const back = own(pin && pin.gone, cert.device);
     if (back && back.identityKey !== cert.identityKey) return 'rejected';
     // Only the directory brings a device back.
@@ -1188,6 +1193,11 @@ export class Engine extends EventEmitter {
       d.orgs[o.domain] = { name: o.name, key: blocked && known ? known.key : o.key, blocked };
       if (blocked) this.log(`partner ${o.domain} blocked: its key does not match its DNS record`);
     }
+    // A partner the list leaves out is not connected with this person's
+    // organization now, or does not let this person write to it: the
+    // conversations with its people say so, until it is listed again.
+    const named = new Set(res.orgs.map((o) => o && o.domain));
+    for (const [domain, o] of Object.entries(d.orgs)) if (!named.has(domain) && o && typeof o === 'object') o.off = true;
     // Each person comes with every device they have, this person too: devices
     // no longer listed are dropped first, then each listed one is pinned.
     const people = [];
@@ -2441,14 +2451,26 @@ export class Engine extends EventEmitter {
     const orgName = (domain) => (domain === this.me.domain ? this.me.orgName : d.orgs[domain] ? d.orgs[domain].name : domain);
     // People who left stay listed while there is a conversation with them,
     // to be read, not written to. So does someone no longer in the
-    // directory: a person between devices after New device, or one a
-    // partner no longer lets this person write to.
+    // directory (C56, C66, C37): a person between devices after New device,
+    // one who left when this app did not hear of it, one a partner no longer
+    // lets this person write to, or anyone at a partner no longer connected.
+    // Their name is the one last confirmed, or their address once nothing
+    // confirms it, as after their organization set up its server again. A
+    // conversation of notices alone, such as a stranger's message that could
+    // not be opened, stays out.
     const listed = new Set(d.people.map((p) => p.address));
     const talked = (a) => !listed.has(a) && Array.isArray(d.convs[a]) && d.convs[a].length > 0;
     const gone = Object.entries(d.left || {}).filter(([a]) => talked(a))
       .map(([address, l]) => ({ address, name: l.name, domain: parseAddress(address).domain, left: l.at }));
-    const away = Object.keys(d.convs).filter((a) => talked(a) && !this.#left(a) && a !== this.me.address && d.pins[a] && typeof d.pins[a].name === 'string')
-      .map((address) => ({ address, name: d.pins[address].name, domain: parseAddress(address).domain, away: true }));
+    const named = (a) => Boolean(own(d.pins, a)) && typeof d.pins[a].name === 'string';
+    const domainOf = (a) => { try { return parseAddress(a).domain; } catch { return null; } };
+    const away = Object.keys(d.convs).filter((a) => talked(a) && !this.#left(a) && a !== this.me.address && domainOf(a)
+      && (named(a) || d.convs[a].some((m) => m && m.dir !== 'system')))
+      .map((address) => {
+        const domain = domainOf(address);
+        const o = domain !== this.me.domain && own(d.orgs, domain);
+        return { address, name: named(address) ? d.pins[address].name : address, domain, away: true, ...(o && o.off ? { awayOrg: true } : {}) };
+      });
     const people = [...d.people, ...gone, ...away].map((p) => {
       const conv = d.convs[p.address] || [];
       // Nothing that comes while someone is blocked, such as a line that they
@@ -2457,7 +2479,7 @@ export class Engine extends EventEmitter {
       return { address: p.address, name: p.name, org: orgName(p.domain), domain: p.domain, own: p.domain === this.me.domain,
         last: last ? (last.kind === 'file' ? '📎 ' + cleanFileName(last.file.name) : last.text) : '', lastOut: Boolean(last && last.dir === 'out'),
         lastAt: last ? last.at : 0, unread: this.#blocked(p.address) ? 0 : conv.filter((m) => m.dir === 'in' && !m.seen).length, blocked: this.#blocked(p.address),
-        left: p.left || 0, leftOn: p.left ? day(p.left) : '', away: Boolean(p.away) };
+        left: p.left || 0, leftOn: p.left ? day(p.left) : '', away: Boolean(p.away), awayOrg: Boolean(p.awayOrg) };
     });
     const convs = {};
     const now = this.#earliest();

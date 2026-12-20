@@ -72,8 +72,8 @@ function world() {
 }
 
 // app is an engine on dev's vault. Its server lists dev's organization, the
-// other one with the key in w.partnerKey (the other's own key by default),
-// and the people with w.certs(); the other organization's DNS record gives
+// other one with the key in w.partnerKey (the other's own key by default)
+// unless w.off, and the people with w.certs(); the other organization's DNS record gives
 // w.dnsKey (its own key by default; null fails). What it sends passes
 // w.answer, then reaches the app of who it is for, as from dev.
 function app(s, dev, other, certs) {
@@ -92,7 +92,7 @@ function app(s, dev, other, certs) {
         case '/api/v1/session/challenge': return { nonce: 'n' };
         case '/api/v1/session': return { token: 't' };
         case '/api/v1/contacts': return {
-          orgs: [{ domain: dev.org.domain, name: dev.org.name, key: dev.org.key }, { domain: other().domain, name: other().name, key: keyOf(other()) }],
+          orgs: [{ domain: dev.org.domain, name: dev.org.name, key: dev.org.key }, ...(w.off ? [] : [{ domain: other().domain, name: other().name, key: keyOf(other()) }])],
           people: w.certs().map((c) => ({ address: c.address, name: c.name, devices: [c] })),
           left: w.left, directory: 1, retention: 0,
         };
@@ -329,4 +329,67 @@ test('a certificate that does not read as one is dropped once the contacts were 
   await s.A.e.sendText(kamran, 'Still here.');
   await s.K.e.pollOnce();
   assert.equal(s.K.texts(aylin).at(-1), 'in: Still here.');
+});
+
+// row is how Aylin's app lists someone, or null.
+const row = (s, address) => {
+  const p = s.A.e.snapshot().people.find((x) => x.address === address);
+  return p ? { name: p.name, org: p.org, away: p.away, awayOrg: p.awayOrg, unread: p.unread } : null;
+};
+
+// C56, C37: a partner disconnected, paused for a key change, or no longer
+// letting Aylin write to it leaves its people out of her list; their
+// conversations stay, to be read, with unread messages, and say why.
+test('conversations with a partner no longer connected stay listed, say why, and come back as they were', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  await s.K.e.sendText(aylin, 'Did you see it?');
+  await s.A.e.pollOnce();
+  const before = s.A.texts(kamran);
+  assert.deepEqual(row(s, kamran), { name: 'Kamran Əliyev', org: 'Beta LLC', away: false, awayOrg: false, unread: 2 });
+
+  // Our server lists Beta no more, nor Kamran.
+  s.A.off = true;
+  s.A.certs = () => [s.aylin.cert];
+  await s.A.e.syncContacts();
+  assert.deepEqual(row(s, kamran), { name: 'Kamran Əliyev', org: 'Beta LLC', away: true, awayOrg: true, unread: 2 });
+  assert.deepEqual(s.A.texts(kamran), before);
+  assert.equal(s.A.e.vault.data.orgs['beta.example'].off, true);
+  assert.deepEqual(s.A.e.vault.data.people, []);
+  // Read here as anywhere.
+  await s.A.e.markRead(kamran);
+  assert.equal(row(s, kamran).unread, 0);
+
+  // Connected again, but Kamran is not chosen for Aylin: only he is away.
+  s.A.off = false;
+  await s.A.e.syncContacts();
+  assert.deepEqual(row(s, kamran), { name: 'Kamran Əliyev', org: 'Beta LLC', away: true, awayOrg: false, unread: 0 });
+  assert.equal(Object.hasOwn(s.A.e.vault.data.orgs['beta.example'], 'off'), false);
+
+  // Chosen again: listed, and written to.
+  s.A.certs = () => [s.aylin.cert, s.kamran.cert];
+  await s.A.e.syncContacts();
+  assert.deepEqual(row(s, kamran), { name: 'Kamran Əliyev', org: 'Beta LLC', away: false, awayOrg: false, unread: 0 });
+  await s.A.e.sendText(kamran, 'Back again.');
+  await s.K.e.pollOnce();
+  assert.equal(s.K.texts(aylin).at(-1), 'in: Back again.');
+});
+
+// A partner that set up its server again and does not list someone: what
+// confirmed their name went with the old key, so the conversation stays
+// under their address, until the new server lists them.
+test('a conversation stays listed under the address when a partner set up its server again without the person', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  s.rebuild();
+  s.A.certs = () => [s.aylin.cert];
+  await s.A.e.syncContacts();
+  assert.equal(Object.hasOwn(s.A.e.vault.data.pins, kamran), false);
+  assert.deepEqual(row(s, kamran), { name: kamran, org: 'Beta LLC', away: true, awayOrg: false, unread: 1 });
+  assert.deepEqual(s.A.texts(kamran).slice(0, 2), ['out: Salam, Kamran.', 'in: Salam, Aylin.']);
+  assert.match(s.A.conv(kamran).at(-1).text, REBUILT);
+
+  s.A.certs = () => [s.aylin.cert, s.kamran.cert];
+  await s.A.e.syncContacts();
+  assert.deepEqual(row(s, kamran), { name: 'Kamran Əliyev', org: 'Beta LLC', away: false, awayOrg: false, unread: 1 });
 });

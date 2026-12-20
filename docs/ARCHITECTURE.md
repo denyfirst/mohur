@@ -159,6 +159,18 @@ shows the rest as unread, in the list and in the window title. What is unread
 goes by the order messages came in, not by a clock: one that goes back makes
 no new message look read.
 
+Someone the list no longer has stays in it while the conversation with them
+holds a message, with what is unread, to be read but not written to: a person
+between devices after New device, one who left while the app did not hear of
+it, one a partner no longer lets this person write to, or anyone at a partner
+that was disconnected, paused for a changed key, or no longer lets this person
+write to it. The conversation says why, as far as the app can tell: a partner
+its server leaves out of the list is not connected with this organization, or
+does not let this person write to it; anyone else is not on the list now. They
+are named as last confirmed, or by their address once nothing confirms it, as
+after their organization set up its server again. A conversation of notices
+alone, such as a stranger's message that could not be opened, is not listed.
+
 ## Changed keys
 
 A partner's key change pauses the connection, or our request, until an admin
@@ -432,12 +444,19 @@ invite meanwhile is not removed, and the admin is told. For someone who joined:
   devices, which an older server simply skips. A server takes a partner's
   departure only for that partner's domain, checked against its pinned key, and
   at most 1,000 per directory. A partner never hears of someone it was not
-  shown.
+  shown. The server signs the departures of those 90 days once and keeps
+  them, newest first, until it records another or its clock goes back; each
+  contacts and directory read only picks from them, so its work does not grow
+  with every departure it ever recorded.
 - An app takes a departure only for an address it has a conversation or a pin
   for, checks the signature against the pinned organization key, adds a notice
   to the conversation if there is one, keeps it readable (the pinned device
   stays, so earlier messages still open) and refuses to send. The person is no
-  longer offered as a contact, even by a server that still lists them.
+  longer offered as a contact, even by a server that still lists them. A
+  device of theirs the app had not seen, which their organization certified
+  before they left, is taken for what they sent from it then, within the 31
+  days, and told of as any added device is; nothing is sent to it. One
+  certified later is refused.
 - After the 90 days, and for an app that missed the departure, servers still
   refuse keys, messages and files for that person with 410 and a plain answer:
   their own server says who left and when; a sending server says only that the

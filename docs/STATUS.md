@@ -324,6 +324,13 @@
   leaves no line and does not move up the list; a removed app passes nothing
   on and keeps only messages waiting, older ones too; and a change waiting to
   be passed on outlasts what the organization keeps.
+  People no longer listed, without servers, with real keys: a partner
+  disconnected or no longer letting this person write keeps its people's
+  conversations listed with their unread messages, says so, and once
+  connected again only someone not chosen stays apart; a partner that set up
+  its server again without someone keeps the conversation under the address;
+  a colleague whose departure was missed stays to be read; a stranger's
+  message that could not be opened adds no one to the list.
   Files without servers: a file going up or coming down holds up no message
   and nothing queued; someone blocked before is not uploaded to, someone
   blocked while it went up gets no message, an app that set its
@@ -546,10 +553,16 @@
   partner's own words are never shown. Someone between devices still counts
   as joined. A partner's departure is refused when it is forged, signed by
   another key, for another domain, for another address, has devices, or comes
-  past the bound. The app takes a departure only with a valid signature and a
+  past the bound. The server signs the departures once and reads and signs
+  them again only when one is recorded or its clock went back, and many
+  reading at once while people are removed each get a whole, signed list.
+  The app takes a departure only with a valid signature and a
   conversation or pin, adds a notice only where there is a conversation,
-  keeps earlier messages readable, refuses to send and refuses any other
-  device for that address, even when a server still lists them; a removed app
+  keeps earlier messages readable, refuses to send and refuses any
+  device for that address certified after they left, even when a server still
+  lists them; a goodbye from a computer the app had not seen, certified before
+  they left, opens within 31 days, with a line that they added a device, and
+  nothing is sent back; a removed app
   writes nothing and stays stopped when opened again.
   Retention: nothing is deleted until an admin chooses; only an admin can
   read or choose, only the times offered and both choices together are
