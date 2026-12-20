@@ -237,13 +237,21 @@ of one.
 
 A person removes any of their devices from any of them, that one included,
 and the admin can remove one with Remove under it on the People page
-(`POST /admin/api/people/devices/remove`). The last device stays: that takes
-New device, which removes them all and makes a new invite in the same change. Until the
-person joins again, colleagues and partners keep their conversations with them, to read,
-and nothing can be sent. A removed device is signed out
-at once. Its waiting mail and an unused code it showed are dropped, and its
-number is never given again. Apps here and partners are told to read the
-directory again, and stop encrypting to it.
+(`POST /admin/api/people/devices/remove`). The app signs the person's address,
+its own number and the number to remove with its sign-in key
+(`mohur/remove/v1`), and the server checks that against the device's
+certificate, so someone who only got hold of a session removes nothing. The
+signature needs no time: a number is never given again, so it can do nothing
+a second time. It goes in the `Mohur-Signature` header, which a server from
+before it passes over; an app that sends none is told to update.
+
+The last device stays: that takes New device, which removes them all and
+makes a new invite in the same change. Until the person joins again,
+colleagues and partners keep their conversations with them, to read, and
+nothing can be sent. A removed device is signed out at once. Its waiting mail
+and an unused code it showed are dropped, and its number is never given
+again. Apps here and partners are told to read the directory again, and stop
+encrypting to it.
 
 Numbers run from 1 to 127, the range the Signal library in the apps takes,
 and are never given twice, a restore included (see Backups). Someone who used
@@ -256,6 +264,19 @@ When a removed device next signs in with its key, the server answers 410 with
 `erase`: its app deletes what it holds and says the device was removed, and
 when. This happens whatever the organization chose for people who leave, as a
 removed device is lost, stolen or replaced.
+
+When another of the person's devices removed it, the one that did may be the
+stolen one, and the server cannot tell which is. So the answer also has
+`held`, with a number of days, seven, and words that name the device that did
+it and ask the person to tell their admin. The app then deletes its keys and
+what waited to go out at once, hides the conversations from its window, and
+deletes them after those days, also when they were set aside to join again.
+If it joins the same organization again before that, they come back, as below.
+An app from before this reads only `erase`. A device that the admin removed,
+alone or with New device, or that removed itself, holds nothing. The server
+keeps which device did it and both names until the person leaves, and the
+People page shows the last five under the person's devices for 30 days, so
+the admin can ask them.
 
 A person or a device number the server does not know at all, as after a
 restore from a copy made before they joined, gets 401 with `code: "unknown"`.
@@ -596,6 +617,7 @@ build the same bytes; there is no JSON canonicalization.
 | `mohur/session/v1` | domain, address, device id, nonce | device auth key |
 | `mohur/left/v1` | address, name, day left (Unix seconds) | organization key |
 | `mohur/link/v1` | link id, address, new device's name, identity key, auth key | approving device's auth key |
+| `mohur/remove/v1` | address, number of the device that removes, number of the device removed | the removing device's auth key |
 
 An app signs in by signing a challenge that keeps nothing on the server: its
 expiry, random bytes, and an HMAC over them, the person and the device, with

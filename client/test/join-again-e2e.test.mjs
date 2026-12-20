@@ -297,3 +297,45 @@ test('a removed app joins another organization only with nothing from before', a
   assert.deepEqual(Object.keys(d.pins), ['leylah@alpha.again.test']);
   assert.equal(d.left, undefined);
 });
+
+// The attack of S14: a stolen computer removes the person's other one. The
+// conversations there are hidden, not lost, and come back once the admin
+// gives a new invite, which also ends the stolen one.
+test('a computer that a stolen one removed gets its conversations back with a new invite', async () => {
+  const stolen = await engine('stolen');
+  await joinAs(stolen, 'alpha.again.test', 'sevda', 'Sevda Əliyeva', []);
+  const desk = await engine('desk');
+  const { code } = await stolen.showCode();
+  await desk.askToAdd(code);
+  await stolen.codeAnswered();
+  await stolen.approveCode();
+  await desk.addedYet();
+  await desk.syncContacts();
+  const rena = await engine('rena');
+  await joinAs(rena, 'alpha.again.test', 'rena', 'Rəna Hüseynova', []);
+  await rena.sendText('sevda@alpha.again.test', 'kept through it all');
+  await desk.pollOnce();
+  assert.deepEqual(texts(desk, 'rena@alpha.again.test'), ['kept through it all']);
+
+  await stolen.removeDevice(desk.me.device);
+  await assert.rejects(desk.pollOnce(), (e) => e.status === 410);
+  assert.match(desk.snapshot().removed, /from another of your computers, stolen\. /);
+  assert.deepEqual(desk.snapshot().convs, {});
+  assert.ok(desk.snapshot().held > Date.now());
+  const person = (await adminCall('alpha.again.test', 'people')).find((p) => p.username === 'sevda');
+  assert.deepEqual(person.removed.map((r) => [r.label, r.by]), [['desk', 'stolen']]);
+
+  const { invite } = await adminCall('alpha.again.test', 'people/reset', { username: 'sevda' });
+  await desk.joinAgain();
+  await desk.join(invite);
+  await desk.syncContacts();
+  assert.deepEqual(texts(desk, 'rena@alpha.again.test'), ['kept through it all']);
+  await rena.syncContacts();
+  await rena.sendText('sevda@alpha.again.test', 'welcome back');
+  await desk.pollOnce();
+  assert.equal(texts(desk, 'rena@alpha.again.test').at(-1), 'welcome back');
+  // The stolen one is told by the admin's hand, and deletes everything.
+  await assert.rejects(stolen.pollOnce(), (e) => e.status === 410);
+  assert.equal(stolen.snapshot().held, 0);
+  assert.equal(stolen.vault.data.held, undefined);
+});

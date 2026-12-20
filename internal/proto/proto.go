@@ -27,6 +27,9 @@ const (
 	// ContextLink signs a person's approval of a device they add, with the
 	// sign-in key of the device that approves it.
 	ContextLink = "mohur/link/v1"
+	// ContextRemove signs that one of a person's devices removes one of them,
+	// with the sign-in key of the device that does.
+	ContextRemove = "mohur/remove/v1"
 	// ContextFed signs federation requests. It became v2 with several devices
 	// per person, so a server from before them cannot check a newer server's
 	// requests and refuses them, instead of reading only one device of each

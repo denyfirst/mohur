@@ -220,7 +220,8 @@ test('another computer added is told of on the person\'s other one, and in the p
   await nigar.sendText(AYLIN, 'to all three');
   assert.deepEqual(devicesOf(nigar, AYLIN), [1, 2, 3]);
 
-  // Removed, the third computer stops at once and deletes what it holds.
+  // Removed from another of hers, the third computer stops at once and hides
+  // what it holds.
   await kamran.sendText(AYLIN, 'all three');
   await third.pollOnce();
   assert.deepEqual(texts(third, KAMRAN), ['in:all three']);
@@ -228,7 +229,8 @@ test('another computer added is told of on the person\'s other one, and in the p
   assert.deepEqual(laptop.snapshot().added, [], 'the notice outlived the device');
   await assert.rejects(third.pollOnce(), (e) => e instanceof HttpError && e.status === 410);
   const gone = third.snapshot();
-  assert.match(gone.removed, /^This computer was removed from your Mohur account on \d+ \w+ \d{4}\./);
+  assert.match(gone.removed, /^This computer was removed from your Mohur account on \d+ \w+ \d{4}, from another of your computers, LAPTOP\. .*tell your admin/);
+  assert.ok(gone.held > Date.now() + 6 * 24 * 60 * 60 * 1000);
   assert.deepEqual(gone.convs, {});
   assert.deepEqual(gone.people, []);
   await assert.rejects(third.sendText(KAMRAN, 'still here?'), /removed from your Mohur account/);
@@ -285,7 +287,9 @@ test('a code works once, only for this organization, and nothing is added withou
 
 test('a computer removes itself and deletes what it holds; the last one stays', async () => {
   await desktop.removeDevice(2);
-  assert.match(desktop.snapshot().removed, /^This computer was removed from your Mohur account/);
+  assert.match(desktop.snapshot().removed, /^This computer was removed from your Mohur account on \d+ \w+ \d{4}\. .*it deleted your conversations/);
+  assert.equal(desktop.snapshot().held, 0);
+  assert.equal(desktop.vault.data.held, undefined);
   assert.deepEqual(desktop.snapshot().convs, {});
   await assert.rejects(laptop.removeDevice(1), /This is your only device, so it stays/);
   await laptop.syncContacts();

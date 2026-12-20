@@ -155,6 +155,19 @@ the design could have. Leaving it out also keeps the protocol as it is.
 - The next time it contacts the server, it is told, and it deletes its keys and
   conversations. A removed device is lost, stolen or replaced, so this happens
   every time, whatever the organization chose for people who leave.
+- Since 20 December 2026, removing one is signed with the removing device's
+  sign-in key, and a device that another of the person's devices removed hides
+  its conversations for seven days before it deletes them. Either of the two
+  could be the stolen one. If the stolen one removes the others, the person is
+  told on them which device did it, the admin sees it, and New device with
+  Join again brings everything back; before, the conversations were lost.
+  The cost is that a stolen device the owner removed holds the conversations,
+  hidden, for those days, where someone who takes its files apart could find
+  them. They could before too, by keeping it offline. When the admin removes
+  it, it deletes everything at once, and the app says so before removing one.
+  Considered and not taken: that a device cannot remove one added before it. A
+  person whose older laptop is stolen could then no longer sign it out
+  themselves, which is when it matters most.
 - Partners stop encrypting to it once the directory no longer lists it. They
   get no notice: fewer devices take nothing from anyone.
 - Removing someone's last device works like New device. It needs the admin.
@@ -258,6 +271,9 @@ Each part has success, refusal, malformed-input and abuse tests, and sabotage.
 
   In both cases partners see the new-device notice. This is today's model:
   the organization vouches for its people.
+- **A stolen device that is unlocked can remove the others first.** It then
+  gets the person's new mail until the admin presses New device. Their other
+  computers say what happened and lose nothing meanwhile.
 - **Keys are as safe as the computer's user account.** Anyone who can sign in
   as that Windows user can copy them. Disk encryption and a good password
   matter.

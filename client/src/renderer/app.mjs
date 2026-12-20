@@ -133,7 +133,12 @@ async function refresh() {
     // Joining again: the conversations set aside come back with the same
     // organization, and the person can go back to reading them.
     $('kept').hidden = !snap.kept;
-    if (snap.kept) $('kept-text').textContent = `Your conversations from ${snap.kept.org} are set aside. They come back when you join ${snap.kept.org} again.`;
+    if (snap.kept) {
+      $('kept-text').textContent = snap.kept.empty ? `This computer was part of ${snap.kept.org}. No conversations are left on it.`
+        : snap.kept.until ? `Your conversations from ${snap.kept.org} are hidden. They come back if you join ${snap.kept.org} again by ${longDay(snap.kept.until)}; after that they are deleted.`
+        : `Your conversations from ${snap.kept.org} are set aside. They come back when you join ${snap.kept.org} again.`;
+      $('kept-back').textContent = snap.kept.until || snap.kept.empty ? 'Back' : 'Back to them';
+    }
     showJoin(snap.linking ? 'wait' : joinView === 'wait' ? 'link' : joinView);
     return;
   }
@@ -157,7 +162,9 @@ async function refresh() {
   $('update-bar').hidden = !outdated || removed || unknown;
   $('update-text').textContent = snap.outdated || '';
   $('removed-bar').hidden = !removed && !unknown;
-  $('removed-text').textContent = snap.removed || snap.unknown || '';
+  $('removed-text').textContent = snap.held
+    ? `${snap.removed} Your conversations on this computer are hidden. They come back if you join again here by ${longDay(snap.held)}; after that they are deleted.`
+    : snap.removed || snap.unknown || '';
   // A removed or unknown app has no devices to look at.
   $('devices').hidden = removed || unknown;
   if ((removed || unknown) && $('devices-dialog').open) $('devices-dialog').close();
@@ -252,7 +259,8 @@ function drawConversation(scroll) {
     // A removed app can only show what it kept, if anything.
     const empty = $('conv-empty');
     empty.querySelector('.title').textContent = !snap.removed ? 'Choose someone to write to.'
-      : snap.people.length ? 'Choose a conversation to read.' : 'No conversations are kept on this computer.';
+      : snap.people.length ? 'Choose a conversation to read.'
+      : snap.held ? 'Your conversations are hidden.' : 'No conversations are kept on this computer.';
     empty.querySelector('.sub-text').textContent = snap.removed ? 'This app can no longer send or receive messages.' : 'Everyone in the list is verified by their organization.';
     empty.querySelector('use').setAttribute('href', snap.removed ? '#i-left' : '#i-verified');
   }
@@ -595,7 +603,7 @@ function askRemove(d) {
   $('remove-title').textContent = d.this ? 'Remove this computer?' : `Remove ${d.label}?`;
   $('remove-text').textContent = d.this
     ? 'Mohur on this computer deletes your keys and conversations at once. Your other devices keep theirs, and you can add this computer again later with a new code.'
-    : `${d.label} is signed out at once and gets no more messages. The next time it connects, it deletes your keys and conversations on it.`;
+    : `${d.label} is signed out at once and gets no more messages. The next time it connects, it deletes your keys on it and hides your conversations, and deletes them after 7 days. If your admin removes it instead, it deletes everything at once.`;
   $('remove-yes').textContent = d.this ? 'Remove this computer' : `Remove ${d.label}`;
   say('remove-notice', '');
   pane('remove');
@@ -802,7 +810,11 @@ function wire() {
   m.onLink(checkCode);
   // Joining again sets the conversations aside; the person confirms first.
   $('join-again').addEventListener('click', () => {
-    $('again-kept').textContent = `Your conversations stay on this computer, set aside until you have joined ${snap.me.org} again. Messages still waiting to go out are not sent.`;
+    $('again-kept').textContent = snap.held
+      ? `Your conversations stay hidden on this computer until ${longDay(snap.held)}, and come back once you have joined ${snap.me.org} again. Your admin gives you a new invite, or another of your computers shows a code.`
+      : Object.values(snap.convs).some((c) => c.length)
+        ? `Your conversations stay on this computer, set aside until you have joined ${snap.me.org} again. Messages still waiting to go out are not sent.`
+        : 'No conversations are left on this computer to bring back.';
     $('again-dialog').showModal();
   });
   $('again-cancel').addEventListener('click', () => $('again-dialog').close());

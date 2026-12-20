@@ -839,4 +839,6 @@ fieldset.keep-choice .hint { margin: 12px 0 0; }
 .device-who strong { margin-right: 8px; font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
 .device-facts { color: var(--ink-faint); }
 .device-facts .old-app { color: var(--warn); font-weight: 600; }
+.device-lines .device-removed { padding: 6px 0; }
+.device-lines .device-removed strong { font-weight: 600; color: var(--ink-faint); }
 .device-lines .link-button { min-height: 28px; font-size: 13.5px; }

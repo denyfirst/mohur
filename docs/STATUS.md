@@ -95,8 +95,10 @@
   sender's other devices, with its file; reads and blocks pass between a
   person's devices; a computer added to one's account shows as a notice on
   the other devices, with **Remove it**, and partners see one line that a device was
-  added; a removed computer deletes its keys and conversations. A new
-  computer starts empty.
+  added; a removed computer deletes its keys and conversations. One that
+  another of the person's computers removed, which may be a stolen one,
+  hides the conversations for 7 days first, says which did it, and gets them
+  back if it joins again. A new computer starts empty.
 - **Tests**: Go end-to-end tests run three organizations over real TLS and DNS
   and check refusals: an unconnected organization, a replayed or altered
   request, an old request, a forged device certificate, a sender outside the
@@ -401,6 +403,11 @@
   a device no longer listed is dropped. A removed device is signed out at
   once, loses its mail and is told to delete, by the person, by itself or by
   the admin, and still after its person left; numbers are never given again.
+  Removing one takes a signature with the device's own key: none, another
+  device's or person's, or one for another number or use is refused, and two
+  devices that remove each other at once leave one. A device another one
+  removed is told which, the admin sees it for 30 days, and a restore keeps
+  it.
   An older partner is told to update and mail for it waits. The sign-in day
   is kept as the day only, and a second sign-in that day writes nothing. A
   first message to someone at a partner that cannot give keys now, because

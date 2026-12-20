@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { domainToASCII } from 'node:url';
 import * as Signal from '@signalapp/libsignal-client';
-import { b64, unb64, sign, ContextSession, ContextLink, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber } from './proto.mjs';
+import { b64, unb64, sign, ContextSession, ContextLink, ContextRemove, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber } from './proto.mjs';
 import { HttpError, Unreachable } from './net.mjs';
 import { cleanFileName } from './files.mjs';
 import { applyReceipt, batches, MAX_IDS } from './receipts.mjs';
@@ -43,6 +43,9 @@ const REPORT_REASONS = ['spam', 'abuse', 'illegal', 'other'];
 // limit. Anything else from a server is ignored.
 const RETENTION_DAYS = [0, 365, 180, 90, 30, 7];
 const DAY = 24 * 60 * 60 * 1000;
+// MAX_HELD_DAYS bounds how long a server may have a removed app hold what it
+// hides (S14).
+const MAX_HELD_DAYS = 30;
 // The signed prekey and its post-quantum partner are replaced every week. A
 // replaced pair is kept while a message can still name it: a sender uses a
 // session nobody answered for at most 30 days (libsignal's limit), the
@@ -126,6 +129,20 @@ function readCode(text, wrong) {
   const domain = m ? domainToASCII(m[1].toLowerCase()) : '';
   if (!domainOK(domain)) throw new Error(wrong);
   return { domain, code: m[2].replace(/[\s-]/g, '').toUpperCase() };
+}
+
+// emptied reports whether what an app set aside to join again has no
+// conversation to bring back or to delete.
+function emptied(k) {
+  return !Object.values((k.held || k).convs || {}).some((c) => c.length);
+}
+
+// heldOf reads for how many days, and with which words, a server says this
+// computer holds what it has after another of the person's removed it. Null
+// when it says nothing of the kind: then everything goes at once.
+function heldOf(h) {
+  if (!h || !Number.isInteger(h.days) || h.days < 1 || h.days > MAX_HELD_DAYS || typeof h.text !== 'string' || !h.text || h.text.length > 1000) return null;
+  return { days: h.days, text: h.text };
 }
 
 // deviceName is a computer's name as the window may show it: without control,
@@ -332,7 +349,7 @@ export class Engine extends EventEmitter {
     const k = this.vault.data && this.vault.data.kept;
     if (!k || !k.me) return {};
     const kept = { org: k.me.orgName, domain: k.me.domain };
-    if (doc.domain !== k.me.domain) return { kept, keptFate: 'other' };
+    if (doc.domain !== k.me.domain) return emptied(k) ? {} : { kept, keptFate: 'other' };
     return { kept, keptFate: doc.key === k.me.orgKey ? 'same' : 'new-key' };
   }
 
@@ -449,9 +466,12 @@ export class Engine extends EventEmitter {
   // sessions and what waited to go out stay behind; those messages show as
   // not sent. Another organization gets nothing.
   #takeBack(d) {
-    const k = d.kept;
-    if (!k || !k.me || k.me.domain !== d.me.domain) return;
-    const sameKey = k.me.orgKey === d.me.orgKey;
+    const was = d.kept;
+    if (!was || !was.me || was.me.domain !== d.me.domain) return;
+    if (was.held && Date.now() >= was.held.until) return;
+    const sameKey = was.me.orgKey === d.me.orgKey;
+    // What another of the person's computers made this one hide is in held.
+    const k = was.held || was;
     const convs = k.convs || {};
     for (const conv of Object.values(convs)) {
       for (const m of conv) if (m.dir === 'out' && (m.status === 'sending' || m.status === 'waiting')) m.status = 'failed';
@@ -463,7 +483,7 @@ export class Engine extends EventEmitter {
     if (k.blocked) d.blocked = k.blocked;
     if (RETENTION_DAYS.includes(k.retention)) d.retention = k.retention;
     for (const [address, pin] of Object.entries(k.pins || {})) {
-      if (address === k.me.address || Object.hasOwn(d.pins, address)) continue;
+      if (address === was.me.address || Object.hasOwn(d.pins, address)) continue;
       let domain;
       try { ({ domain } = parseAddress(address)); } catch { continue; }
       if (domain === d.me.domain && !sameKey) continue;
@@ -539,9 +559,12 @@ export class Engine extends EventEmitter {
       // The server says this device was removed only once the device proved
       // its key. The app stops for good; the conversations stay readable.
       if (e instanceof HttpError && e.status === 410) {
-        // The organization may have chosen that this app deletes what it holds.
-        if (e.body.erase === true) this.#erase();
-        this.vault.data.removed = { text: e.message, at: Date.now() };
+        // The organization may have chosen that this app deletes what it
+        // holds. Removed by another of the person's computers, which may be
+        // a stolen one, it hides the conversations first (S14).
+        const held = e.body.erase === true ? heldOf(e.body.held) : null;
+        if (e.body.erase === true) this.#erase(held ? held.days : 0);
+        this.vault.data.removed = { text: held ? held.text : e.message, at: Date.now() };
         this.running = false;
         await this.vault.save();
         this.changed();
@@ -728,9 +751,13 @@ export class Engine extends EventEmitter {
 
   // #erase deletes what this app holds, as a removed person's organization
   // chose: conversations, contacts and keys. Only who it was stays, to say
-  // what happened.
-  #erase() {
+  // what happened. With days, what joining again would bring back is held for
+  // that long: nothing shows it, and #prune deletes it then. The keys and
+  // what waited to go out go at once either way.
+  #erase(days = 0) {
     const d = this.vault.data;
+    const held = days ? { held: { until: Date.now() + days * DAY, convs: d.convs, read: d.read, readFrom: d.readFrom, left: d.left, blocked: d.blocked,
+      retention: d.retention, pins: d.pins, orgs: d.orgs } } : {};
     const me = d.me;
     const own = d.orgs[me.domain];
     this.vault.data = {
@@ -744,14 +771,30 @@ export class Engine extends EventEmitter {
       read: {},
       outbox: [],
       notices: [],
+      ...held,
     };
   }
 
   // #prune deletes messages older than the organization lets its apps keep
-  // them, by when they reached this computer, with anything still waiting to
-  // go out. It reports whether anything went.
+  // them, and what is held, once its days are over. It looks into what is set
+  // aside to join again too. It reports whether anything went.
   #prune(now = Date.now()) {
+    let gone = false;
     const d = this.vault.data;
+    for (const at of [d, d && d.kept]) {
+      if (!at) continue;
+      if (at.held && now >= at.held.until) {
+        delete at.held;
+        gone = true;
+      }
+      for (const part of [at, at.held]) if (part && this.#pruneOld(part, now)) gone = true;
+    }
+    return gone;
+  }
+
+  // #pruneOld deletes the messages in d that are older than its retention, by
+  // when they reached this computer, with anything still waiting to go out.
+  #pruneOld(d, now) {
     if (!RETENTION_DAYS.includes(d.retention) || d.retention === 0) return false;
     const cutoff = now - d.retention * DAY;
     let gone = false;
@@ -761,8 +804,8 @@ export class Engine extends EventEmitter {
       gone = true;
       if (kept.length) d.convs[address] = kept; else delete d.convs[address];
     }
-    const outbox = d.outbox.filter((item) => typeof item.payload.at !== 'number' || item.payload.at >= cutoff);
-    if (outbox.length !== d.outbox.length) { d.outbox = outbox; gone = true; }
+    const outbox = (d.outbox || []).filter((item) => typeof item.payload.at !== 'number' || item.payload.at >= cutoff);
+    if (d.outbox && outbox.length !== d.outbox.length) { d.outbox = outbox; gone = true; }
     return gone;
   }
 
@@ -827,7 +870,8 @@ export class Engine extends EventEmitter {
     const keep = new Set();
     // Conversations set aside to join again keep their copies too.
     const d = this.vault.data || {};
-    for (const convs of [d.convs, d.kept && d.kept.convs]) {
+    const kept = d.kept || {};
+    for (const convs of [d.convs, d.held && d.held.convs, kept.convs, kept.held && kept.held.convs]) {
       for (const conv of Object.values(convs || {})) {
         for (const m of conv) if (m.dir === 'out' && this.#saveable(m)) keep.add(m.id);
       }
@@ -1958,12 +2002,16 @@ export class Engine extends EventEmitter {
     };
   }
 
-  // removeDevice removes one of this person's devices. It is signed out at
-  // once, and deletes what it holds when it next reaches the server; this
-  // computer, removed from here, does so at once.
+  // removeDevice removes one of this person's devices, signed with this
+  // computer's sign-in key. It is signed out at once. When it next reaches
+  // the server it deletes its keys and hides the conversations, and deletes
+  // them some days later; this computer, removed from here, deletes
+  // everything at once.
   async removeDevice(id) {
     if (!Number.isInteger(id) || id < 1) throw new Error('Choose a device.');
-    await this.api('POST', '/api/v1/devices/remove', { body: { device: id } });
+    const key = crypto.createPrivateKey({ key: unb64(this.me.auth), format: 'der', type: 'pkcs8' });
+    const sig = sign(key, ContextRemove, this.me.address, String(this.me.device), String(id));
+    await this.api('POST', '/api/v1/devices/remove', { body: { device: id }, sig });
     if (id === this.me.device) {
       this.token = null;
       await this.serial(() => this.signIn().catch(() => {}));
@@ -1991,7 +2039,8 @@ export class Engine extends EventEmitter {
       // joining again says whose conversations it set aside.
       const d = this.vault.data;
       const p = d && d.pending;
-      const kept = d && d.kept && d.kept.me ? { kept: { org: d.kept.me.orgName, domain: d.kept.me.domain } } : {};
+      const k = d && d.kept;
+      const kept = k && k.me ? { kept: { org: k.me.orgName, domain: k.me.domain, ...(emptied(k) ? { empty: true } : k.held ? { until: k.held.until } : {}) } } : {};
       if (!p || !p.link) return { joined: false, ...kept };
       const { keptFate } = this.#againstKept({ domain: p.domain, key: p.orgKey });
       return { joined: false, ...kept, linking: { org: p.orgName, domain: p.domain, number: linkNumber(p.link, p.identityKey, p.authKey),
@@ -2026,6 +2075,9 @@ export class Engine extends EventEmitter {
     }
     return {
       joined: true, online: Boolean(this.online), outdated: this.outdated, removed: d.removed ? d.removed.text : '',
+      // Until when conversations another of the person's computers made this
+      // one hide are held; zero when none are.
+      held: d.removed && d.held && !emptied(d) ? d.held.until : 0,
       unknown: d.unknown ? d.unknown.text : '',
       retention: RETENTION_DAYS.includes(d.retention) ? d.retention : 0,
       me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain, device: this.me.device },

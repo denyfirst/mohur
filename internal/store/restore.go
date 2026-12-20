@@ -313,11 +313,13 @@ func keepRemovals(tx *bolt.Tx, old *replaced, now int64, r *Restored) error {
 				continue
 			}
 			// Removed since, alone or with a New device.
-			at := now
 			if g := o.Gone(d.ID); g != nil && g.Removed > 0 {
-				at = g.Removed
+				p.remove(d.ID, g.Removed, 0)
+				last := &p.Removed[len(p.Removed)-1]
+				last.By, last.Label, last.ByLabel = g.By, g.Label, g.ByLabel
+			} else {
+				p.remove(d.ID, now, 0)
 			}
-			p.remove(d.ID, at)
 			if err := dropQueued(tx, p.Username, func(e proto.Envelope) bool { return e.ToDevice == d.ID }); err != nil {
 				return err
 			}

@@ -53,13 +53,18 @@ func (p *Person) Gone(id uint32) *GoneDevice {
 	return nil
 }
 
-// remove takes one device from the person and records it as removed now.
-func (p *Person) remove(id uint32, now int64) {
+// remove takes one device from the person and records it as removed now, by
+// the person's device by, or by the admin when that is zero.
+func (p *Person) remove(id uint32, now int64, by uint32) {
 	for i, d := range p.Devices {
 		if d.ID != id {
 			continue
 		}
-		p.Removed = append(p.Removed, GoneDevice{ID: d.ID, AuthKey: d.Cert.AuthKey, Removed: now})
+		g := GoneDevice{ID: d.ID, AuthKey: d.Cert.AuthKey, Removed: now}
+		if other := p.Device(by); other != nil && by != id {
+			g.By, g.Label, g.ByLabel = by, d.Label, other.Label
+		}
+		p.Removed = append(p.Removed, g)
 		if len(p.Removed) > MaxRemoved {
 			p.Removed = p.Removed[len(p.Removed)-MaxRemoved:]
 		}
@@ -479,7 +484,7 @@ func (s *Store) ResetDevice(username string) (string, Person, error) {
 			return ErrNoNumbers
 		}
 		for len(p.Devices) > 0 {
-			p.remove(p.Devices[0].ID, now)
+			p.remove(p.Devices[0].ID, now, 0)
 		}
 		p.State = Invited
 		if q := tx.Bucket(bucketQueue); q.Bucket([]byte(username)) != nil {
@@ -506,18 +511,22 @@ var ErrLastDevice = errors.New("the person's last device")
 // RemoveDevice takes one device from an active person who has another. It can
 // no longer sign in, its waiting mail is dropped, and so is a code it showed
 // that no device used yet. Its number is never given again, and it is told it
-// was removed when it next signs in.
-func (s *Store) RemoveDevice(username string, id uint32) error {
+// was removed when it next signs in. by is the person's device that removes
+// it, which must still be theirs (ErrRefused), or zero for the admin.
+func (s *Store) RemoveDevice(username string, id, by uint32) error {
 	now := s.now().Unix()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
 		if err != nil || p.State != Active || p.Device(id) == nil {
 			return ErrNotFound
 		}
+		if by != 0 && p.Device(by) == nil {
+			return ErrRefused
+		}
 		if len(p.Devices) == 1 {
 			return ErrLastDevice
 		}
-		p.remove(id, now)
+		p.remove(id, now, by)
 		if err := dropQueued(tx, username, func(e proto.Envelope) bool { return e.ToDevice == id }); err != nil {
 			return err
 		}

@@ -43,6 +43,14 @@ type GoneDevice struct {
 	// deletes what it holds, whatever the organization chose for people who
 	// leave.
 	Removed int64 `json:"removed,omitempty"`
+	// By is the other device of the person that removed this one; zero when
+	// the admin did, or the device itself. A stolen device can do it too, so
+	// the removed one hides what it holds for a while before it deletes it.
+	By uint32 `json:"by,omitempty"`
+	// Label and ByLabel are the names the two had, for the admin and for the
+	// removed one. They are kept only with By, and go when the person leaves.
+	Label   string `json:"label,omitempty"`
+	ByLabel string `json:"byLabel,omitempty"`
 }
 
 // UnmarshalJSON also reads a departure recorded before several devices, which
@@ -130,7 +138,10 @@ func departureOf(tx *bolt.Tx, p Person, by string, now int64) (Departure, error)
 	d := Departure{Username: p.Username, Name: p.Name, Left: now, By: by, Partners: []string{}, Erase: retentionIn(tx).EraseOnRemoval}
 	// Devices removed before stay told; others know them by the name on
 	// their newest certificate.
-	d.Devices = append(d.Devices, p.Removed...)
+	for _, g := range p.Removed {
+		g.Label, g.ByLabel = "", ""
+		d.Devices = append(d.Devices, g)
+	}
 	for _, x := range p.Devices {
 		d.Name = x.Cert.Name
 		d.Devices = append(d.Devices, GoneDevice{ID: x.ID, AuthKey: x.Cert.AuthKey})

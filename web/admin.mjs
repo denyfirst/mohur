@@ -639,7 +639,8 @@ function shortDay(unix) {
 
 // deviceLines lists a person's devices: which device added each and when,
 // the app on it and the day it last signed in, and Remove on any but the
-// last.
+// last. Below them are devices that another of the person's removed lately,
+// as a stolen one could do that.
 function deviceLines(p, oldestApp) {
   const byId = new Map(p.devices.map((d) => [d.id, d]));
   return el('ul', { class: 'device-lines', 'aria-label': `${p.name}'s devices` }, ...p.devices.map((d) => {
@@ -653,7 +654,8 @@ function deviceLines(p, oldestApp) {
       ? el('button', { type: 'button', class: 'link-button', 'aria-label': `Remove ${d.label} from ${p.name}'s devices`, onclick: () => removeDevice(p, d) }, 'Remove')
       : null;
     return el('li', {}, glyph('i-device'), el('span', { class: 'device-who' }, el('strong', {}, d.label), facts), remove);
-  }));
+  }), ...(p.removed || []).map((g) => el('li', { class: 'device-removed' }, glyph('i-device'), el('span', { class: 'device-who' }, el('strong', {}, g.label),
+    el('span', { class: 'device-facts' }, `removed on ${shortDay(g.at)} from ${g.by}${g.byGone ? ', which was removed since' : `. If ${p.name} did not do that, ${g.by} may be stolen: choose New device.`}`)))));
 }
 
 async function people() {

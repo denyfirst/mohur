@@ -473,12 +473,12 @@ func TestRemovingADevice(t *testing.T) {
 	local, partner := nigar.directoryNow(), kamran.directoryNow()
 
 	// Only one's own devices, in shape.
-	nigar.call("POST", "/api/v1/devices/remove", map[string]any{"device": laptop.id}, nil, 404)
-	aylin.call("POST", "/api/v1/devices/remove", map[string]any{"device": desk.id + 7}, nil, 404)
+	nigar.remove(laptop.id, 404)
+	aylin.remove(desk.id+7, 404)
 	aylin.call("POST", "/api/v1/devices/remove", map[string]any{"device": "two"}, nil, 400)
 	aylin.call("POST", "/api/v1/devices/remove", map[string]any{"device": laptop.id, "user": "nigar"}, nil, 400)
 
-	aylin.call("POST", "/api/v1/devices/remove", map[string]any{"device": laptop.id}, nil, 200)
+	aylin.remove(laptop.id, 200)
 	laptop.call("GET", "/api/v1/contacts", nil, nil, 401)
 	status, a := laptop.signInAnswer()
 	if status != 410 || !a.Erase || !strings.HasPrefix(a.Error, "This computer was removed from your Mohur account on ") {
@@ -510,13 +510,13 @@ func TestRemovingADevice(t *testing.T) {
 	}
 
 	// "Remove this computer".
-	desk.call("POST", "/api/v1/devices/remove", map[string]any{"device": desk.id}, nil, 200)
+	desk.remove(desk.id, 200)
 	desk.call("GET", "/api/v1/inbox", nil, nil, 401)
 	if status, a := desk.signInAnswer(); status != 410 || !a.Erase {
 		t.Fatalf("the desk signing in: %d %+v", status, a)
 	}
 	// The last one stays.
-	aylin.call("POST", "/api/v1/devices/remove", map[string]any{"device": aylin.id}, nil, 409)
+	aylin.remove(aylin.id, 409)
 
 	// The admin removes one, never the last.
 	spare := aylin.addDevice()
