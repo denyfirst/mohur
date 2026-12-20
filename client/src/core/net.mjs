@@ -50,7 +50,8 @@ export class Net {
   // a Buffer. The answer is parsed as JSON unless raw is set. app is the app's
   // version, given only to the person's own server when joining and signing in.
   // sig is a signature with this computer's sign-in key over what it asks.
-  request(method, url, { body, token, app, sig, raw = false, timeout = 30000, limit = 64 << 20 } = {}) {
+  // dated hears the time the server gave with its answer, whatever that is.
+  request(method, url, { body, token, app, sig, dated, raw = false, timeout = 30000, limit = 64 << 20 } = {}) {
     return new Promise((resolve, reject) => {
       const u = new URL(url);
       if (u.protocol !== 'https:') return reject(new Error('HTTPS only'));
@@ -68,6 +69,8 @@ export class Net {
       if (app) headers['Mohur-App'] = app;
       if (sig) headers['Mohur-Signature'] = sig;
       const req = https.request(u, { method, headers, agent: this.agent, lookup: this.lookup, timeout }, (res) => {
+        const date = Date.parse(res.headers.date);
+        if (dated && Number.isFinite(date)) dated(date);
         const chunks = [];
         let size = 0;
         res.on('data', (c) => {

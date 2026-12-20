@@ -111,7 +111,7 @@ function app() {
     },
   };
   const vault = { data, save: async () => { w.saved.push(structuredClone(vault.data)); } };
-  w.e = new Engine(vault, net, { appVersion: '0.2.0', log: (s) => w.logged.push(s), clock: () => w.now });
+  w.e = new Engine(vault, net, { appVersion: '0.2.0', log: (s) => w.logged.push(s), clock: () => w.now, ticks: () => w.now });
   w.s = data.signal;
   // kept lists the one-time prekeys the app keeps, as last saved too.
   w.kept = () => {

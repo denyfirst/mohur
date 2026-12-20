@@ -154,9 +154,10 @@ for five minutes; a record that differs is looked up again at every read. It
 reads and checks the list while its messages go on, and keeps polling for mail
 and sending while the list cannot be read, trying again after 15 seconds.
 
-The app keeps, in its encrypted vault, how far each conversation was read and
-shows the rest as unread, in the list and in the window title. Messages that
-were in a vault before the app counted them are taken as read.
+The app marks, in its encrypted vault, each message the person has seen, and
+shows the rest as unread, in the list and in the window title. What is unread
+goes by the order messages came in, not by a clock: one that goes back makes
+no new message look read.
 
 ## Changed keys
 
@@ -455,13 +456,12 @@ partner's people keep their copies as their own organization chooses.
   server gives the choice to its apps with their contacts, and tells them to
   read their contacts again at once. An app takes only one of those values
   and ignores anything else. It deletes a message once it is older than that,
-  counted from when it reached this computer for a message received (so a
-  sender's clock cannot keep it longer) and from when it was written for one
-  sent. A conversation left empty goes with it, and so does anything older
-  still waiting to go out, since that is the message in plain text. An app
-  does this as it starts, every ten minutes and when the choice changes, even
-  while it cannot reach its server and after it was removed, and says the
-  time in every conversation.
+  counted from when it reached this computer, or was written on it, so a
+  sender's clock cannot keep it longer. A conversation left empty goes with
+  it, and so does a message still waiting to go out, since that is the same
+  text. An app does this as it starts, every ten minutes and when the choice
+  changes, even while it cannot reach its server and after it was removed,
+  and says the time in every conversation.
   A received file goes with its message: the message holds the only key to it.
   A sent file's kept copy is deleted with its message.
 - Whether a removed person's app deletes what it holds. If so, the 410 that
@@ -472,6 +472,24 @@ partner's people keep their copies as their own organization chooses.
   page says so. The choice is kept with each departure when the person is
   removed, so a later choice neither spares nor reaches anyone removed
   before.
+
+A clock that is wrong, or jumps, deletes nothing before its time. An app
+deletes by age only when two clocks say so: its computer's, and its server's,
+which every answer carries in its `Date`. What a message's age counts from is
+taken from the later of the two. So a computer set a year ahead loses nothing,
+nor does one that was behind once it is set right, and a server whose clock is
+wrong deletes nothing at its apps. While an app hears no server, as one that
+was removed, it carries the server's time on by its own clock: what it sees
+pass counts as it passes, and a longer stretch, when it was closed or the
+clock jumped, counts as one day at once and in full after seven more days it
+has seen. So it then deletes somewhat late, never early. A time later than
+both clocks, written while one of them was ahead, is taken back to now, so
+nothing stays for it. What a removed app hides for some days (see A person's
+devices) is the exception: it goes once either clock says the days are over,
+since deleting it is what the organization chose. Nothing else follows the
+server's clock: when a message says it was written, and how long keys are
+kept, go by the computer's own, or a server could date what people write and
+keep old keys alive.
 
 Making the time shorter asks first, since it cannot be undone. Choosing either
 is recorded in the event log. The server's own times are fixed and the Server
@@ -595,6 +613,14 @@ copied it, and a saved file stays where it was saved.
   sent takes a receipt too: the answer to its sending can be lost on the way
   back after the message went, and the receipt shows it arrived. Apps from before read receipts send delivery receipts with
   no time, which counts as the moment they arrive, and ignore read receipts.
+- When a message was written is its sender's word, and is believed only from
+  the first day of 2026, before which there was no Mohur, to the moment the
+  message came: an earlier time is taken as that day, a later one, or none,
+  as that moment. So neither a wrong clock nor a made-up time keeps a
+  conversation at the top of the list.
+- Every wait in the app, such as the minute between two reads of the contacts
+  or the one before a message is tried again, is measured by a counter no one
+  sets, so a clock put back keeps nothing waiting.
 - Servers drop ciphertext that nobody fetched 30 days after the sender's
   server took it, counting the time it waited there. The partner keeps such
   mail only for what is left; the sending server says when it took it, and a

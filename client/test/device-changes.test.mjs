@@ -2,104 +2,18 @@
 // devices it must all reach, and takes in one the server says it left out
 // (C30). A removed device that comes back is told of, what it sent before
 // says where it came from, and after 31 days nothing from it is taken (S43).
-// Every device here is an app with real libsignal keys; the server between
-// them is played by the test.
+// Every device here is an app with real libsignal keys.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
-import * as Signal from '@signalapp/libsignal-client';
 import { Engine } from '../src/core/engine.mjs';
 import { HttpError } from '../src/core/net.mjs';
-import { b64, sign, ContextDevice, ContextLeft } from '../src/core/proto.mjs';
+import { b64, sign, ContextLeft } from '../src/core/proto.mjs';
+import { alpha, aylin, names, nigar, DAY, MIN, world } from '../testing/world.mjs';
 
-const pair = crypto.generateKeyPairSync('ed25519');
-const alpha = { key: b64(pair.publicKey.export({ format: 'der', type: 'spki' }).subarray(12)), privateKey: pair.privateKey };
-const aylin = 'aylin@alpha.example';
-const nigar = 'nigar@alpha.example';
-const names = { [aylin]: 'Aylin Məmmədova', [nigar]: 'Nigar Quliyeva' };
-const MIN = 60000;
-const DAY = 24 * 60 * MIN;
 const BACK = "A device that was removed from Nigar Quliyeva's account is back. It was confirmed by alpha.example. This is not usual: ask Nigar Quliyeva about it by phone or in person.";
 const LATE = 'A message came from a device that Nigar Quliyeva no longer has. It was refused.';
 const CHANGED = "That person's devices changed. Try again.";
-
-// world is a server with Aylin's device 1 and Nigar's devices 1 and 2. listed
-// is the directory, by address; s.add makes one more device, listed or not.
-// What is sent waits in the box of the device it is for.
-function world() {
-  const s = { now: Date.now(), listed: {}, devices: {}, box: {}, left: [] };
-  s.add = (address, id, listed = true) => {
-    const d = device(s, address, id);
-    s.devices[`${address}.${id}`] = d;
-    s.box[`${address}.${id}`] = [];
-    if (listed) s.listed[address] = [...(s.listed[address] || []), id];
-    return d;
-  };
-  s.A = s.add(aylin, 1);
-  s.N1 = s.add(nigar, 1);
-  s.N2 = s.add(nigar, 2);
-  return s;
-}
-
-// device is one of someone's devices: an app joined with real keys. Its sends
-// go to w.refuse first, which may throw the server's refusal.
-function device(s, address, id) {
-  const identity = Signal.PrivateKey.generate();
-  const c = { address, name: names[address], device: id, identityKey: b64(identity.getPublicKey().serialize()), authKey: b64(crypto.randomBytes(32)), issued: 1000 + id };
-  const cert = { ...c, sig: sign(alpha.privateKey, ContextDevice, c.address, c.name, String(c.device), c.identityKey, c.authKey, String(c.issued)) };
-  const auth = crypto.generateKeyPairSync('ed25519');
-  const spk = Signal.PrivateKey.generate();
-  const kem = Signal.KEMKeyPair.generate();
-  const spkSig = identity.sign(spk.getPublicKey().serialize());
-  const kemSig = identity.sign(kem.getPublicKey().serialize());
-  const w = { cert, sends: [], reads: 0, bad: false, refuse: () => {}, logged: [] };
-  w.bundle = () => ({ cert, registrationId: 5, signedPreKey: { id: 1, pub: b64(spk.getPublicKey().serialize()), sig: w.bad ? 'AA' : b64(spkSig) },
-    kyberPreKey: { id: 1, pub: b64(kem.getPublicKey().serialize()), sig: b64(kemSig) } });
-  const data = {
-    v: 1, retention: 0, orgs: {}, people: [], read: {}, notices: [], outbox: [], convs: {},
-    signal: { sessions: {}, prekeys: {}, kyberUsed: [], nextPreKey: 1,
-      signed: { 1: b64(Signal.SignedPreKeyRecord.new(1, s.now, spk.getPublicKey(), spk, spkSig).serialize()) },
-      kyber: { 1: b64(Signal.KyberPreKeyRecord.new(1, s.now, kem, kemSig).serialize()) } },
-    pins: { [address]: { name: c.name, devices: { [id]: { identityKey: c.identityKey, issued: c.issued } }, gone: {} } },
-    me: { address, name: c.name, device: id, domain: 'alpha.example', server: 'mohur.alpha.example', orgKey: alpha.key, orgName: 'Alpha LLC',
-      cert, auth: b64(auth.privateKey.export({ format: 'der', type: 'pkcs8' })), identity: b64(identity.serialize()), registrationId: 5 },
-  };
-  const request = async (method, url, opts = {}) => {
-    const u = new URL(url);
-    switch (u.pathname) {
-      case '/api/v1/session/challenge': return { nonce: 'n' };
-      case '/api/v1/session': return { token: 't' };
-      case '/api/v1/contacts':
-        w.reads++;
-        return { orgs: [{ domain: 'alpha.example', name: 'Alpha LLC', key: alpha.key }], left: s.left, directory: 1, retention: 0,
-          people: Object.entries(s.listed).filter(([a]) => !s.left.some((l) => l.address === a))
-            .map(([a, ids]) => ({ address: a, name: names[a], devices: ids.map((n) => s.devices[`${a}.${n}`].cert) })) };
-      case '/api/v1/keys': {
-        const a = u.searchParams.get('address');
-        const named = u.searchParams.getAll('device').map(Number);
-        return { bundles: s.listed[a].filter((n) => !named.length || named.includes(n)).map((n) => s.devices[`${a}.${n}`].bundle()) };
-      }
-      case '/api/v1/send':
-        w.sends.push({ every: u.searchParams.getAll('every'), without: u.searchParams.getAll('without'), to: opts.body.envelopes.map((e) => `${e.to.split('@')[0]}.${e.toDevice}`) });
-        w.refuse(w.sends.length);
-        for (const e of opts.body.envelopes) {
-          s.box[`${e.to}.${e.toDevice}`].push({ id: crypto.randomUUID(), from: address, fromDevice: id, fromCert: cert, type: e.type, body: e.body, blobs: e.blobs });
-        }
-        return { ids: [] };
-      case '/api/v1/blobs': return { id: 'B'.repeat(22) };
-      case '/api/v1/inbox': return { envelopes: s.box[`${address}.${id}`].splice(0) };
-      case '/api/v1/inbox/ack': return {};
-    }
-    throw new Error('not asked here: ' + u.pathname);
-  };
-  w.e = new Engine({ data, save: async () => {} }, { txt: async () => { throw new Error('no DNS here'); }, request },
-    { appVersion: '0.2.0', log: (line) => w.logged.push(line), clock: () => s.now });
-  w.conv = (a) => w.e.snapshot().convs[a] || [];
-  w.texts = (a) => w.conv(a).map((m) => (m.dir === 'system' ? m.text : `${m.dir}${m.gone ? ' (gone)' : ''}: ${m.text ?? m.file.name}`));
-  w.last = () => w.sends.at(-1);
-  w.pins = (a) => Object.keys(w.e.vault.data.pins[a].devices).map(Number);
-  return w;
-}
 
 // missing is the server's refusal of a message that leaves devices out.
 const missing = (devices) => new HttpError(409, CHANGED, { error: CHANGED, missing: devices });

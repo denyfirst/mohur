@@ -55,7 +55,7 @@ async function engine(name, version = appVersion, clock = undefined) {
   keys[name] ||= crypto.randomBytes(32);
   const vault = await Vault.open(path.join(tmp, name, 'vault.bin'), async () => keys[name]);
   const net = new Net({ resolver: lab.resolver, extraCA: fs.readFileSync(lab.ca, 'utf8') });
-  return new Engine(vault, net, { label: name + "'s laptop", appVersion: version, clock });
+  return new Engine(vault, net, { label: name + "'s laptop", appVersion: version, clock, ticks: clock });
 }
 
 let aylin, kamran, fileData;
@@ -208,11 +208,7 @@ test('many messages both ways, and sessions survive a restart', async () => {
 test('unread messages are counted until read, and the mark survives a restart', async () => {
   const unread = () => kamran.snapshot().people.find((p) => p.address === 'aylin@alpha.e2e.test').unread;
   assert.ok(unread() > 0, 'a new app counts what arrived since it joined');
-  // A vault from before unread counts takes everything it holds as read.
-  delete kamran.vault.data.read;
-  delete kamran.vault.data.readFrom;
-  await kamran.vault.save();
-  kamran = await engine('kamran');
+  assert.equal(await kamran.markRead('aylin@alpha.e2e.test'), true);
   assert.equal(unread(), 0);
 
   await aylin.sendText('kamran@beta.e2e.test', 'one');
@@ -231,7 +227,6 @@ test('unread messages are counted until read, and the mark survives a restart', 
   for (const bad of ['nobody@beta.e2e.test', '__proto__', 'constructor', 'toString', '']) {
     assert.equal(await kamran.markRead(bad), false, bad);
   }
-  assert.equal(Object.keys(kamran.vault.data.read).join(), 'aylin@alpha.e2e.test');
   while (await aylin.pollOnce() > 0) { /* drain receipts */ }
 });
 
@@ -563,6 +558,14 @@ test('an organization chooses how long its apps keep messages, and whether a rem
   assert.deepEqual(fs.readdirSync(sentDir).sort(), copies.sort());
   assert.equal(aylin.vault.data.convs['nobody@beta.e2e.test'], undefined);
   assert.equal(aylin.vault.data.outbox.some((item) => item.payload.id === 'r5'), false);
+  // A computer 40 days ahead deletes nothing its server does not call old.
+  const ahead = await engine('aylin', appVersion, () => Date.now() + 40 * day);
+  await ahead.start();
+  await ahead.syncContacts();
+  await ahead.stop();
+  assert.deepEqual(ahead.vault.data.convs['kamran@beta.e2e.test'].map((m) => m.id), left);
+  assert.deepEqual(fs.readdirSync(sentDir).sort(), copies.sort());
+  assert.ok(Math.abs(ahead.vault.data.time.at - Date.now()) < 60000, 'the server\'s time was not heard');
   // It holds after a restart; Beta's apps follow Beta, not Alpha.
   aylin = await engine('aylin');
   assert.equal(aylin.snapshot().retention, 30);
@@ -591,9 +594,8 @@ test('an organization chooses how long its apps keep messages, and whether a rem
   assert.equal(fs.readdirSync(path.join(tmp, 'tural', 'sent')).length, 1);
   assert.ok(Object.keys(tural.vault.data.convs).length > 0);
   assert.ok(Object.hasOwn(tural.vault.data.orgs, 'beta.e2e.test'), 'Tural has no partner to forget');
-  // Something waiting to go out, a read mark and a notice, to be erased too.
+  // Something waiting to go out and a notice, to be erased too.
   tural.vault.data.outbox.push({ to: 'aylin@alpha.e2e.test', payload: { v: 1, kind: 'text', id: 't1', text: 'not sent yet', at: Date.now() } });
-  tural.vault.data.read['aylin@alpha.e2e.test'] = Date.now();
   tural.vault.data.notices.push({ at: Date.now() });
   await tural.vault.save();
   await adminCall('alpha.e2e.test', 'retention', { days: 30, eraseOnRemoval: true });
@@ -603,8 +605,8 @@ test('an organization chooses how long its apps keep messages, and whether a rem
   assert.deepEqual(fs.readdirSync(path.join(tmp, 'tural', 'sent')), []);
   const gone = await engine('tural');
   const d = gone.vault.data;
-  assert.deepEqual([Object.keys(d.convs), d.people, Object.keys(d.pins), d.outbox, Object.keys(d.read), d.notices, Object.keys(d.orgs)],
-    [[], [], [], [], [], [], ['alpha.e2e.test']]);
+  assert.deepEqual([Object.keys(d.convs), d.people, Object.keys(d.pins), d.outbox, d.notices, Object.keys(d.orgs)],
+    [[], [], [], [], [], ['alpha.e2e.test']]);
   // No private key of any kind stays: only who it was.
   assert.deepEqual(d.signal, { sessions: {}, prekeys: {}, signed: {}, kyber: {}, kyberUsed: [], nextPreKey: 1 });
   assert.deepEqual(Object.keys(d.me).sort(), ['address', 'device', 'domain', 'joined', 'name', 'orgKey', 'orgName', 'server']);

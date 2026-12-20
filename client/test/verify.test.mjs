@@ -149,7 +149,7 @@ test('a removed app that keeps its conversations still deletes what its organiza
   const day = 24 * 60 * 60 * 1000;
   const now = Date.now();
   const data = {
-    v: 1, retention: 7, orgs: {}, pins: {}, people: [], read: {}, notices: [], outbox: [],
+    v: 1, retention: 7, orgs: {}, pins: {}, people: [], notices: [], outbox: [], time: { at: now - day, clock: now - day, gaps: [] },
     removed: { text: 'Alpha LLC removed you from Mohur on 1 December 2026. This app can no longer send or receive messages. Your conversations stay on this computer.', at: now - 2 * day },
     me: { address: 'aylin@alpha.example', name: 'Aylin', domain: 'alpha.example', server: 'mohur.alpha.example', orgName: 'Alpha LLC', device: 1 },
     convs: {
