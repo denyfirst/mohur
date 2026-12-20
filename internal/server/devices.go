@@ -20,9 +20,8 @@ const linksPerMinute = 10
 // devicesList lists the person's devices, oldest first, for the app's Devices
 // page.
 func (s *Server) devicesList(w http.ResponseWriter, _ *http.Request, c clientSession) {
-	p, err := s.st.Person(c.user)
-	if err != nil {
-		fail(w, http.StatusUnauthorized, "Sign in again.")
+	p, _, ok := s.asking(w, c)
+	if !ok {
 		return
 	}
 	type ownDevice struct {
@@ -62,10 +61,8 @@ func (s *Server) devicesRemove(w http.ResponseWriter, r *http.Request, c clientS
 		return
 	}
 	o, _, _ := s.org()
-	me, err := s.st.Person(c.user)
-	dev := me.Device(c.device)
-	if err != nil || dev == nil {
-		fail(w, http.StatusUnauthorized, "Sign in again.")
+	_, dev, ok := s.asking(w, c)
+	if !ok {
 		return
 	}
 	auth, err := proto.PublicKey(dev.Cert.AuthKey)
@@ -114,8 +111,17 @@ func (s *Server) linkStart(w http.ResponseWriter, r *http.Request, c clientSessi
 		return
 	}
 	code, l, err := s.st.NewLink(c.user, c.device)
-	if err != nil {
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrMostDevices):
 		fail(w, http.StatusConflict, "You have "+strconv.Itoa(proto.MaxDevices)+" devices, the most one person can have. Remove one under Devices first.")
+		return
+	case errors.Is(err, store.ErrRefused):
+		// This device was removed meanwhile.
+		fail(w, http.StatusUnauthorized, "Sign in again.")
+		return
+	default:
+		fail(w, http.StatusInternalServerError, "The server could not save this, so there is no code. Try again later.")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"code": s.inviteText(code), "link": l.ID, "expires": l.Expires})
@@ -126,8 +132,12 @@ func (s *Server) linkStart(w http.ResponseWriter, r *http.Request, c clientSessi
 // both screens show.
 func (s *Server) linkWaiting(w http.ResponseWriter, _ *http.Request, c clientSession) {
 	l, err := s.st.WaitingLink(c.user, c.device)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		fail(w, http.StatusNotFound, "No code is waiting. Show a new one.")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "The server could not look up the code. Try again later.")
 		return
 	}
 	out := map[string]any{"link": l.ID, "expires": l.Expires}
@@ -136,6 +146,10 @@ func (s *Server) linkWaiting(w http.ResponseWriter, _ *http.Request, c clientSes
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+// notAdded is what a person hears when the server could not write that a
+// computer was added. Their code still waits, so they can press Add again.
+const notAdded = "The server could not save this, so the computer was not added. Try again later."
 
 // linkApprove adds the computer that asked with this device's code. The
 // approval is signed with this device's sign-in key (proto.ContextLink) over
@@ -152,15 +166,17 @@ func (s *Server) linkApprove(w http.ResponseWriter, r *http.Request, c clientSes
 		return
 	}
 	l, err := s.st.WaitingLink(c.user, c.device)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fail(w, http.StatusInternalServerError, notAdded)
+		return
+	}
 	if err != nil || l.ID != in.Link || l.Asked == nil {
 		fail(w, http.StatusNotFound, "That code has expired. Show a new one.")
 		return
 	}
 	o, key, _ := s.org()
-	me, err := s.st.Person(c.user)
-	dev := me.Device(c.device)
-	if err != nil || dev == nil {
-		fail(w, http.StatusUnauthorized, "Sign in again.")
+	_, dev, ok := s.asking(w, c)
+	if !ok {
 		return
 	}
 	auth, err := proto.PublicKey(dev.Cert.AuthKey)
@@ -173,8 +189,12 @@ func (s *Server) linkApprove(w http.ResponseWriter, r *http.Request, c clientSes
 		fail(w, http.StatusConflict, "Every device number for you is used, so no more computers can be added. Your admin can remove you and invite you under a new user name.")
 		return
 	}
-	if err != nil {
+	if errors.Is(err, store.ErrRefused) {
 		fail(w, http.StatusConflict, "That computer could not be added. Show a new code and try again.")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, notAdded)
 		return
 	}
 	s.changed()
@@ -190,7 +210,7 @@ func (s *Server) linkCancel(w http.ResponseWriter, r *http.Request, c clientSess
 		return
 	}
 	if err := s.st.CancelLink(c.user, c.device); err != nil {
-		fail(w, http.StatusInternalServerError, "Refused.")
+		fail(w, http.StatusInternalServerError, "The server could not save this, so the code still works until its time is over. Try again later.")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
@@ -209,7 +229,7 @@ func (s *Server) linkAsk(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Refused. Wait a minute and try again.")
 		return
 	}
-	if _, appOK := s.appVersion(w, r); !appOK {
+	if !s.appWorks(w, r) {
 		return
 	}
 	o, _, ok := s.org()
@@ -224,8 +244,12 @@ func (s *Server) linkAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l, err := s.st.AskLink(code, j)
-	if err != nil {
+	if errors.Is(err, store.ErrRefused) {
 		fail(w, http.StatusForbidden, "That code has expired or was already used. Show a new one on a computer you already use.")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "The server could not save this. The code still works until its time is over, so try again.")
 		return
 	}
 	// The device that showed the code may be waiting for mail; it looks at
@@ -253,8 +277,11 @@ func (s *Server) linkResult(w http.ResponseWriter, r *http.Request) {
 	}
 	cert, err := s.st.LinkResult(code, in.AuthKey)
 	switch {
-	case err != nil:
+	case errors.Is(err, store.ErrRefused):
 		fail(w, http.StatusForbidden, "This computer was not added. Show a new code on a computer you already use, and try again.")
+	case err != nil:
+		// The new computer asks again: it may have been added.
+		fail(w, http.StatusServiceUnavailable, cannotCheck)
 	case cert.Sig == "":
 		writeJSON(w, http.StatusOK, map[string]any{"state": "waiting"})
 	default:
@@ -278,8 +305,11 @@ func (s *Server) peopleDeviceRemove(w http.ResponseWriter, r *http.Request, admi
 	case errors.Is(err, store.ErrLastDevice):
 		fail(w, http.StatusConflict, "That is their only device. To give them a new one, choose New device.")
 		return
+	case errors.Is(err, store.ErrNotFound):
+		fail(w, http.StatusNotFound, "That device is not on their account any more.")
+		return
 	case err != nil:
-		fail(w, http.StatusBadRequest, "That device could not be removed.")
+		fail(w, http.StatusInternalServerError, "The server could not save this, so the device stays. Try again later.")
 		return
 	}
 	s.deviceGone()

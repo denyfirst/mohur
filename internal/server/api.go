@@ -37,14 +37,33 @@ func (s *Server) client(h func(http.ResponseWriter, *http.Request, clientSession
 			return
 		}
 		// A removed or reset person loses access at once, not at token expiry.
-		p, err := s.st.Person(c.user)
-		if err != nil || p.State != store.Active || p.Device(c.device) == nil {
-			fail(w, http.StatusUnauthorized, "This device is no longer part of the organization.")
-			return
+		if _, _, ok := s.asking(w, c); ok {
+			h(w, r, c)
 		}
-		h(w, r, c)
 	}
 }
+
+// asking returns the person whose app asks, and the device it runs on. On
+// false the answer has been written: the device is not theirs any more, or
+// the server could not tell.
+func (s *Server) asking(w http.ResponseWriter, c clientSession) (store.Person, *store.Device, bool) {
+	p, err := s.st.Person(c.user)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fail(w, http.StatusServiceUnavailable, cannotCheck)
+		return store.Person{}, nil, false
+	}
+	d := p.Device(c.device)
+	if err != nil || p.State != store.Active || d == nil {
+		fail(w, http.StatusUnauthorized, "This device is no longer part of the organization.")
+		return store.Person{}, nil, false
+	}
+	return p, d, true
+}
+
+// cannotCheck is what an app hears when the server could not read, or write,
+// what it keeps of the app's device. It says nothing of the device: the app
+// asks again.
+const cannotCheck = "The server could not check this computer. Try again in a minute."
 
 // notKnown is what an app hears when its server does not know its device.
 const notKnown = "Your server does not know this computer, for example because it was put back from a copy made before this computer joined. Ask your admin for a new invite, then choose Join again."
@@ -117,7 +136,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Joining only checks the version; the sign-in that follows records it.
-	if _, appOK := s.appVersion(w, r); !appOK {
+	if !s.appWorks(w, r) {
 		return
 	}
 	o, key, ok := s.org()
@@ -136,8 +155,12 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "Every device number for you is used, so no computer can join for you. Your admin removes you and invites you under a new user name.")
 		return
 	}
-	if err != nil {
+	if errors.Is(err, store.ErrRefused) {
 		fail(w, http.StatusForbidden, "That invite has expired or was already used. Ask your admin for a new one.")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "The server could not save this, so this computer has not joined yet. Try again later with the same invite.")
 		return
 	}
 	s.changed()
@@ -175,18 +198,27 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
-	app, appOK := s.appVersion(w, r)
-	if !appOK {
+	app, ok := appGiven(w, r)
+	if !ok {
 		return
 	}
+	// An app too old for this server is asked to update, whatever else is
+	// wrong. Only one whose device was removed, and that proves its key, hears
+	// that instead: a lost or left computer may never update, and it deletes
+	// what it holds once it is told.
+	old := s.tooOld(app)
 	user, domain, err := proto.Address(in.Address)
 	if err != nil || !s.challenged(in.Nonce, user, in.Device) {
+		if old {
+			s.askToUpdate(w)
+			return
+		}
 		fail(w, http.StatusUnauthorized, "Refused.")
 		return
 	}
 	p, err := s.st.Person(user)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		fail(w, http.StatusServiceUnavailable, "The server could not check this computer. Try again in a minute.")
+		fail(w, http.StatusServiceUnavailable, cannotCheck)
 		return
 	}
 	// The key this sign-in must prove, and what it hears once it does: a
@@ -209,13 +241,21 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 			key = gone.AuthKey
 		}
 	default:
-		if d, err := s.st.Departure(user); err == nil {
-			if gone = d.GoneDevice(in.Device); gone != nil {
-				left, key = &d, gone.AuthKey
-			}
+		d, err := s.st.Departure(user)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			fail(w, http.StatusServiceUnavailable, cannotCheck)
+			return
+		}
+		if gone = d.GoneDevice(in.Device); gone != nil {
+			left, key = &d, gone.AuthKey
 		}
 	}
-	if !sessionSigned(key, domain, in.Address, in.Device, in.Nonce, in.Sig) {
+	proved := sessionSigned(key, domain, in.Address, in.Device, in.Nonce, in.Sig)
+	if old && (!proved || gone == nil || appOlder(app, firstToldApp)) {
+		s.askToUpdate(w)
+		return
+	}
+	if !proved {
 		// Put back from a copy made before it joined, or never here: its app
 		// offers to join again with a new invite. Nothing is proved, so the
 		// app only asks.
@@ -238,8 +278,13 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only a signed-in device records its version and the day, and only when
 	// either changed.
-	if s.st.DeviceSignedIn(user, in.Device, app) != nil {
+	err = s.st.DeviceSignedIn(user, in.Device, app)
+	if errors.Is(err, store.ErrRefused) {
 		fail(w, http.StatusUnauthorized, "This device is no longer part of the organization.")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, cannotCheck)
 		return
 	}
 	token, h := randomToken()

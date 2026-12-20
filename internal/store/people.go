@@ -341,7 +341,7 @@ func (s *Store) Redeem(j Join, sign func(*proto.DeviceCert)) (Person, Device, er
 		}
 		p, err = get[Person](tx, bucketPeople, in.Username)
 		if err != nil {
-			return ErrRefused
+			return refusedIfMissing(err)
 		}
 		if in.Device != 0 {
 			x := p.Device(in.Device)
@@ -404,7 +404,10 @@ func (s *Store) AddDevice(username string, by uint32, j Join, sign func(*proto.D
 
 func addDevice(tx *bolt.Tx, domain, username string, by uint32, j Join, now time.Time, sign func(*proto.DeviceCert)) (Device, error) {
 	p, err := get[Person](tx, bucketPeople, username)
-	if err != nil || !canAdd(p, by, j) {
+	if err != nil {
+		return Device{}, refusedIfMissing(err)
+	}
+	if !canAdd(p, by, j) {
 		return Device{}, ErrRefused
 	}
 	if p.NextDevice > proto.MaxDeviceID {
@@ -517,7 +520,10 @@ func (s *Store) RemoveDevice(username string, id, by uint32) error {
 	now := s.now().Unix()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
-		if err != nil || p.State != Active || p.Device(id) == nil {
+		if err != nil {
+			return err
+		}
+		if p.State != Active || p.Device(id) == nil {
 			return ErrNotFound
 		}
 		if by != 0 && p.Device(by) == nil {
@@ -539,14 +545,18 @@ func (s *Store) RemoveDevice(username string, id, by uint32) error {
 
 // DeviceSignedIn records that one of a person's devices signed in: the app
 // version it gave, and the day. It writes only when either changed, so a
-// device costs at most one write a day.
+// device costs at most one write a day. A device that is no longer theirs is
+// refused (ErrRefused).
 func (s *Store) DeviceSignedIn(username string, device uint32, app string) error {
 	now := s.now()
 	changes := true
 	err := s.db.View(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
+		if err != nil {
+			return refusedIfMissing(err)
+		}
 		d := p.Device(device)
-		if err != nil || p.State != Active || d == nil {
+		if p.State != Active || d == nil {
 			return ErrRefused
 		}
 		changes = d.SignInChanges(app, now)
@@ -557,8 +567,11 @@ func (s *Store) DeviceSignedIn(username string, device uint32, app string) error
 	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
+		if err != nil {
+			return refusedIfMissing(err)
+		}
 		d := p.Device(device)
-		if err != nil || p.State != Active || d == nil {
+		if p.State != Active || d == nil {
 			return ErrRefused
 		}
 		if !d.SignInChanges(app, now) {

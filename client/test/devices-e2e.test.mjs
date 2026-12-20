@@ -313,3 +313,55 @@ test('a computer removes itself and deletes what it holds; the last one stays', 
   assert.equal(texts(kamran, AYLIN).at(-1), 'in:no copies to make');
   assert.deepEqual([await keysLeft(laptop), await keysLeft(kamran)], [mine, his]);
 });
+
+// What the question before removing this computer promises (C3).
+test('a computer that removed itself joins again with a new code, as a new device', async () => {
+  const old = desktop.me;
+  await desktop.joinAgain();
+  // Nothing was left on it, and it promises nothing to bring back.
+  assert.deepEqual(desktop.snapshot(), { joined: false, kept: { org: 'Alpha LLC', domain: 'alpha.devices.test', empty: true } });
+  const { code } = await laptop.showCode();
+  const asked = await desktop.askToAdd(code);
+  assert.equal((await laptop.codeAnswered()).number, asked.number);
+  await laptop.approveCode();
+  assert.equal((await desktop.addedYet()).state, 'added');
+  assert.equal(desktop.me.address, AYLIN);
+  assert.ok(desktop.me.device > old.device);
+  assert.equal(desktop.snapshot().removed, '');
+  await desktop.syncContacts();
+  await kamran.syncContacts(true);
+  await kamran.sendText(AYLIN, 'back on both');
+  await laptop.pollOnce();
+  await desktop.pollOnce();
+  assert.equal(texts(laptop, KAMRAN).at(-1), 'in:back on both');
+  assert.deepEqual(texts(desktop, KAMRAN), ['in:back on both']);
+});
+
+// A lost computer may never update. It hears that it was removed all the
+// same, and deletes what it holds (C42, C67).
+test('an app too old for its server still hears that its computer was removed', async () => {
+  const outdated = async (e) => {
+    e.appVersion = '0.1.6';
+    e.token = null;
+    await assert.rejects(e.pollOnce(), (err) => err instanceof HttpError && err.status === 426);
+    assert.match(e.snapshot().outdated, /too old for your organization's server/);
+  };
+  await outdated(desktop);
+  assert.equal(desktop.snapshot().removed, '');
+  assert.deepEqual(texts(desktop, KAMRAN), ['in:back on both']);
+  await laptop.removeDevice(desktop.me.device);
+  await assert.rejects(desktop.pollOnce(), (err) => err instanceof HttpError && err.status === 410);
+  assert.match(desktop.snapshot().removed, /^This computer was removed from your Mohur account on /);
+  assert.deepEqual(desktop.snapshot().convs, {});
+  assert.equal(desktop.vault.data.me.auth, undefined);
+  assert.equal(desktop.vault.data.me.identity, undefined);
+  // Too old, it cannot join again either, and is asked to update first.
+  await desktop.joinAgain();
+  const { code } = await laptop.showCode();
+  await assert.rejects(desktop.askToAdd(code), (err) => err instanceof HttpError && err.status === 426);
+  // Someone still here is only asked to update, and keeps everything.
+  const before = texts(nigar, AYLIN);
+  await outdated(nigar);
+  assert.equal(nigar.snapshot().removed, '');
+  assert.deepEqual(texts(nigar, AYLIN), before);
+});

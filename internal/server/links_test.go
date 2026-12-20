@@ -521,8 +521,8 @@ func TestRemovingADevice(t *testing.T) {
 	// The admin removes one, never the last.
 	spare := aylin.addDevice()
 	alpha.adminCall("people/devices/remove", map[string]any{"username": "aylin", "device": spare.id, "why": "x"}, nil, 400)
-	alpha.adminCall("people/devices/remove", map[string]any{"username": "nobody", "device": 1}, nil, 400)
-	alpha.adminCall("people/devices/remove", map[string]any{"username": "nigar", "device": spare.id}, nil, 400)
+	alpha.adminCall("people/devices/remove", map[string]any{"username": "nobody", "device": 1}, nil, 404)
+	alpha.adminCall("people/devices/remove", map[string]any{"username": "nigar", "device": spare.id}, nil, 404)
 	alpha.adminCall("people/devices/remove", map[string]any{"username": "aylin", "device": spare.id}, nil, 200)
 	if status, a := spare.signInAnswer(); status != 410 || !a.Erase {
 		t.Fatalf("the spare signing in: %d %+v", status, a)

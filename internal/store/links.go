@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"time"
 
 	"github.com/denyfirst/mohur/internal/proto"
@@ -32,17 +33,25 @@ type Link struct {
 	Device uint32 `json:"device,omitempty"`
 }
 
+// ErrMostDevices means a person has proto.MaxDevices, the most one can have.
+var ErrMostDevices = errors.New("the person has the most devices one can have")
+
 // NewLink makes a one-time code with which a person adds a device, shown on
 // their device by. A code of theirs not yet approved stops working. It is
-// refused when by is not a device of the active person, or when they have
-// proto.MaxDevices.
+// refused when by is not a device of the active person (ErrRefused), or when
+// they have proto.MaxDevices (ErrMostDevices).
 func (s *Store) NewLink(username string, by uint32) (string, Link, error) {
 	code := RandomCode(15)
 	l := Link{Username: username, By: by, ID: RandomCode(16), Expires: s.now().Add(LinkLifetime).Unix()}
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		p, err := get[Person](tx, bucketPeople, username)
-		if err != nil || p.State != Active || p.Device(by) == nil || len(p.Devices) >= proto.MaxDevices {
+		switch {
+		case err != nil:
+			return refusedIfMissing(err)
+		case p.State != Active || p.Device(by) == nil:
 			return ErrRefused
+		case len(p.Devices) >= proto.MaxDevices:
+			return ErrMostDevices
 		}
 		if err := dropLinks(tx, func(x Link) bool { return x.Username == username && x.Device == 0 }); err != nil {
 			return err
@@ -66,7 +75,10 @@ func (s *Store) AskLink(code string, j Join) (Link, error) {
 			return ErrRefused
 		}
 		p, err := get[Person](tx, bucketPeople, l.Username)
-		if err != nil || !canAdd(p, l.By, j) {
+		if err != nil {
+			return refusedIfMissing(err)
+		}
+		if !canAdd(p, l.By, j) {
 			return ErrRefused
 		}
 		j.Code = ""
@@ -141,8 +153,11 @@ func (s *Store) LinkResult(code, authKey string) (proto.DeviceCert, error) {
 			return nil
 		}
 		p, err := get[Person](tx, bucketPeople, l.Username)
+		if err != nil {
+			return refusedIfMissing(err)
+		}
 		d := p.Device(l.Device)
-		if err != nil || p.State != Active || d == nil {
+		if p.State != Active || d == nil {
 			return ErrRefused
 		}
 		cert = d.Cert

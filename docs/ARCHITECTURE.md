@@ -263,7 +263,8 @@ recent 100 per person, and keeps them in the departure if the person leaves.
 When a removed device next signs in with its key, the server answers 410 with
 `erase`: its app deletes what it holds and says the device was removed, and
 when. This happens whatever the organization chose for people who leave, as a
-removed device is lost, stolen or replaced.
+removed device is lost, stolen or replaced, and also when its app is too old
+for the server (see Updates).
 
 When another of the person's devices removed it, the one that did may be the
 stolen one, and the server cannot tell which is. So the answer also has
@@ -297,6 +298,13 @@ those of its own organization only under the same organization key, so a
 changed key is still noticed. The old keys, sessions and anything still
 waiting to go out stay behind, the waiting messages shown as not sent. Joining
 another organization deletes what was set aside, as the app says first.
+
+When the server cannot read or write what it keeps, as on a full disk, a
+sign-in, joining and every call about devices answer 503 or 500 and say so.
+They never answer then that the device is gone, that a code or an invite ran
+out, or that the person has too many devices. Nothing is changed, and what
+failed can be done again once the server can, with the same code or invite
+while it lasts.
 
 ### In the app
 
@@ -886,6 +894,14 @@ puts either in what colleagues or partners receive. A server works with apps fro
 answered `426` with a request to update, which the app shows until it is new
 enough. The version is what the app says about itself: it decides whom to ask
 to update, never whom to trust.
+
+One answer comes before that one. An app whose device was removed, or whose
+person left, and that proves the key it had, hears the 410 whatever its
+version: a lost computer, or that of someone who left, may never update, and
+it deletes what it holds only once it is told. Apps before 0.1.4 do not know
+that answer, so they are asked to update first. Any other sign-in from an app
+too old hears the same request to update, whether the device is known, taken
+or never was, so it tells no one who has Mohur.
 
 ## The server's certificate
 
