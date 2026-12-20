@@ -329,7 +329,10 @@ function drawConversation(scroll) {
     } else {
       body = el('span', { class: 'text' }, msg.text);
     }
-    box.append(el('li', { class: cls, 'data-status': msg.status || '' }, body, meta(msg)));
+    // What came from a device its person no longer has says so: it was on the
+    // way when the device was removed, or someone else holds it now.
+    const gone = msg.gone ? el('span', { class: 'from-gone' }, `From a device ${msg.dir === 'out' ? 'you' : first} no longer ${msg.dir === 'out' ? 'have' : 'has'}`) : null;
+    box.append(el('li', { class: cls, 'data-status': msg.status || '' }, gone, body, meta(msg)));
     if (msg === seen) box.append(el('li', { class: 'seen' }, `Read ${when(msg.readAt, Date.now())}`));
   });
   if (scroll || atBottom || opened) box.scrollTop = box.scrollHeight;
@@ -739,14 +742,18 @@ async function approve() {
 }
 
 // drawAdded tells of a computer added to this person's account from another
-// of their devices, until they say it was them or remove it.
+// of their devices, until they say it was them or remove it. One that was
+// removed and is back is no one's doing here, so that is not asked.
 function drawAdded() {
   const n = snap.joined && !snap.removed && snap.added && snap.added[0];
   $('added-bar').hidden = !n;
   if (!n) return;
   const label = deviceLabels.get(n.device);
   const at = `on ${longDay(n.at)} at ${time(n.at)}`;
-  $('added-text').textContent = label
+  $('added-ok').textContent = n.back ? 'Dismiss' : 'It was me';
+  $('added-text').textContent = n.back
+    ? `A computer that was removed from your account is back${label ? `: ${label}, ${at}` : ` ${at}`}. Remove it and tell your admin.`
+    : label
     ? `A computer was added to your account: ${label}, ${at}. If this was not you, remove it and tell your admin.`
     : `A computer was added to your account ${at}. If this was not you, remove it and tell your admin.`;
   const want = snap.added.map((a) => a.device).join(',');

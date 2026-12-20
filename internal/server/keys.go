@@ -67,13 +67,22 @@ func namedDevices(q url.Values) ([]uint32, bool) {
 	}
 	out := make([]uint32, 0, len(vals))
 	for _, v := range vals {
-		n, err := strconv.ParseUint(v, 10, 32)
-		if err != nil || n < 1 || n > proto.MaxDeviceID || strconv.FormatUint(n, 10) != v {
+		n, ok := readDeviceNumber(v)
+		if !ok {
 			return nil, false
 		}
-		out = append(out, uint32(n))
+		out = append(out, n)
 	}
 	return out, true
+}
+
+// readDeviceNumber reads a device number, written one way only.
+func readDeviceNumber(v string) (uint32, bool) {
+	n, err := strconv.ParseUint(v, 10, 32)
+	if err != nil || n < 1 || n > proto.MaxDeviceID || strconv.FormatUint(n, 10) != v {
+		return 0, false
+	}
+	return uint32(n), true
 }
 
 // wanted is the devices a request for keys gets: those named, or every one

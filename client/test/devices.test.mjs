@@ -104,7 +104,9 @@ test('a device the directory no longer lists gets nothing more, what it sent bef
   listed = [one];
   await e.syncContacts();
   assert.deepEqual(devicesOf(e, nigar), [1]);
-  assert.deepEqual(e.vault.data.pins[nigar].gone, { 2: two.identityKey });
+  const { at, ...gone } = e.vault.data.pins[nigar].gone[2];
+  assert.deepEqual(gone, { identityKey: two.identityKey });
+  assert.ok(Math.abs(Date.now() - at) < 60000);
   assert.deepEqual(Object.keys(e.vault.data.signal.sessions).sort(), [`${nigar}.1`, `${nigar}.2`]);
   // Its certificate on a late message is taken for that message only.
   assert.equal(e.acceptCert(two), 'gone');
@@ -115,7 +117,7 @@ test('a device the directory no longer lists gets nothing more, what it sent bef
   assert.equal(await e.identity.getIdentity({ name: () => nigar, deviceId: () => 3 }), null);
 
   // The number again with another key is refused; with its own key it is
-  // taken back, without telling of it again.
+  // taken back, and told of (S43).
   e.vault.data.convs[nigar] = [{ id: 'a', dir: 'in', kind: 'text', text: 'hi', at: 1, received: 1 }];
   listed = [one, cert(alpha, nigar, 2)];
   await e.syncContacts();
@@ -124,7 +126,8 @@ test('a device the directory no longer lists gets nothing more, what it sent bef
   await e.syncContacts();
   assert.deepEqual(devicesOf(e, nigar), [1, 2]);
   assert.deepEqual(e.vault.data.pins[nigar].gone, {});
-  assert.equal(e.vault.data.convs[nigar].length, 1, 'a device that came back was told of again');
+  assert.equal(e.vault.data.convs[nigar].length, 2);
+  assert.match(e.vault.data.convs[nigar][1].text, /^A device that was removed from Nigar Quliyeva's account is back\. /);
 
   // A list with a device of someone else, or none, changes nothing.
   for (const odd of [[one, cert(alpha, 'murad@alpha.example', 3)], [], 'one', [null]]) {
@@ -136,14 +139,14 @@ test('a device the directory no longer lists gets nothing more, what it sent bef
   // Only the latest hundred numbers are kept, and the sessions of the others go.
   const pin = e.vault.data.pins[nigar];
   for (let n = 10; n < 115; n++) {
-    pin.gone[n] = 'k';
+    pin.gone[n] = { identityKey: 'k', at: n };
     e.vault.data.signal.sessions[`${nigar}.${n}`] = 'kept';
   }
   listed = [one, two];
   await e.syncContacts();
   assert.equal(Object.keys(pin.gone).length, 100);
   assert.equal(pin.gone[14], undefined);
-  assert.equal(pin.gone[15], 'k');
+  assert.deepEqual(pin.gone[15], { identityKey: 'k', at: 15 });
   assert.equal(e.vault.data.signal.sessions[`${nigar}.14`], undefined);
   assert.equal(e.vault.data.signal.sessions[`${nigar}.15`], 'kept');
 });
@@ -284,6 +287,30 @@ test('a code is made, answered and approved only through this person\'s server, 
   ] });
   await assert.rejects(e.removeDevice(0), /Choose a device/);
   await assert.rejects(e.removeDevice('2'), /Choose a device/);
+});
+
+test('a computer approved here is no news, until it was removed and comes back', async () => {
+  const two = cert(alpha, me, 2, { name: 'Aylin' });
+  let mine = [];
+  const e = app(() => [{ address: me, name: 'Aylin', devices: [e.vault.data.me.cert, ...mine] }]);
+  await e.syncContacts();
+  const inner = e.net.request;
+  const asked = { label: 'DESKTOP-7Q2', identityKey: two.identityKey, authKey: two.authKey };
+  e.net.request = async (method, url, opts = {}) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/v1/devices/link/approve') { mine = [two]; return { device: 2 }; }
+    if (path === '/api/v1/devices/link') return method === 'POST' ? { code: 'alpha.example/ABCD-EFGH-IJKL-MNOP', link: 'l' } : { link: 'l', asked };
+    return inner(method, url, opts);
+  };
+  await e.showCode();
+  await e.codeAnswered();
+  await e.approveCode();
+  assert.deepEqual([devicesOf(e, me), e.snapshot().added], [[1, 2], []]);
+  mine = [];
+  await e.syncContacts();
+  mine = [two];
+  await e.syncContacts();
+  assert.deepEqual(e.snapshot().added.map((n) => [n.device, n.back]), [[2, true]]);
 });
 
 test('keys handed out for someone else, or that do not check out, start no session, and the message waits', async () => {

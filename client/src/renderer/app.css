@@ -171,6 +171,7 @@ button.secondary:hover:not(:disabled) { background: var(--side); }
 .msg[data-status="failed"] { color: var(--ink); background: color-mix(in srgb, var(--bad) 12%, var(--card)); border: 1px solid color-mix(in srgb, var(--bad) 55%, var(--rule)); }
 .msg[data-status="failed"] .meta { color: var(--bad); font-weight: 650; }
 .msg .text { display: inline; }
+.from-gone { display: block; margin-bottom: 3px; font-size: 12px; font-weight: 600; color: var(--warn); }
 .msg::after { content: ""; display: block; clear: both; }
 .msg.system { align-self: center; max-width: 80%; margin: 10px 0; padding: 6px 14px; font-size: 13px; color: var(--soft); background: var(--side); border: 1px solid var(--rule); box-shadow: none; text-align: center; }
 .file { display: flex; gap: 12px; align-items: center; min-width: 240px; padding: 4px 0 2px; white-space: normal; }

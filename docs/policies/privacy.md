@@ -91,7 +91,7 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 
 The server sees who writes to whom, when, and how large each message is. It never sees what is written. Your organization's admin sees the People, Partners and Reports pages. In the database, the organization's key, the admins' authenticator secrets and report notes are sealed with a key kept in a separate file, so a copy of the database alone does not reveal them.
 
-Your admin can remove one of your devices, or all of them with a new invite, so that you, or someone else, can join again as you. A device added to your account shows on your other devices and in the conversations of everyone you write with, and a new invite shows them that your devices changed, so neither happens unnoticed. Messages from before stay on the devices that had them; a new device starts empty.
+Your admin can remove one of your devices, or all of them with a new invite, so that you, or someone else, can join again as you. A device added to your account shows on your other devices and in the conversations of everyone you write with, a removed device that comes back shows there too, and a new invite shows them that your devices changed, so none of it happens unnoticed. Messages from before stay on the devices that had them; a new device starts empty.
 
 ## Updates
 

@@ -88,6 +88,17 @@ const convOf = (e, address) => e.snapshot().convs[address] || [];
 const texts = (e, address) => convOf(e, address).map((m) => `${m.dir}:${m.text ?? m.file?.name}`);
 const devicesOf = (e, address) => Object.keys(e.vault.data.pins[address].devices).map(Number);
 
+// heard waits until the server of e's person lists device id of address, or
+// no longer does. The app is told nothing of it. One ask may join a read of
+// a partner's list that began before the change, and give the list from then.
+async function heard(e, address, id, listed) {
+  for (const end = Date.now() + 15000; ; await new Promise((r) => setTimeout(r, 50))) {
+    const { people } = await e.api('GET', '/api/v1/contacts');
+    if (people.find((p) => p.address === address).devices.some((d) => d.device === id) === listed) return;
+    if (Date.now() > end) throw new Error('the server did not hear of the change');
+  }
+}
+
 let laptop, desktop, kamran, nigar;
 
 test('a computer is added with a code shown on one the person uses, once both show the same number', async () => {
@@ -301,7 +312,8 @@ test('a computer removes itself and deletes what it holds; the last one stays', 
   await assert.rejects(laptop.removeDevice(2), /not on your account/);
   // What the desktop sent before it was removed still opens at Kamran's,
   // and does not bring it back.
-  await kamran.syncContacts(true);
+  await heard(kamran, AYLIN, 2, false);
+  await kamran.syncContacts();
   await kamran.pollOnce();
   assert.equal(texts(kamran, AYLIN).at(-1), 'in:and back');
   assert.deepEqual(devicesOf(kamran, AYLIN), [1]);
@@ -318,7 +330,6 @@ test('a computer removes itself and deletes what it holds; the last one stays', 
   assert.deepEqual([await keysLeft(laptop), await keysLeft(kamran)], [mine, his]);
 });
 
-// What the question before removing this computer promises (C3).
 test('a computer whose answer was lost is added once, with the number both screens show (C161)', async () => {
   const before = (await laptop.ownDevices()).devices.map((d) => d.id);
   let pc = await engine('lossy');
@@ -347,6 +358,7 @@ test('a computer whose answer was lost is added once, with the number both scree
   await laptop.removeDevice(fresh[0].id);
 });
 
+// What the question before removing this computer promises (C3).
 test('a computer that removed itself joins again with a new code, as a new device', async () => {
   const old = desktop.me;
   await desktop.joinAgain();
@@ -361,12 +373,45 @@ test('a computer that removed itself joins again with a new code, as a new devic
   assert.ok(desktop.me.device > old.device);
   assert.equal(desktop.snapshot().removed, '');
   await desktop.syncContacts();
-  await kamran.syncContacts(true);
+  await heard(kamran, AYLIN, desktop.me.device, true);
+  await kamran.syncContacts();
   await kamran.sendText(AYLIN, 'back on both');
   await laptop.pollOnce();
   await desktop.pollOnce();
   assert.equal(texts(laptop, KAMRAN).at(-1), 'in:back on both');
   assert.deepEqual(texts(desktop, KAMRAN), ['in:back on both']);
+});
+
+// The server refuses a message that leaves out a device the sender's app has
+// not heard of, so it goes again, to that one too (C30).
+test('a computer added a moment ago misses nothing, before the apps that write to it hear of it', async () => {
+  const late = await engine('late');
+  const { code } = await laptop.showCode();
+  await late.askToAdd(code);
+  await laptop.codeAnswered();
+  const { device } = await laptop.approveCode();
+  // Before it is back, a colleague, a partner and another computer of one's
+  // own write. The partner's server has read the list again by then.
+  for (const e of [nigar, kamran, desktop]) assert.ok(!devicesOf(e, AYLIN).includes(device));
+  await nigar.sendText(AYLIN, 'from a colleague');
+  await heard(kamran, AYLIN, device, true);
+  await kamran.sendText(AYLIN, 'from a partner');
+  await desktop.sendText(KAMRAN, 'from my other computer');
+  assert.equal((await late.addedYet()).state, 'added');
+  await late.syncContacts();
+  await late.pollOnce();
+  assert.deepEqual(texts(late, NIGAR), ['in:from a colleague']);
+  assert.deepEqual(texts(late, KAMRAN), ['in:from a partner', 'out:from my other computer']);
+  for (const e of [nigar, kamran, desktop]) assert.ok(devicesOf(e, AYLIN).includes(device));
+  await kamran.pollOnce();
+
+  // Removed again, what it sent before says where it came from (S43).
+  await late.sendText(KAMRAN, 'sent just before');
+  await laptop.removeDevice(device);
+  await heard(kamran, AYLIN, device, false);
+  await kamran.syncContacts();
+  await kamran.pollOnce();
+  assert.deepEqual(convOf(kamran, AYLIN).slice(-2).map((m) => [m.text, m.gone]), [['from my other computer', undefined], ['sent just before', true]]);
 });
 
 // A lost computer may never update. It hears that it was removed all the
@@ -380,7 +425,7 @@ test('an app too old for its server still hears that its computer was removed', 
   };
   await outdated(desktop);
   assert.equal(desktop.snapshot().removed, '');
-  assert.deepEqual(texts(desktop, KAMRAN), ['in:back on both']);
+  assert.deepEqual(texts(desktop, KAMRAN), ['in:back on both', 'out:from my other computer']);
   await laptop.removeDevice(desktop.me.device);
   await assert.rejects(desktop.pollOnce(), (err) => err instanceof HttpError && err.status === 410);
   assert.match(desktop.snapshot().removed, /^This computer was removed from your Mohur account on /);

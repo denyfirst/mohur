@@ -114,6 +114,10 @@ person against it is that every addition is visible (decision 4).
   conversation reads the same on each.
 - A message waiting in the outbox is encrypted again at each try, for the
   devices current then.
+- Since 20 December 2026, the app says whose devices a message must all
+  reach, and the server refuses one that leaves a device out and names it.
+  Before, a computer added a moment ago missed, without a word, what came
+  from apps that had not read the directory since.
 
 **Files:**
 - A file is uploaded once. The recipient's devices fetch it, and so do the
@@ -144,6 +148,10 @@ the design could have. Leaving it out also keeps the protocol as it is.
     then ask the person by another way.
   - The notice is one line in the conversation. Nothing has to be pressed.
   - It does not name the computer, whose name can say more than it needs to.
+- Since 20 December 2026, a removed device that comes back is told of each
+  time too, to partners and colleagues in the conversation and to the person
+  as a notice. Before, it came back without a word, so whoever ran the
+  server could let a stolen device read for a while and take it away again.
 - **The admin's People page** lists each person's devices: their names, when
   each was added and by which device, the app version and the last sign-in.
 
@@ -182,6 +190,12 @@ the design could have. Leaving it out also keeps the protocol as it is.
   refused, as an older certificate is refused today.
 - A device that leaves the list gets nothing more. Its key and session stay,
   so what it sent before still opens, and only the list brings it back.
+- Since 20 December 2026, what comes from such a device says so, and 31 days
+  after it went nothing from it is taken. Mail waits on servers for 30 days
+  at most, so by then only someone else who holds the device can be sending.
+  Considered and not taken: refusing it all at once. What the person wrote
+  just before they removed the device would then be lost, without either of
+  the two learning of it.
 
 ### 7. The server
 

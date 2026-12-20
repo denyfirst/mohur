@@ -809,7 +809,7 @@ function sendAnswers(app) {
   const api = app.api;
   const s = { answers: [], rest: 200, tries: 0, restore: () => { app.api = api; } };
   app.api = async function (method, apiPath, opts) {
-    if (method === 'POST' && apiPath === '/api/v1/send') {
+    if (method === 'POST' && apiPath.startsWith('/api/v1/send?')) {
       s.tries++;
       const how = s.answers.length ? s.answers.shift() : s.rest;
       if (how === 0) throw new Unreachable('connect ECONNREFUSED');
@@ -885,7 +885,7 @@ test('a message for an organization that cannot take it yet holds up no one else
   let betaWaits = false;
   const tries = [];
   ilkin.api = async function (method, apiPath, opts) {
-    if (method === 'POST' && apiPath === '/api/v1/send') {
+    if (method === 'POST' && apiPath.startsWith('/api/v1/send?')) {
       const to = opts.body.envelopes[0].to;
       tries.push(to);
       if (serverDown) throw new Unreachable('connect ECONNREFUSED');
@@ -993,7 +993,7 @@ test('a lost acknowledgement loses no receipt, and the batch that comes again ma
   let sends = 0;
   samir.api = async function (method, apiPath, opts) {
     if (apiPath === '/api/v1/inbox/ack' && acks++ === 0) throw new Unreachable('socket hang up');
-    if (apiPath === '/api/v1/send') sends++;
+    if (apiPath.startsWith('/api/v1/send?')) sends++;
     return api.call(this, method, apiPath, opts);
   };
   try {
