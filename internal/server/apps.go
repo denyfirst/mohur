@@ -36,7 +36,8 @@ func parseApp(v string) ([3]int, bool) {
 	return out, true
 }
 
-// appOlder reports whether app version a comes before b. Both are valid.
+// appOlder reports whether app version a comes before b. Both are valid, or
+// "" for an app that gave none, which comes before every other.
 func appOlder(a, b string) bool {
 	x, _ := parseApp(a)
 	y, _ := parseApp(b)
@@ -54,25 +55,42 @@ func (s *Server) oldestApp() string { return *s.oldest.Load() }
 // setOldestApp raises or lowers the oldest app; tests only.
 func (s *Server) setOldestApp(v string) { s.oldest.Store(&v) }
 
-// appVersion reads the version the app gave. An app too old for this server,
-// or one that gives none, is asked to update; a malformed version is refused.
-// On false the answer has been written.
-func (s *Server) appVersion(w http.ResponseWriter, r *http.Request) (string, bool) {
+// firstToldApp is the first app that knows the answer that its device was
+// removed (410). One before it would only ask again and again, so it is asked
+// to update, and hears the rest then.
+const firstToldApp = "0.1.4"
+
+// appGiven reads the version the app gave, "" when it gave none. A malformed
+// version, or more than one, is refused: on false the answer has been written.
+func appGiven(w http.ResponseWriter, r *http.Request) (string, bool) {
 	vals := r.Header.Values(AppHeader)
-	if len(vals) > 1 {
+	if len(vals) == 0 {
+		return "", true
+	}
+	if _, ok := parseApp(vals[0]); !ok || len(vals) > 1 {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return "", false
 	}
-	oldest := s.oldestApp()
-	if len(vals) == 1 {
-		if _, ok := parseApp(vals[0]); !ok {
-			fail(w, http.StatusBadRequest, "Refused.")
-			return "", false
-		}
-		if !appOlder(vals[0], oldest) {
-			return vals[0], true
-		}
+	return vals[0], true
+}
+
+// tooOld reports whether this server no longer works with an app of this
+// version, or with one that gave none.
+func (s *Server) tooOld(app string) bool { return appOlder(app, s.oldestApp()) }
+
+// askToUpdate answers an app that is too old for this server.
+func (s *Server) askToUpdate(w http.ResponseWriter) {
+	fail(w, http.StatusUpgradeRequired, "This Mohur app is too old for your organization's server. Update Mohur to "+s.oldestApp()+" or newer, then open it again.")
+}
+
+// appWorks reports whether this server works with the app that asks to join.
+// On false the answer has been written: an app too old, or one that gives no
+// version, is asked to update, and a malformed version is refused.
+func (s *Server) appWorks(w http.ResponseWriter, r *http.Request) bool {
+	app, ok := appGiven(w, r)
+	if ok && s.tooOld(app) {
+		s.askToUpdate(w)
+		return false
 	}
-	fail(w, http.StatusUpgradeRequired, "This Mohur app is too old for your organization's server. Update Mohur to "+oldest+" or newer, then open it again.")
-	return "", false
+	return ok
 }

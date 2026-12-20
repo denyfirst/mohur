@@ -70,9 +70,32 @@ var (
 	allBuckets = [][]byte{bucketMeta, bucketAdmins, bucketPeople, bucketInvites, bucketConnections, bucketQueue, bucketBlobs, bucketNonces, bucketDirectory, bucketReports, bucketACME, bucketLeft, bucketHeld, bucketLinks, bucketDeclined, bucketOwed, bucketEnded}
 )
 
+// database is the bolt database, which tests can make act as on a full disk.
+type database struct {
+	*bolt.DB
+	full atomic.Bool
+}
+
+// errDiskFull is what a change that could not be written returns in tests.
+var errDiskFull = errors.New("no space left on device")
+
+// Update runs a change. On a full disk the change runs, and fails as it is
+// written: nothing of it stays, and what it refuses is still refused.
+func (d *database) Update(change func(*bolt.Tx) error) error {
+	return d.DB.Update(func(tx *bolt.Tx) error {
+		if err := change(tx); err != nil {
+			return err
+		}
+		if d.full.Load() {
+			return errDiskFull
+		}
+		return nil
+	})
+}
+
 // Store is the server's database.
 type Store struct {
-	db       *bolt.DB
+	db       *database
 	aead     cipher.AEAD
 	macKey   []byte
 	copyKey  []byte
@@ -185,7 +208,7 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	st := &Store{db: db, aead: aead, macKey: macKey, copyKey: sealing, resetKey: resetKey, dir: dir, blobs: blobs, hashing: make(chan struct{}, hashSlots), coming: map[string]int64{}}
+	st := &Store{db: &database{DB: db}, aead: aead, macKey: macKey, copyKey: sealing, resetKey: resetKey, dir: dir, blobs: blobs, hashing: make(chan struct{}, hashSlots), coming: map[string]int64{}}
 	st.SetClock(time.Now)
 	st.SetFileLimits(defaultFileLimits(blobDir))
 	// Nothing is being received before the server starts, so every file no
@@ -207,6 +230,10 @@ func (s *Store) Close() error { return errors.Join(s.db.Close(), s.blobs.Close()
 
 // SetClock replaces the clock; tests only. It is safe while requests run.
 func (s *Store) SetClock(now func() time.Time) { s.clock.Store(&now) }
+
+// SetDiskFull makes every change fail as on a full disk, or lets them
+// through again; tests only. It is safe while requests run.
+func (s *Store) SetDiskFull(full bool) { s.db.full.Store(full) }
 
 func (s *Store) now() time.Time { return (*s.clock.Load())() }
 
@@ -289,6 +316,16 @@ func get[T any](tx *bolt.Tx, bucket []byte, key string) (T, error) {
 		return v, ErrNotFound
 	}
 	return v, json.Unmarshal(raw, &v)
+}
+
+// refusedIfMissing turns a record that is not there into a refusal. A read
+// that failed stays what it is, so no one hears that they, or their code, are
+// not known when the server could not look.
+func refusedIfMissing(err error) error {
+	if errors.Is(err, ErrNotFound) {
+		return ErrRefused
+	}
+	return err
 }
 
 func put(tx *bolt.Tx, bucket []byte, key string, v any) error {

@@ -36,7 +36,8 @@
   that, or one that was removed, offers Join again: it keeps its
   conversations for a new invite or code from the same organization. The
   People page shows which app version each person runs, and an app too old
-  for the server is asked to update.
+  for the server is asked to update, unless its computer was removed: it
+  hears that instead, and does what a newer one does then.
   A person has up to five devices, numbered from 1 to 127, a number never
   given twice. The first joins with an invite; the person
   adds each further one from a device they already have, with a one-time code

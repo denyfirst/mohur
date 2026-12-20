@@ -251,7 +251,7 @@ func TestALinkCodeStopsWorking(t *testing.T) {
 	if err := ask(code, joinOther(9)); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a sixth device asked: %v", err)
 	}
-	if _, _, err := s.NewLink("aylin", first); !errors.Is(err, ErrRefused) {
+	if _, _, err := s.NewLink("aylin", first); !errors.Is(err, ErrMostDevices) {
 		t.Fatalf("a code with five devices: %v", err)
 	}
 

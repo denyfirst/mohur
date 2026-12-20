@@ -34,7 +34,7 @@ func TestAppVersionsCompareAsNumbers(t *testing.T) {
 	}{
 		{"0.1.0", "0.1.0", false}, {"0.1.0", "0.1.1", true}, {"0.1.1", "0.1.0", false},
 		{"0.9.0", "0.10.0", true}, {"0.10.0", "0.9.0", false}, {"9.0.0", "10.0.0", true},
-		{"1.0.0", "0.99.99", false}, {"0.2.0", "1.0.0", true}, {"2.0.0", "1.9999.9999", false},
+		{"1.0.0", "0.99.99", false}, {"", "0.0.1", true}, {"", OldestApp, true}, {"0.2.0", "1.0.0", true}, {"2.0.0", "1.9999.9999", false},
 	} {
 		if got := appOlder(c.a, c.b); got != c.older {
 			t.Errorf("appOlder(%s, %s) = %v", c.a, c.b, got)

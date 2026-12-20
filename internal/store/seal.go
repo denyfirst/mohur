@@ -73,7 +73,7 @@ func copyKey(instanceKey []byte) ([]byte, error) {
 // deleted is in no later copy. It reads in one transaction, so the server
 // keeps working meanwhile. It returns the copy's size.
 func (s *Store) MakeCopy(dir *os.Root, name string, made time.Time) (int64, error) {
-	return makeCopy(s.db, s.copyKey, dir, name, made)
+	return makeCopy(s.db.DB, s.copyKey, dir, name, made)
 }
 
 // makeCopy writes src as MakeCopy does, sealed with key.
