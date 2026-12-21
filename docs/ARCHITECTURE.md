@@ -654,7 +654,9 @@ copied it, and a saved file stays where it was saved.
 - A message, and each receipt, goes into the outbox, saved, before its first
   try, and leaves it once sent, so a try the app quits during goes at the
   next start; as it quits, the app waits up to three seconds for what it is
-  sending. A message from an older app that was still being sent is shown
+  sending and for the step of its round in hand, ends the wait for new mail
+  at once, and begins nothing more, so a stopped app asks its server nothing
+  after it stopped. A message from an older app that was still being sent is shown
   as not sent. Each item leaves the outbox as it is at that moment, so
   reading the contacts again during a pass, which may take out messages to
   someone who left or older than the organization keeps, sends nothing twice

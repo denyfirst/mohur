@@ -57,7 +57,9 @@ export class Net {
   // version, given only to the person's own server when joining and signing in.
   // sig is a signature with this computer's sign-in key over what it asks.
   // dated hears the time the server gave with its answer, whatever that is.
-  request(method, url, { body, token, app, sig, dated, raw = false, timeout = 30000, limit = 64 << 20 } = {}) {
+  // signal ends the request when it is aborted, as when the app stops while
+  // it waits for mail.
+  request(method, url, { body, token, app, sig, dated, signal, raw = false, timeout = 30000, limit = 64 << 20 } = {}) {
     return new Promise((resolve, reject) => {
       const u = new URL(url);
       if (u.protocol !== 'https:') return reject(new Error('HTTPS only'));
@@ -74,7 +76,7 @@ export class Net {
       if (token) headers.Authorization = 'Bearer ' + token;
       if (app) headers['Mohur-App'] = app;
       if (sig) headers['Mohur-Signature'] = sig;
-      const req = https.request(u, { method, headers, agent: this.agent, lookup: this.lookup, timeout }, (res) => {
+      const req = https.request(u, { method, headers, agent: this.agent, lookup: this.lookup, timeout, signal }, (res) => {
         const date = Date.parse(res.headers.date);
         if (dated && Number.isFinite(date)) dated(date);
         const chunks = [];

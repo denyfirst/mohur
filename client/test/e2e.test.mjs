@@ -51,11 +51,14 @@ const oldestApp = fs.readFileSync(path.join(root, 'internal', 'server', 'apps.go
 const updateTo = new RegExp('Update Mohur to ' + oldestApp.replaceAll('.', '\\.') + ' or newer');
 
 const keys = {};
+// logs keeps what each engine logged, for a test that fails to say why.
+const logs = {};
 async function engine(name, version = appVersion, clock = undefined) {
   keys[name] ||= crypto.randomBytes(32);
   const vault = await Vault.open(path.join(tmp, name, 'vault.bin'), async () => keys[name]);
   const net = new Net({ resolver: lab.resolver, extraCA: fs.readFileSync(lab.ca, 'utf8') });
-  return new Engine(vault, net, { label: name + "'s laptop", appVersion: version, clock, ticks: clock });
+  const log = (m) => (logs[name] ||= []).push(`${new Date().toISOString()} ${m}`);
+  return new Engine(vault, net, { label: name + "'s laptop", appVersion: version, clock, ticks: clock, log });
 }
 
 let aylin, kamran, fileData;
@@ -1027,7 +1030,8 @@ test('a partner between devices stays readable, and can be written to again once
   await aylin.syncContacts(true);
   await elvin.sendText('aylin@alpha.e2e.test', 'My laptop is acting up.');
   while (await aylin.pollOnce() > 0) { /* drain */ }
-  assert.deepEqual(texts(aylin, 'elvin@beta.e2e.test'), ['My laptop is acting up.']);
+  const sent = elvin.vault.data.convs['aylin@alpha.e2e.test'].at(-1);
+  assert.deepEqual(texts(aylin, 'elvin@beta.e2e.test'), ['My laptop is acting up.'], JSON.stringify({ sent: sent.status, aylin: (logs.aylin || []).slice(-5) }));
 
   // New device takes Elvin out of the directory until he joins again. The
   // conversation stays, to be read, and says why nothing can be sent.
