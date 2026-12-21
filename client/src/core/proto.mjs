@@ -76,21 +76,59 @@ export function serverOK(server, domain) {
   return m[1] === domain || m[1].endsWith('.' + domain);
 }
 
+// mohurRecords mirrors proto.MohurRecords: the TXT records that are Mohur's,
+// those that start v=mohur1. A name may hold other TXT records too.
+export function mohurRecords(records) {
+  return records.filter((r) => r === 'v=mohur1' || r.startsWith('v=mohur1 '));
+}
+
+// The characters Go's strings.Fields splits a record on (unicode.IsSpace):
+// not quite JavaScript's \s, which also takes U+FEFF and leaves out U+0085.
+const SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+
+// parseTXT mirrors proto.ParseTXT, so a record the server reads as right the
+// app reads the same (C159): fields split on any run of space, each a name
+// and what follows its first '='; a name twice is refused, and one the
+// record does not need, even an empty one, is let be, so the record can grow.
 export function parseTXT(records, domain) {
-  const found = records.filter((r) => r === 'v=mohur1' || r.startsWith('v=mohur1 '));
+  const found = mohurRecords(records);
   if (found.length !== 1) throw new Error('no single Mohur record');
-  const out = {};
-  for (const f of found[0].split(/\s+/).slice(1)) {
+  const out = new Map();
+  for (const f of found[0].split(SPACE).filter(Boolean).slice(1)) {
     const i = f.indexOf('=');
-    if (i < 1) throw new Error('bad record');
-    const k = f.slice(0, i);
-    const v = f.slice(i + 1);
-    if (k in out) throw new Error('bad record');
-    out[k] = v;
+    if (i < 0 || out.has(f.slice(0, i))) throw new Error('bad record');
+    out.set(f.slice(0, i), f.slice(i + 1));
   }
-  if (!serverOK(out.server, domain)) throw new Error('server not under the domain');
-  if (unb64(out.key || '').length !== 32) throw new Error('bad key');
-  return { server: out.server, key: out.key };
+  const server = out.get('server');
+  const key = out.get('key');
+  if (!serverOK(server, domain)) throw new Error('server not under the domain');
+  if (unb64(key || '').length !== 32) throw new Error('bad key');
+  return { server, key };
+}
+
+// TXTError is a domain's _mohur records that give no key, and why, as
+// servers tell them apart: 'none' (no record), 'many' (more than one) or
+// 'bad' (one that cannot be read).
+export class TXTError extends Error {
+  constructor(why) {
+    super(`Mohur DNS record: ${why}`);
+    this.why = why;
+  }
+}
+
+// readTXT reads a domain's _mohur records as discover.TXTAt does: a value
+// with v=mohur1 inside but not at its start is the record pasted with
+// something around it, such as quotes.
+export function readTXT(records, domain) {
+  if (!Array.isArray(records) || !records.every((r) => typeof r === 'string')) throw new TXTError('bad');
+  const found = mohurRecords(records);
+  if (found.length > 1) throw new TXTError('many');
+  if (!found.length) throw new TXTError(records.some((r) => r.includes('v=mohur1')) ? 'bad' : 'none');
+  try {
+    return parseTXT(found, domain);
+  } catch {
+    throw new TXTError('bad');
+  }
 }
 
 export function checkOrgDoc(d) {

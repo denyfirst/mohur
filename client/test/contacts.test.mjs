@@ -10,6 +10,8 @@ import { Engine } from '../src/core/engine.mjs';
 import { HttpError, Net, Unreachable } from '../src/core/net.mjs';
 import { b64, sign, ContextDevice } from '../src/core/proto.mjs';
 
+const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : null);
+
 function org(domain) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
   return { domain, key: b64(publicKey.export({ format: 'der', type: 'spki' }).subarray(12)), privateKey };
@@ -92,8 +94,9 @@ function shorter(t, ms) {
 test('partners\' DNS is looked up at once, for at most DNS_WAIT, and holds up no message', { timeout: 10000 }, async (t) => {
   shorter(t, 400);
   const [beta, gamma, delta] = partners;
-  // Our server lists delta with another key than its DNS gives: only the
-  // DNS answer, in time, blocks it.
+  // None of them was seen before. Our server lists delta with another key
+  // than its DNS gives, and beta's DNS does not answer: only gamma, whose
+  // DNS gives its key in time, is taken.
   const { e, looked } = app({
     answers: { '/api/v1/contacts': () => contacts([beta, gamma, { ...delta, key: org(delta.domain).key }]) },
     dns: async (domain) => {
@@ -115,71 +118,146 @@ test('partners\' DNS is looked up at once, for at most DNS_WAIT, and holds up no
   // The read ends with DNS_WAIT, beta still hanging.
   assert.ok(took >= 380 && took < 1500, `the read took ${took} ms`);
   assert.deepEqual(looked, { 'beta.example': 1, 'gamma.example': 1, 'delta.example': 1 });
-  const orgs = e.vault.data.orgs;
-  assert.deepEqual([orgs['beta.example'].blocked, orgs['gamma.example'].blocked, orgs['delta.example'].blocked], [false, false, true]);
+  assert.deepEqual(Object.keys(e.vault.data.orgs), ['gamma.example']);
+  assert.equal(e.orgKey('gamma.example'), gamma.key);
+  assert.deepEqual([e.orgKey('beta.example'), e.orgKey('delta.example')], [null, null]);
 });
 
-test('a DNS key is kept for five minutes while it agrees or the lookup failed, and one that differs is looked up at every read', { timeout: 10000 }, async (t) => {
+// S42: whoever answers this computer's DNS, as on a café's Wi-Fi, could
+// block a partner whose key it held, and every message from it was dropped.
+// S34, S44: a partner never seen was taken with whatever key our server gave
+// when DNS failed.
+test('a key the app holds needs no lookup, and one it does not is taken only when DNS gives it', { timeout: 10000 }, async (t) => {
   shorter(t, 300);
   const [beta, gamma] = partners;
   const other = org('beta.example');
   let server = [beta, gamma];
-  let betaDNS = beta.key;
-  let gammaDNS = () => { throw new Error('SERVFAIL'); };
-  const { e, looked } = app({
+  let betaDNS = () => txtOf(beta);
+  let gammaDNS = () => { throw Object.assign(new Error('queryTxt ESERVFAIL'), { code: 'ESERVFAIL' }); };
+  const { e, looked, logged } = app({
     answers: { '/api/v1/contacts': () => contacts(server) },
-    dns: async (domain) => (domain === beta.domain ? txtOf(beta, betaDNS) : gammaDNS()),
+    dns: async (domain) => (domain === beta.domain ? betaDNS() : gammaDNS()),
   });
+  const orgs = () => e.vault.data.orgs;
   let now = 0;
   e.ticks = () => now;
-  const blocked = (d) => e.vault.data.orgs[d].blocked;
 
+  // Beta's DNS gives its key: taken. Gamma's does not answer: not taken, and
+  // looked up again at every read.
+  await e.syncContacts();
+  assert.equal(e.orgKey('beta.example'), beta.key);
+  assert.equal(own(orgs(), 'gamma.example'), null);
+  assert.equal(e.orgKey('gamma.example'), null);
+  // Past the five minutes a key DNS gave is kept, too.
+  now += 5 * 60000;
   await e.syncContacts();
   await e.syncContacts();
-  assert.deepEqual(looked, { 'beta.example': 1, 'gamma.example': 1 }, 'kept for the second read');
-  assert.equal(blocked('beta.example'), false);
-  assert.equal(blocked('gamma.example'), false, 'a failed lookup falls back to the key known');
+  assert.deepEqual(looked, { 'beta.example': 1, 'gamma.example': 3 }, 'a key held is looked up no more');
+  assert.deepEqual(logged, ['partner gamma.example: its key is not taken, as DNS did not answer']);
 
-  // Our server gives another key for beta than its DNS: blocked, and looked
-  // up again at every read until they agree.
-  server = [{ ...beta, key: other.key }, gamma];
+  // Beta's DNS now gives another key, as a spoofed answer would: nothing
+  // changes, as it is not even asked.
+  betaDNS = () => txtOf(beta, other.key);
   await e.syncContacts();
-  assert.equal(blocked('beta.example'), true);
-  await e.syncContacts();
-  assert.equal(looked['beta.example'], 3);
-  betaDNS = other.key;
-  await e.syncContacts();
-  assert.equal(looked['beta.example'], 4);
-  assert.equal(blocked('beta.example'), false, 'the new key in DNS is seen at once');
-  assert.equal(e.vault.data.orgs['beta.example'].key, other.key);
+  assert.deepEqual(orgs()['beta.example'], { name: 'beta.example', key: beta.key, blocked: false });
+  assert.equal(looked['beta.example'], 1);
 
-  // Gamma's failed lookup is not tried again for five minutes.
-  assert.equal(looked['gamma.example'], 1);
-  now += 5 * 60000 - 1000;
-  await e.syncContacts();
-  assert.equal(looked['gamma.example'], 1);
-  assert.equal(looked['beta.example'], 4, 'an agreeing key is kept as long');
-  now += 1000;
+  // Gamma's DNS answers with its key: taken at the next read.
   gammaDNS = () => txtOf(gamma);
   await e.syncContacts();
-  assert.deepEqual(looked, { 'beta.example': 5, 'gamma.example': 2 });
+  assert.equal(e.orgKey('gamma.example'), gamma.key);
 
-  // A server that changes gamma's key is caught even while the DNS key is
-  // kept: the kept key is the DNS one, not the server's.
-  server = [{ ...beta, key: other.key }, { ...gamma, key: org('gamma.example').key }];
+  // Our server gives beta a new key that its DNS does not give: beta is held
+  // with the old key, says why, and is looked up at every read.
+  server = [{ ...beta, key: other.key }, gamma];
+  betaDNS = () => txtOf(beta);
   await e.syncContacts();
-  assert.equal(blocked('gamma.example'), true);
+  await e.syncContacts();
+  assert.deepEqual(orgs()['beta.example'], { name: 'beta.example', key: beta.key, blocked: true, unconfirmed: 'record' });
+  assert.equal(e.orgKey('beta.example'), null);
+  assert.equal(looked['beta.example'], 3);
+  betaDNS = () => { throw Object.assign(new Error('queryTxt ETIMEOUT'), { code: 'ETIMEOUT' }); };
+  await e.syncContacts();
+  assert.equal(orgs()['beta.example'].unconfirmed, 'down');
+
+  // The new key in DNS: taken at once, as the partner set up its server again.
+  betaDNS = () => txtOf(other);
+  await e.syncContacts();
+  assert.deepEqual(orgs()['beta.example'], { name: 'beta.example', key: other.key, blocked: false });
+  assert.deepEqual(logged.slice(1), [
+    'partner beta.example: its new key is not taken, as its DNS record does not give it',
+    'partner beta.example: its new key is not taken, as DNS did not answer',
+    'partner beta.example has a new key: what was trusted under the old one was dropped',
+  ]);
+
+  // A key DNS gave that is not the one our server gives is looked up again
+  // at the next read, kept or not.
+  const third = org('beta.example');
+  server = [{ ...beta, key: third.key }, gamma];
+  await e.syncContacts();
+  assert.equal(orgs()['beta.example'].unconfirmed, 'record');
+  betaDNS = () => txtOf(third);
+  await e.syncContacts();
+  assert.equal(e.orgKey('beta.example'), third.key);
+  assert.equal(looked['beta.example'], 7);
+
+  // A server that gives back the key held while a partner is held is
+  // checked too: that key is trusted no more than a new one.
+  server = [{ ...beta, key: org('beta.example').key }, gamma];
+  await e.syncContacts();
+  now += 5 * 60000;
+  server = [{ ...beta, key: third.key }, gamma];
+  betaDNS = () => { throw Object.assign(new Error('queryTxt ETIMEOUT'), { code: 'ETIMEOUT' }); };
+  await e.syncContacts();
+  assert.deepEqual(orgs()['beta.example'], { name: 'beta.example', key: third.key, blocked: true, unconfirmed: 'down' });
+  betaDNS = () => txtOf(third);
+  await e.syncContacts();
+  assert.deepEqual(orgs()['beta.example'], { name: 'beta.example', key: third.key, blocked: false });
+  assert.equal(logged.filter((l) => l.includes('has a new key')).length, 2, 'the same key again is no new server');
 });
 
-test('a record that does not read as one is a failed lookup, and stops nothing', { timeout: 10000 }, async (t) => {
+test('a record that gives no key takes nothing, and a partner already held keeps its old key', { timeout: 10000 }, async (t) => {
   shorter(t, 300);
-  const [beta, gamma] = partners;
-  const records = { 'beta.example': ['v=mohur1 nonsense'], 'gamma.example': ['v=mohur1 server=mohur.gamma.example key=' + gamma.key, 'v=mohur1 server=x key=y'] };
-  const { e, looked } = app({ answers: { '/api/v1/contacts': () => contacts([beta, gamma]) }, dns: async (domain) => records[domain] });
+  const [beta, gamma, delta] = partners;
+  const gone = (code) => () => { throw Object.assign(new Error('queryTxt ' + code), { code }); };
+  const records = {
+    'beta.example': () => ['v=mohur1 nonsense'],
+    'gamma.example': () => ['v=mohur1 server=mohur.gamma.example key=' + gamma.key, 'v=mohur1 server=x key=y'],
+    'delta.example': gone('ENOTFOUND'),
+  };
+  const { e, looked } = app({ answers: { '/api/v1/contacts': () => contacts([beta, gamma, delta]) }, dns: async (domain) => records[domain]() });
   await e.syncContacts();
   await e.syncContacts();
-  assert.deepEqual(looked, { 'beta.example': 1, 'gamma.example': 1 }, 'kept as failed lookups');
-  assert.deepEqual([e.vault.data.orgs['beta.example'].blocked, e.vault.data.orgs['gamma.example'].blocked], [false, false]);
+  assert.deepEqual(looked, { 'beta.example': 2, 'gamma.example': 2, 'delta.example': 2 }, 'looked up again at every read');
+  assert.deepEqual(e.vault.data.orgs, {});
+
+  // Each way a record gives no key holds a partner whose key changed, with
+  // the old one; only DNS that did not answer is told apart.
+  for (const [why, dns] of [['record', () => ['v=mohur1 nonsense']], ['record', gone('ENODATA')], ['record', gone('ENOTFOUND')], ['down', gone('ECONNREFUSED')],
+    ['down', () => { throw new Error('no network'); }], ['record', () => 'v=mohur1'], ['record', () => [1, 2]], ['down', never]]) {
+    const old = org('beta.example');
+    e.vault.data.orgs['beta.example'] = { name: 'Beta', key: old.key, blocked: false };
+    records['beta.example'] = dns;
+    await e.syncContacts();
+    assert.deepEqual(e.vault.data.orgs['beta.example'], { name: 'beta.example', key: old.key, blocked: true, unconfirmed: why }, String(dns));
+  }
+});
+
+test('the list is read as it should be, whatever else it holds', { timeout: 10000 }, async (t) => {
+  shorter(t, 300);
+  const [beta] = partners;
+  const odd = [null, 7, 'beta.example', { domain: '__proto__', key: beta.key }, { domain: 'constructor', key: beta.key }, { domain: 'BETA.example', key: beta.key },
+    { domain: 'beta.example' }, { domain: 'beta.example', key: 5 }, { domain: 'alpha.example', name: 'Alpha LLC', key: alpha.key }];
+  const { e, looked } = app({
+    answers: { '/api/v1/contacts': () => ({ ...contacts([beta]), orgs: [...odd, ...contacts([beta]).orgs, { domain: 'beta.example', name: 'Second', key: org('beta.example').key }] }) },
+    dns: async () => txtOf(beta),
+  });
+  await e.syncContacts();
+  assert.deepEqual(looked, { 'beta.example': 1 });
+  assert.deepEqual(Object.keys(e.vault.data.orgs), ['beta.example']);
+  assert.equal(e.orgKey('beta.example'), beta.key, 'the first listing of a domain counts');
+  assert.equal(Object.getPrototypeOf(e.vault.data.orgs), Object.prototype);
+  assert.equal(e.orgKey('constructor'), null);
 });
 
 test('a lookup that runs is not started again, and its late answer is kept', { timeout: 10000 }, async (t) => {
@@ -201,6 +279,99 @@ test('a lookup that runs is not started again, and its late answer is kept', { t
   assert.ok(Date.now() - start < 250, 'the read waited for DNS');
   assert.equal(looked.again, undefined);
   assert.equal(e.vault.data.orgs['beta.example'].blocked, false);
+});
+
+// A list from a server whose key for a partner this app does not take
+// neither drops nor adds a device of its people.
+test('the people of a partner held are left as they were', { timeout: 10000 }, async (t) => {
+  shorter(t, 100);
+  const [beta] = partners;
+  const kamran = 'kamran@beta.example';
+  const one = cert(beta, kamran, 1, 'Kamran');
+  const other = org('beta.example');
+  let listed = { key: beta.key, devices: [one] };
+  const { e } = app({
+    answers: { '/api/v1/contacts': () => contacts([{ ...beta, key: listed.key }], [{ address: kamran, name: 'Kamran', devices: listed.devices }]) },
+    dns: async () => txtOf(beta),
+  });
+  await e.syncContacts();
+  assert.deepEqual(Object.keys(e.vault.data.pins[kamran].devices), ['1']);
+  const pins = structuredClone(e.vault.data.pins);
+  listed = { key: other.key, devices: [cert(other, kamran, 2, 'Kamran')] };
+  await e.syncContacts();
+  assert.equal(e.vault.data.orgs['beta.example'].blocked, true);
+  assert.deepEqual(e.vault.data.pins, pins);
+  assert.deepEqual(e.vault.data.people, []);
+});
+
+// S42: messages from a partner whose key is not confirmed wait in the vault;
+// what waits is bounded, and each dropped says so in its conversation.
+test('what waits to be checked is bounded: 500 messages, 4 MiB, 30 days', { timeout: 30000 }, async (t) => {
+  shorter(t, 100);
+  const [beta] = partners;
+  const kamran = 'kamran@beta.example';
+  const from = cert(beta, kamran, 1, 'Kamran Əliyev');
+  const env = (body = 'AA', id = crypto.randomUUID()) => ({ id, from: kamran, fromDevice: 1, fromCert: from, type: 2, body });
+  const timedOut = () => { throw Object.assign(new Error('queryTxt ETIMEOUT'), { code: 'ETIMEOUT' }); };
+  const fresh = async () => {
+    let inbox = [];
+    const acked = [];
+    const r = app({
+      answers: {
+        '/api/v1/contacts': () => contacts([beta]),
+        '/api/v1/inbox': () => ({ envelopes: inbox.splice(0), directory: 1 }),
+        '/api/v1/inbox/ack': (method, opts) => { acked.push(...opts.body.ids); return {}; },
+      },
+      dns: timedOut,
+    });
+    await r.e.syncContacts();
+    r.receive = (envs) => { inbox = [...envs]; return r.e.pollOnce(); };
+    r.lines = () => (r.e.vault.data.convs[kamran] || []).map((m) => m.text);
+    r.acked = acked;
+    return r;
+  };
+  const tooMany = 'A message could not be checked, as too many others wait to be, and was dropped.';
+
+  // Messages from two people there, in one batch, read the list once.
+  let r = await fresh();
+  const reads = r.asked['/api/v1/contacts'];
+  await r.receive([env(), { ...env(), from: 'leyla@beta.example', fromCert: cert(beta, 'leyla@beta.example', 1, 'Leyla') }, env()]);
+  assert.deepEqual([r.e.vault.data.waiting.length, r.asked['/api/v1/contacts'] - reads], [3, 1]);
+
+  // 500 wait; the one after them is dropped, and all are acknowledged.
+  r = await fresh();
+  const first = Array.from({ length: 501 }, () => env());
+  await r.receive(first);
+  assert.equal(r.e.vault.data.waiting.length, 500);
+  assert.deepEqual(r.lines(), [tooMany]);
+  assert.equal(r.acked.length, 501);
+  // One that comes again, as after a lost acknowledgement, is kept once.
+  await r.receive([env('AA', first[0].id)]);
+  assert.equal(r.e.vault.data.waiting.length, 500);
+  assert.deepEqual(r.lines(), [tooMany]);
+
+  // 4 MiB of them in all.
+  r = await fresh();
+  await r.receive([env('A'.repeat(1.5 * 2 ** 20)), env('B'.repeat(1.5 * 2 ** 20)), env('C'.repeat(1.5 * 2 ** 20))]);
+  assert.deepEqual(r.e.vault.data.waiting.map((w) => w.env.body[0]), ['A', 'B']);
+  assert.deepEqual(r.lines(), [tooMany]);
+
+  // 30 days: what waited longer goes at the next read, with a line; the rest
+  // waits on.
+  r.e.vault.data.waiting[0].received -= 30 * 86400000 + 1;
+  await r.e.syncContacts();
+  assert.deepEqual(r.e.vault.data.waiting.map((w) => w.env.body[0]), ['B']);
+  assert.deepEqual(r.lines(), [tooMany, 'A message waited 30 days for its sender to be checked, and was dropped.']);
+
+  // Whatever the vault holds there stops nothing.
+  for (const odd of ['odd', 7, [null, 3, { env: null }, { env: 'x' }]]) {
+    r = await fresh();
+    r.e.vault.data.waiting = odd;
+    await r.e.syncContacts();
+    await r.receive([env()]);
+    assert.equal(r.e.vault.data.waiting.filter((w) => w && w.env && w.env.from === kamran).length, 1, String(odd));
+    await r.e.syncContacts();
+  }
 });
 
 // C74: the read at start and after joining ran outside the queue and could

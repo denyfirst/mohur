@@ -235,7 +235,11 @@
   another organization's record there for this one's. Each way a record can
   be wrong is told apart, on the Domain page and to a partner connecting: no
   record, more than one, one that cannot be read, DNS that did not answer
-  (which keeps the mark), and another server answering at the name.
+  (which keeps the mark), and another server answering at the name. The app
+  tells them apart the same way when a person joins or adds a computer, so
+  DNS that did not answer is no missing record, and reads a record as the
+  server does: both test suites read the same records, with spaces at the
+  end, empty and unknown names, and names a JavaScript object already has.
   The app's end-to-end test
   runs two real servers and two engines with libsignal: joining, contacts,
   messages and receipts, a 3 MB file, a restart, unread counts and their
@@ -331,6 +335,18 @@
   its server again without someone keeps the conversation under the address;
   a colleague whose departure was missed stays to be read; a stranger's
   message that could not be opened adds no one to the list.
+  Partner keys in the app, without servers, with real keys: a key the app
+  holds is not looked up again, so a spoofed DNS answer changes nothing and
+  messages go on; a partner never seen is taken only when its DNS record
+  gives the key our server lists, also when the server made that key itself,
+  and a new key only then, the old one held meanwhile with nothing sent and
+  the conversations saying why; a message from such a partner, or one that
+  comes while the list cannot be read, waits in the vault, acknowledged, and
+  opens in the order it came once the key is confirmed, with later ones from
+  the same sender behind it; what still does not check out then is dropped
+  with a line; at most 500 wait, of 4 MiB in all, for 30 days, each one
+  past them dropped with a line; and a list with odd partners, or one named
+  twice, takes the first that reads as one.
   Files without servers: a file going up or coming down holds up no message
   and nothing queued; someone blocked before is not uploaded to, someone
   blocked while it went up gets no message, an app that set its

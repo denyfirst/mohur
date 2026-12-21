@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
 import { Engine } from '../src/core/engine.mjs';
-import { b64, checkCert, checkDeparture, sign, ContextDevice, ContextLeft, ContextOrg } from '../src/core/proto.mjs';
+import { b64, checkCert, checkDeparture, parseTXT, readTXT, sign, ContextDevice, ContextLeft, ContextOrg, TXTError } from '../src/core/proto.mjs';
 
 function org(domain, server, name = 'Example LLC') {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -35,6 +35,70 @@ test('an organization is trusted only when DNS, server and signature agree', asy
   };
   for (const [name, [records, doc]] of Object.entries(cases)) {
     await assert.rejects(engineWith(records, doc).verifyOrg('example.com'), Error, name);
+  }
+});
+
+// C159: the app refused records the server reads as right, so the admin saw
+// Verified and new people were told there was no valid record. These are
+// the records internal/proto's TestParseTXTAsTheAppDoes reads, with K for
+// the key: both must take and refuse the same.
+const TAKEN = [
+  'v=mohur1 server=mohur.example.com key=K',
+  'v=mohur1 server=mohur.example.com key=K ',
+  'v=mohur1 server=mohur.example.com key=K\t',
+  'v=mohur1  server=mohur.example.com \u00a0 key=K\u0085',
+  'v=mohur1 server=mohur.example.com key=K =x',
+  'v=mohur1 constructor= server=mohur.example.com key=K',
+  'v=mohur1 __proto__=x toString= server=mohur.example.com key=K',
+  'v=mohur1 = server=mohur.example.com key=K',
+  'v=mohur1 server=mohur.example.com key=K next=a=b',
+];
+const REFUSED = [
+  'v=mohur1 =x =y server=mohur.example.com key=K',
+  'v=mohur1 server=mohur.example.com key=K\ufeff',
+  'v=mohur1 server=mohur.example.com key=K key=K',
+  'v=mohur1 server=mohur.example.com server=mohur.example.com key=K',
+  'v=mohur1 server=mohur.example.com key=K x',
+  'v=mohur1 server=mohur.example.com',
+  'v=mohur1 key=K',
+  'v=mohur1 server=mohur.example.org key=K',
+  'v=mohur1 server=mohur.example.com key=K=',
+  'v=mohur1\tserver=mohur.example.com key=K',
+  'v=mohur2 server=mohur.example.com key=K',
+];
+
+test('the app reads a DNS record as the server does (C159)', () => {
+  const good = org('example.com', 'mohur.example.com');
+  const k = good.doc.key;
+  const withKey = (r) => r.replaceAll('K', k);
+  for (const r of TAKEN) {
+    assert.deepEqual(parseTXT([withKey(r)], 'example.com'), { server: 'mohur.example.com', key: k }, r);
+    assert.deepEqual(readTXT(['google-site-verification=x', withKey(r)], 'example.com'), { server: 'mohur.example.com', key: k }, r);
+  }
+  for (const r of REFUSED) assert.throws(() => parseTXT([withKey(r)], 'example.com'), Error, r);
+});
+
+// C106: a computer not online yet was told its organization has no record.
+test('a record that gives no key, or DNS that does not answer, says which (C106)', async () => {
+  const good = org('example.com', 'mohur.example.com');
+  const failing = (code) => { throw Object.assign(new Error('queryTxt ' + code), code ? { code } : {}); };
+  const none = 'example.com has no Mohur DNS record. Ask your admin: they add it on their Domain page.';
+  const down = 'DNS did not answer about example.com. Check that this computer is connected to the internet, and try again.';
+  const many = 'example.com has more than one Mohur DNS record, so it cannot be trusted until your admin deletes all but one. Their Domain page says so.';
+  const bad = 'example.com\'s Mohur DNS record cannot be read. Ask your admin to check it on their Domain page.';
+  for (const [answer, said] of [
+    [() => failing('ENOTFOUND'), none], [() => failing('ENODATA'), none], [() => [], none], [() => ['google-site-verification=x'], none],
+    [() => failing('ETIMEOUT'), down], [() => failing('ECONNREFUSED'), down], [() => failing('ESERVFAIL'), down], [() => failing('EREFUSED'), down], [() => failing(), down],
+    [() => [good.record, good.record], many], [() => [good.record, 'v=mohur1'], many],
+    [() => ['"' + good.record + '"'], bad], [() => ['v=mohur1 nonsense'], bad], [() => [good.record + ' key=x'], bad], [() => 'v=mohur1', bad], [() => [7], bad],
+  ]) {
+    const net = { txt: async () => answer(), request: async () => good.doc };
+    const e = new Engine({ data: { pending: {} }, save: async () => {} }, net);
+    await assert.rejects(e.previewInvite('example.com/ABCD-EFGH-IJKL-MNOP'), (err) => err.message === said, String(answer));
+    await assert.rejects(e.join('example.com/ABCD-EFGH-IJKL-MNOP'), (err) => err.message === said, String(answer));
+  }
+  for (const [records, why] of [[[], 'none'], [[good.record, good.record], 'many'], [['x v=mohur1'], 'bad'], [null, 'bad']]) {
+    assert.throws(() => readTXT(records, 'example.com'), (err) => err instanceof TXTError && err.why === why);
   }
 });
 

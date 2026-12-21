@@ -209,7 +209,7 @@ function drawPeople() {
           el('span', { class: 'line' }, el('strong', {}, p.name), el('time', {}, short(p.lastAt))),
           el('span', { class: 'line' }, preview,
             p.left ? el('span', { class: 'tag' }, 'Left')
-              : p.away ? el('span', { class: 'tag' }, 'Not listed')
+              : p.away ? el('span', { class: 'tag' }, p.unconfirmed ? 'Not confirmed' : 'Not listed')
               : p.blocked ? el('span', { class: 'tag' }, 'Blocked')
               : p.unread ? el('span', { class: 'badge', 'aria-label': `${p.unread} unread` }, p.unread > 99 ? '99+' : String(p.unread)) : null)));
       if (p.unread) b.dataset.unread = '';
@@ -276,6 +276,8 @@ function drawConversation(scroll) {
   const first = p.name.split(/\s+/)[0];
   $('blocked-text').textContent = `You blocked ${p.name}. They are not told, and nothing they send is kept.`;
   $('left-text').textContent = p.left ? `${p.name} left ${p.org} on ${p.leftOn}. You can still read this conversation; nothing more can be sent.`
+    : p.unconfirmed === 'down' ? `${p.org} has a new key, which this computer could not check, as DNS did not answer about ${p.domain}. Until it can, nothing can be sent, and what they send waits here.`
+    : p.unconfirmed ? `${p.org} has a new key, but ${p.domain}'s DNS record does not give it, so this computer does not trust it. Nothing can be sent, and what they send waits here until the key is confirmed.`
     : p.awayOrg ? `${p.org} is not on your list now, so nothing can be sent: your organization is not connected with it, or does not let you write to it. You can still read this conversation.`
     : p.away ? `${p.name} is not on your list now, so nothing can be sent. You can still read this conversation, and write again if they are listed again.` : '';
   $('menu-block-text').textContent = p.blocked ? `Unblock ${first}` : `Block ${first}`;
@@ -284,7 +286,7 @@ function drawConversation(scroll) {
   avatar($('conv-avatar'), p);
   $('conv-name').textContent = p.name;
   $('conv-addr').textContent = `${p.address} · ${p.org}`;
-  $('conv-chip-text').textContent = p.left ? 'Left ' + p.org : p.away ? 'Not listed now' : p.blocked ? 'Blocked' : 'Verified by ' + p.domain;
+  $('conv-chip-text').textContent = p.left ? 'Left ' + p.org : p.unconfirmed ? 'New key not confirmed' : p.away ? 'Not listed now' : p.blocked ? 'Blocked' : 'Verified by ' + p.domain;
   $('conv-chip').querySelector('use').setAttribute('href', p.left || p.away ? '#i-left' : '#i-verified');
   const box = $('messages');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
