@@ -2317,9 +2317,10 @@ export class Engine extends EventEmitter {
     for (const item of queued) await this.#first(item).catch((e) => this.log('receipt not sent: ' + e.message));
   }
 
-  // pollOnce fetches and opens waiting messages; wait makes it a long poll.
-  pollOnce(wait = false) {
-    return this.api('GET', '/api/v1/inbox' + (wait ? '?wait=1' : ''), { timeout: 45000 }).then((res) => {
+  // pollOnce fetches and opens waiting messages; wait makes it a long poll,
+  // which signal ends early.
+  pollOnce(wait = false, signal = undefined) {
+    return this.api('GET', '/api/v1/inbox' + (wait ? '?wait=1' : ''), { timeout: 45000, signal }).then((res) => {
       if (res.directory !== undefined && this.directory !== undefined && res.directory !== this.directory) this.directoryChanged = true;
       if (!res.envelopes.length) {
         // A computer that answers the code shown here wakes this wait.
@@ -2475,6 +2476,8 @@ export class Engine extends EventEmitter {
   // start keeps the app in touch with its server until stop().
   async start() {
     if (this.running) return;
+    // A stop while it starts ends this start too.
+    const round = ++this.#round;
     // What the organization no longer keeps goes first, and every ten minutes
     // after, even while the server cannot be reached or once this app was
     // removed.
@@ -2488,19 +2491,23 @@ export class Engine extends EventEmitter {
     // nothing to ask yet.
     if (!this.joined || this.vault.data.removed) return;
     await this.serial(() => this.#unsent()).catch((e) => this.log('messages being sent stay as they are: ' + e.message));
+    if (round !== this.#round) return;
     this.running = true;
     this.online = false;
     // A new start knows of no trouble yet.
     this.#trouble = null;
     this.#fails = 0;
-    // A loop stopped while it waits ends then, even if a newer one runs.
-    const round = ++this.#round;
+    // A stopped loop starts nothing more: the step in hand ends, and the loop
+    // with it, even if a newer one runs. stop() ends the long poll at once.
+    const live = () => this.running && round === this.#round;
+    const cancel = new AbortController();
+    this.#cancel = cancel;
     const loop = async () => {
       // When the contacts are read next, and none before syncAfter, after a
       // read that got no answer from the server.
       let syncAt = 0;
       let syncAfter = 0;
-      while (this.running && round === this.#round) {
+      while (live()) {
         try {
           // A change in the directory is read at once, but no sooner than
           // DIRECTORY_GAP after the last read: a partner changing its own
@@ -2521,10 +2528,12 @@ export class Engine extends EventEmitter {
               syncAt = syncAfter = this.ticks() + SYNC_AGAIN;
               this.log('contacts not read: ' + e.message);
             }
+            if (!live()) break;
             // Keys not refreshed hold up no message either: they are seen to
             // again at the next read of the contacts (S29).
             await this.refreshKeys().catch((e) => this.log('keys not refreshed: ' + e.message));
           }
+          if (!live()) break;
           // Nothing is sent while the server cannot be reached, so no
           // message is encrypted again for nothing. Once it answers, what
           // waits in the outbox goes at once.
@@ -2532,17 +2541,22 @@ export class Engine extends EventEmitter {
             await this.pollOnce();
             this.#retryAt = 0;
           }
+          if (!live()) break;
           // After the first poll, so what another device changed meanwhile is
           // known here first.
           await this.passBlocks().catch((e) => this.log('blocks not passed on: ' + e.message));
+          if (!live()) break;
           await this.flushOutbox();
+          if (!live()) break;
           if (!this.online) {
             this.online = true;
             this.#fails = 0;
             this.changed();
           }
-          await this.pollOnce(true);
+          await this.pollOnce(true, cancel.signal);
         } catch (e) {
+          // What a stop cut off, as the long poll, is no trouble.
+          if (!live()) break;
           // The window says what stopped the round (C101). The network, or
           // the server busy, is tried again soon. What does not pass by
           // itself, such as a refusal or a wrong date, is tried less and less
@@ -2569,6 +2583,8 @@ export class Engine extends EventEmitter {
   }
 
   #round = 0;
+  // #cancel ends the long poll of the round in hand.
+  #cancel = null;
 
   // What an erase deleted, what was held after one once its days are over,
   // and what was set aside once the app joined again, is saved under a new
@@ -2664,15 +2680,19 @@ export class Engine extends EventEmitter {
   static RETRY_MOST = 5 * 60000;
   static RETRY_WAKE = 10000;
 
-  // stop ends the loop. What is being sent now may end first, for at most
-  // STOP_WAIT; what it cuts off stays in the outbox.
+  // stop ends the loop, and a start on its way. The step in hand, and what
+  // is being sent now, may end first, for at most STOP_WAIT; nothing more
+  // starts, so nothing is asked of the server after it. The long poll ends at
+  // once. What the wait cuts off stays in the outbox.
   async stop() {
     this.running = false;
+    this.#round++;
     if (this.#waiting) this.#waiting.end();
+    if (this.#cancel) this.#cancel.abort();
     clearInterval(this.pruner);
     this.pruner = null;
     let timer;
-    await Promise.race([this.queue, new Promise((r) => { timer = setTimeout(r, Engine.STOP_WAIT); timer.unref?.(); })]);
+    await Promise.race([Promise.allSettled([this.queue, this.loop]), new Promise((r) => { timer = setTimeout(r, Engine.STOP_WAIT); timer.unref?.(); })]);
     clearTimeout(timer);
   }
 

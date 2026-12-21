@@ -6,11 +6,26 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { world, alpha, MIN } from '../testing/world.mjs';
-import { troubleOf } from '../src/core/engine.mjs';
+import { Engine, troubleOf } from '../src/core/engine.mjs';
 import { HttpError, Net, Unreachable } from '../src/core/net.mjs';
 
 const SEC = 1000;
 const REFUSED = 'This device is no longer part of the organization.';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(ok, ms = 3000) {
+  for (const end = Date.now() + ms; !ok(); await sleep(5)) {
+    if (Date.now() > end) throw new Error('timed out');
+  }
+}
+
+// longPoll waits as the server's long poll does, until its request is
+// aborted, as Net's is.
+const longPoll = (opts, ms = 45 * SEC) => new Promise((resolve, reject) => {
+  const timer = setTimeout(resolve, ms);
+  timer.unref?.();
+  opts.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Unreachable('This operation was aborted', 'ABORT_ERR')); }, { once: true });
+});
 
 // settle lets the loop go as far as it can without a timer.
 const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r)); };
@@ -29,7 +44,7 @@ function serve(s, answer) {
     // An answer that never comes.
     if (no === 'never') await new Promise(() => {});
     if (no) throw no;
-    if (u.pathname === '/api/v1/inbox' && u.searchParams.get('wait')) await new Promise((r) => setTimeout(r, 45 * SEC));
+    if (u.pathname === '/api/v1/inbox' && u.searchParams.get('wait')) await longPoll(opts);
     return request(method, url, opts);
   };
   return { asked, signIns: () => asked.filter((p) => p === '/api/v1/session').length };
@@ -140,8 +155,11 @@ test('a server set right ends the trouble and the longer waits', async (t) => {
   await e.start();
   await settle();
   assert.deepEqual([e.online, e.snapshot({}).trouble], [false, null]);
+  // A round that gets no answer is waited for 3 seconds at most.
+  const stopping = e.stop();
+  t.mock.timers.tick(3 * SEC);
+  await stopping;
   // And a refusal then waits from 15 s, however long the waits were before.
-  await e.stop();
   no = new HttpError(401, REFUSED);
   await e.start();
   await settle();
@@ -237,6 +255,132 @@ test('stopping the app ends a wait of minutes at once', async (t) => {
   await s.A.e.stop();
   await settle();
   assert.ok(ended);
+});
+
+// The steps of a round, in the order the loop takes them.
+const STEPS = ['syncContacts', 'refreshKeys', 'pollOnce', 'passBlocks', 'flushOutbox'];
+
+// steps notes each step the loop begins, and holds the first of held until
+// release(); the server's long poll waits until it is ended.
+function steps(e, held) {
+  const s = { begun: [], asked: [], held: false };
+  const gate = new Promise((r) => { s.release = r; });
+  for (const step of STEPS) {
+    const real = e[step].bind(e);
+    e[step] = async (...args) => {
+      s.begun.push(step + (args[0] === true ? ' (long)' : ''));
+      if (step === held && !s.held && args[0] !== true) {
+        s.held = true;
+        await gate;
+      }
+      return real(...args);
+    };
+  }
+  const { request } = e.net;
+  e.net.request = async (method, url, opts) => {
+    s.asked.push(`${method} ${new URL(url).pathname}`);
+    if (url.endsWith('/api/v1/inbox?wait=1')) await longPoll(opts);
+    return request(method, url, opts);
+  };
+  return s;
+}
+
+// A stopped app went on with its round: it replaced its keys and took mail
+// after stop() returned, while what started next on the same vault did not
+// know of them.
+test('a stopped app asks its server nothing more: the step in hand ends first, and no other begins', async () => {
+  for (const held of STEPS) {
+    const s = world();
+    const e = s.A.e;
+    const r = steps(e, held);
+    await e.start();
+    await until(() => r.held);
+    let ended = false;
+    e.loop.then(() => { ended = true; });
+    const begun = r.begun.length;
+    const stopping = e.stop();
+    await sleep(30);
+    assert.equal(ended, false, `${held}: the step in hand was not waited for`);
+    r.release();
+    await stopping;
+    assert.ok(ended, `${held}: the loop went on after stop`);
+    const asked = r.asked.length;
+    await sleep(30);
+    assert.deepEqual([r.begun.slice(begun), r.asked.slice(asked)], [[], []], held);
+  }
+});
+
+test('stopping ends the long poll at once, with no word of trouble', async () => {
+  const s = world();
+  const e = s.A.e;
+  const r = steps(e, null);
+  await e.start();
+  await until(() => r.begun.includes('pollOnce (long)'));
+  await sleep(10);
+  const logged = s.A.logged.length;
+  const start = Date.now();
+  await e.stop();
+  const took = Date.now() - start;
+  assert.ok(took < 1000, `stop took ${took} ms`);
+  await sleep(30);
+  assert.deepEqual([e.online, s.A.logged.slice(logged), r.begun.filter((b) => b === 'pollOnce (long)').length], [true, [], 1]);
+});
+
+test('a stop while the app starts ends that start', async () => {
+  const s = world();
+  const e = s.A.e;
+  const r = steps(e, null);
+  const starting = e.start();
+  await e.stop();
+  await starting;
+  await sleep(30);
+  assert.deepEqual([e.running, e.loop, r.begun, r.asked], [false, undefined, [], []]);
+  // Started again, it runs.
+  await e.start();
+  await until(() => r.begun.includes('pollOnce (long)'));
+  await e.stop();
+});
+
+test('a loop stopped in a step it did not end begins nothing once a new one runs', async (t) => {
+  const was = Engine.STOP_WAIT;
+  Engine.STOP_WAIT = 100;
+  t.after(() => { Engine.STOP_WAIT = was; });
+  const s = world();
+  const e = s.A.e;
+  const r = steps(e, 'syncContacts');
+  await e.start();
+  await until(() => r.held);
+  // The step gets no answer: stop waits for it no longer than STOP_WAIT.
+  const start = Date.now();
+  await e.stop();
+  const took = Date.now() - start;
+  assert.ok(took >= 90 && took < 1000, `stop took ${took} ms`);
+  await e.start();
+  await until(() => r.begun.includes('pollOnce (long)'));
+  const begun = r.begun.length;
+  r.release();
+  await sleep(30);
+  assert.deepEqual(r.begun.slice(begun), []);
+  await e.stop();
+});
+
+test('a request ends at once when its signal is aborted', async () => {
+  // A server that takes the connection and never answers.
+  const sockets = [];
+  const srv = net.createServer((c) => sockets.push(c)).listen(0, '127.0.0.1');
+  await new Promise((r) => srv.once('listening', r));
+  try {
+    const stop = new AbortController();
+    const asking = new Net().request('GET', `https://127.0.0.1:${srv.address().port}/`, { signal: stop.signal, timeout: 2000 });
+    await until(() => sockets.length === 1);
+    const start = Date.now();
+    stop.abort();
+    await assert.rejects(asking, (e) => e instanceof Unreachable && e.code === 'ABORT_ERR');
+    assert.ok(Date.now() - start < 1000);
+  } finally {
+    for (const c of sockets) c.destroy();
+    srv.close();
+  }
 });
 
 test('the window hears when this computer\'s clock is 5 minutes or more off its server\'s, and how far', async () => {

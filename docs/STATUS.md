@@ -294,11 +294,13 @@
   the first time stays, nothing moves back, only one's own sent messages that
   are named change, at most 500 ids count, reading is told once and in
   batches, and never to someone blocked or gone or by a removed app.
-  The outbox without servers: a message saved there before its first try
-  goes after a restart, one cut off by an older app is shown as not sent,
-  quitting waits for a send that is ending, keys that do not check out keep
-  only that person's messages waiting, a partner no longer trusted and a
-  refusal at the first try say why, nothing is refused while the server
+  The outbox without servers: a message saved there before its first try goes
+  after a restart, one cut off by an older app is shown as not sent, quitting
+  waits for a send that is ending, and for the step of the round in hand,
+  whichever step that is, then begins nothing more and ends the wait for new
+  mail at once (as does a quit while the app starts), keys that do not check
+  out keep only that person's messages waiting, a partner no longer trusted
+  and a refusal at the first try say why, nothing is refused while the server
   cannot be reached, is too old for this app or does not know it, and a
   contacts read during a pass that removes someone who left and what is older
   than the organization keeps sends nothing twice and nothing taken out.
