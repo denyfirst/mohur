@@ -276,7 +276,8 @@ function drawConversation(scroll) {
   const first = p.name.split(/\s+/)[0];
   $('blocked-text').textContent = `You blocked ${p.name}. They are not told, and nothing they send is kept.`;
   $('left-text').textContent = p.left ? `${p.name} left ${p.org} on ${p.leftOn}. You can still read this conversation; nothing more can be sent.`
-    : p.away ? `${p.name} is not on your list now, so nothing can be sent. You can still read this conversation, and write again once ${first} is back.` : '';
+    : p.awayOrg ? `${p.org} is not on your list now, so nothing can be sent: your organization is not connected with it, or does not let you write to it. You can still read this conversation.`
+    : p.away ? `${p.name} is not on your list now, so nothing can be sent. You can still read this conversation, and write again if they are listed again.` : '';
   $('menu-block-text').textContent = p.blocked ? `Unblock ${first}` : `Block ${first}`;
   $('menu-block').toggleAttribute('data-blocked', Boolean(p.blocked));
   $('conv-chip').toggleAttribute('data-blocked', Boolean(p.blocked || p.left || p.away));

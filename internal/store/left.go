@@ -126,6 +126,9 @@ func (s *Store) remove(username, by string, onlyInvite bool) (Departure, bool, e
 	if err != nil {
 		return Departure{}, false, err
 	}
+	if left {
+		s.departed.Add(1)
+	}
 	for _, id := range files {
 		_ = s.blobs.Remove(id)
 	}
@@ -221,6 +224,11 @@ func (s *Store) Departure(username string) (Departure, error) {
 	})
 	return d, err
 }
+
+// DeparturesRecorded moves on each time a departure is recorded while this
+// Store is open, so a list built from Departures can tell that it is old.
+// Restore, the only other way departures change, runs with mohurd stopped.
+func (s *Store) DeparturesRecorded() uint64 { return s.departed.Load() }
 
 // Departures returns everyone who left, the most recent first.
 func (s *Store) Departures() ([]Departure, error) {

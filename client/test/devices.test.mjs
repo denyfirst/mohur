@@ -71,7 +71,7 @@ test('pins from before several devices become a set', () => {
   assert.deepEqual(data.pins['x@y.example'], { name: 'X', devices: { 2: { identityKey: 'k2', issued: 1 } }, gone: {} });
 });
 
-test('a device number keeps its key, a person has at most five devices, and someone who left gains none', () => {
+test('a device number keeps its key, a person has at most five devices, and someone who left gains none certified after they left', () => {
   const e = app();
   const first = cert(alpha, nigar, 1);
   assert.equal(e.acceptCert(first), 'new');
@@ -84,9 +84,12 @@ test('a device number keeps its key, a person has at most five devices, and some
   assert.deepEqual(devicesOf(e, nigar), [1, 2, 3, 4, 5]);
   assert.equal(e.acceptCert(first), 'same', 'a known device still checks out with five');
 
-  e.vault.data.left = { [nigar]: { name: 'Nigar', at: Date.now() } };
+  const at = Date.now();
+  e.vault.data.left = { [nigar]: { name: 'Nigar', at } };
   delete e.vault.data.pins[nigar].devices[5];
-  assert.equal(e.acceptCert(cert(alpha, nigar, 7)), 'rejected', 'a device for someone who left');
+  const secs = Math.floor(at / 1000);
+  assert.equal(e.acceptCert(cert(alpha, nigar, 7, { issued: secs + 1 })), 'rejected', 'a device certified after they left');
+  assert.equal(e.acceptCert(cert(alpha, nigar, 7, { issued: secs })), 'added', 'one certified before, for what it sent then (C72)');
   assert.equal(e.acceptCert(first), 'same', 'what someone who left sent before still opens');
 });
 

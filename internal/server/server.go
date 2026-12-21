@@ -36,6 +36,8 @@ type Server struct {
 	oldest  atomic.Pointer[string]
 	updates *updates.Service
 	backups *backups.Service
+	// left keeps the signed departures apps and partners are told of.
+	left leftList
 
 	mu        sync.Mutex
 	admins    map[[32]byte]adminSession

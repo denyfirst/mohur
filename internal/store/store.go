@@ -112,6 +112,8 @@ type Store struct {
 	files      sync.Mutex
 	coming     map[string]int64
 	fileLimits atomic.Pointer[FileLimits]
+	// departed moves on each time a departure is recorded (DeparturesRecorded).
+	departed atomic.Uint64
 }
 
 // Open opens or creates the database in dir, as a development build: it

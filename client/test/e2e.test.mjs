@@ -484,13 +484,16 @@ test('someone who leaves stays readable but cannot be written to, and their remo
   const p = snap.people.find((x) => x.address === 'leyla@beta.e2e.test');
   assert.ok(p && p.left > 0 && p.leftOn === on && p.org === 'Beta LLC', 'she is listed as left');
   await assert.rejects(aylin.sendText('leyla@beta.e2e.test', 'Good luck!'), /Leyla Həsənova left Beta LLC on .*You can still read your conversation/);
-  // The device she had stays known, for what she sent before; any other
-  // certificate for her address is refused, even one Beta signed.
+  // The device she had stays known, for what she sent before. One Beta
+  // certified before she left is taken as well, had the app not seen it, for
+  // what she sent from it then (C72); a certificate changed after Beta signed
+  // it is refused.
   const pins = aylin.vault.data.pins;
   assert.equal(aylin.acceptCert(leyla.me.cert), 'same');
   const pin = pins['leyla@beta.e2e.test'];
   delete pins['leyla@beta.e2e.test'];
-  assert.equal(aylin.acceptCert(leyla.me.cert), 'rejected');
+  assert.equal(aylin.acceptCert({ ...leyla.me.cert, issued: Math.floor(Date.now() / 1000) + 60 }), 'rejected');
+  assert.equal(aylin.acceptCert(leyla.me.cert), 'new');
   pins['leyla@beta.e2e.test'] = pin;
   // A server that still lists her, with that device, does not bring her back.
   const api = aylin.api;
