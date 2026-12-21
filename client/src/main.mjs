@@ -2,7 +2,6 @@
 // window is sandboxed, has no Node, loads only the app's own files and
 // reaches the engine through the few calls preload.cjs exposes.
 import { app, BrowserWindow, crashReporter, dialog, ipcMain, Menu, nativeTheme, safeStorage, session, shell } from 'electron';
-import crypto from 'node:crypto';
 import { rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -13,7 +12,7 @@ import { cleanFileName } from './core/files.mjs';
 import { Net } from './core/net.mjs';
 import { Picked } from './core/picked.mjs';
 import { parsePolicy, POLICIES } from './core/policy.mjs';
-import { Vault } from './core/vault.mjs';
+import { KeyFile, Vault } from './core/vault.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const rendererDir = path.join(here, 'renderer');
@@ -27,7 +26,10 @@ const profileArg = process.argv.find((a) => a.startsWith('--profile='));
 const profile = profileArg ? profileArg.slice(10).replace(/[^a-zA-Z0-9]/g, '').slice(0, 32) : '';
 if (profile) app.setPath('userData', path.join(app.getPath('appData'), 'Mohur', 'profiles', profile));
 
-if (!app.requestSingleInstanceLock()) {
+// A second start only brings the first one's window to the front: it opens
+// nothing, as two apps on one vault would delete each other's writes (C108).
+const primary = app.requestSingleInstanceLock();
+if (!primary) {
   app.quit();
 } else {
   // Crashes stay on this computer. The crash reporter catches them before
@@ -42,25 +44,17 @@ if (!app.requestSingleInstanceLock()) {
 let win = null;
 let engine = null;
 
-async function vaultKey() {
-  const file = path.join(app.getPath('userData'), 'vault.key');
-  if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error('This computer has no protected storage for keys, so Mohur cannot keep them safely.');
-  try {
-    const sealed = await fs.readFile(file);
-    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(sealed);
-    if (shouldReEncrypt) await fs.writeFile(file, await safeStorage.encryptStringAsync(result), { mode: 0o600 });
-    return Buffer.from(result, 'base64');
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
-  }
-  const key = crypto.randomBytes(32);
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, await safeStorage.encryptStringAsync(key.toString('base64')), { mode: 0o600, flag: 'wx' });
-  return key;
+// The vault's key is kept sealed by Windows for this user.
+function vaultKeys() {
+  return new KeyFile(path.join(app.getPath('userData'), 'vault.key'), {
+    available: () => safeStorage.isAsyncEncryptionAvailable(),
+    seal: (text) => safeStorage.encryptStringAsync(text),
+    unseal: (sealed) => safeStorage.decryptStringAsync(sealed),
+  });
 }
 
 async function openEngine() {
-  const vault = await Vault.open(path.join(app.getPath('userData'), 'vault.bin'), vaultKey);
+  const vault = await Vault.open(path.join(app.getPath('userData'), 'vault.bin'), vaultKeys());
   // MOHUR_RESOLVER and MOHUR_EXTRA_CA exist for a company's private DNS or CA
   // and for the local lab. Certificates are verified either way.
   let extraCA;
@@ -235,6 +229,7 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(async () => {
+  if (!primary) return;
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'editMenu' }, { role: 'windowMenu' }]));
   harden();
   try {

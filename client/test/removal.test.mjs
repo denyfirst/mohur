@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import { Engine } from '../src/core/engine.mjs';
 import { HttpError } from '../src/core/net.mjs';
 import { b64, sign, unb64, verify, ContextDevice, ContextOrg, ContextRemove } from '../src/core/proto.mjs';
+import { heard } from '../src/core/time.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 20, 9);
@@ -35,7 +36,7 @@ const old = 'This computer was removed from your Mohur account on 20 December 20
 
 // app is Aylin's computer with a conversation, someone blocked and a message
 // waiting to go out. Its server answers a sign-in with what gone gives.
-function app(gone = () => ({ erase: true, error: old, held: { days: 7, text: words } }), { retention = 0, sentDir } = {}) {
+function app(gone = () => ({ erase: true, error: old, held: { days: 7, text: words } }), { retention = 0, sentDir, store = {} } = {}) {
   const auth = keypair();
   const asked = [];
   let saves = 0;
@@ -57,6 +58,7 @@ function app(gone = () => ({ erase: true, error: old, held: { days: 7, text: wor
     },
     save: async () => { saves++; },
     file: sentDir && path.join(sentDir, 'vault.bin'),
+    ...store,
   }, {
     txt: async () => [`v=mohur1 server=${doc.server} key=${doc.key}`],
     request: async (method, url, opts = {}) => {
@@ -159,13 +161,16 @@ test('joining again in time brings the hidden conversations back, with who is bl
 
 test('joining again too late, or another organization, brings nothing back', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW });
-  const late = (await told()).e;
+  const k = keys();
+  const late = (await told(undefined, { store: k.store })).e;
   await late.joinAgain();
   await late.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOP');
+  assert.equal(k.renewed, 1);
   t.mock.timers.setTime(NOW + 7 * DAY);
   await late.addedYet();
   assert.ok(!secret(late.vault.data));
   assert.equal(late.vault.data.held, undefined);
+  assert.equal(k.renewed, 2, 'what was set aside went under the old key');
 
   // Set aside to join again and left there, they are deleted in time too.
   t.mock.timers.setTime(NOW);
@@ -278,4 +283,62 @@ test('removing a computer is signed with this one\'s sign-in key, over both numb
   assert.ok(verify(auth.pub, r.sig, ContextRemove, me, '1', '3'));
   assert.ok(!verify(auth.pub, r.sig, ContextRemove, me, '3', '1'));
   for (const id of [0, -1, 1.5, '3', null]) await assert.rejects(e.removeDevice(id), /Choose a device/);
+});
+
+// keys counts how the app saved: under a new vault key, or under the old.
+function keys({ renew = async () => true, fails = null } = {}) {
+  const k = { renewed: 0, removed: 0 };
+  k.store = {
+    renew: async () => { k.renewed++; if (fails) throw fails; return renew(k.renewed); },
+    remove: async () => { k.removed++; },
+  };
+  return k;
+}
+
+test('an erase is saved under a new vault key, and so is the end of what was held, so no copy from before opens', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const k = keys();
+  const { e, saves } = await told(undefined, { store: k.store });
+  assert.deepEqual([k.renewed, k.removed], [1, 0]);
+  // What comes after is saved as before, under that key.
+  e.vault.data.time = heard(NOW, NOW);
+  t.mock.timers.setTime(NOW + 2 * 60 * 60000);
+  const before = saves();
+  await tidy(e);
+  assert.deepEqual([k.renewed, saves() - before], [1, 1]);
+  t.mock.timers.setTime(NOW + 7 * DAY);
+  await tidy(e);
+  assert.ok(!secret(e.vault.data));
+  assert.equal(k.renewed, 2, 'what was held went under the old key');
+  // Removed with no erase, the key stays.
+  const kept = keys();
+  await told(() => ({ error: old }), { store: kept.store });
+  assert.equal(kept.renewed, 0);
+});
+
+test('a new vault key that could not be made is made at the next save', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const k = keys({ renew: async (n) => n > 1 });
+  const { e } = await told(undefined, { store: k.store });
+  assert.equal(k.renewed, 1);
+  e.vault.data.time = heard(NOW, NOW);
+  for (const h of [2, 4]) {
+    t.mock.timers.setTime(NOW + h * 60 * 60000);
+    await tidy(e);
+  }
+  assert.equal(k.renewed, 2, 'tried again until made, and not after');
+});
+
+test('an erase that cannot be written deletes the vault, unless something is held to come back', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const full = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+  const k = keys({ fails: full });
+  const { e } = await told(() => ({ erase: true, error: old }), { store: k.store });
+  assert.deepEqual([k.renewed, k.removed], [1, 1]);
+  assert.equal(e.snapshot().removed, old);
+  // With something held, nothing is deleted: the save fails as it is.
+  const h = keys({ fails: full });
+  const a = app(undefined, { store: h.store });
+  await assert.rejects(a.e.signIn(), /no space left/);
+  assert.deepEqual([h.renewed, h.removed], [1, 0]);
 });

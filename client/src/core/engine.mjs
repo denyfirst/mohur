@@ -662,8 +662,11 @@ export class Engine extends EventEmitter {
     delete d.pending; delete d.identityPriv; delete d.authPriv;
     d.pins[cert.address] = { name: cert.name, devices: { [cert.device]: { identityKey: cert.identityKey, issued: cert.issued } }, gone: {} };
     this.#takeBack(d);
+    // What was set aside goes now, its old keys with it, and what was not
+    // taken back for good.
+    if (d.kept) this.#renewKey = true;
     delete d.kept;
-    await this.vault.save();
+    await this.#saveVault();
     this.changed();
     return { address: cert.address, name: cert.name, org: p.orgName };
   }
@@ -809,7 +812,8 @@ export class Engine extends EventEmitter {
         this.vault.data.removed = { text: held ? held.text : e.message, at: this.clock() };
         this.#onlyMessages();
         this.running = false;
-        await this.vault.save();
+        if (e.body.erase === true) await this.#saveErased(held);
+        else await this.vault.save();
         this.changed();
         await this.#sweepSent();
       }
@@ -1049,6 +1053,7 @@ export class Engine extends EventEmitter {
   // that long: nothing shows it, and #prune deletes it then. The keys and
   // what waited to go out go at once either way.
   #erase(days = 0) {
+    this.#renewKey = true;
     const d = this.vault.data;
     const held = days ? { held: { until: this.#latest() + days * DAY, convs: d.convs, left: d.left, blocked: d.blocked, unblocked: d.unblocked,
       retention: d.retention, pins: d.pins, orgs: d.orgs } } : {};
@@ -1082,6 +1087,7 @@ export class Engine extends EventEmitter {
     for (const at of this.#parts()) {
       if (!at.held || late < at.held.until) continue;
       delete at.held;
+      this.#renewKey = true;
       gone = true;
     }
     const now = this.#earliest();
@@ -1116,7 +1122,7 @@ export class Engine extends EventEmitter {
     await this.serial(async () => {
       const ticked = this.#tick();
       const changed = [this.#noFuture(), this.#prune()].some(Boolean);
-      if (ticked || changed) await this.vault.save();
+      if (ticked || changed) await this.#saveVault();
       if (changed) this.changed();
       await this.#sweepSent();
     });
@@ -2563,6 +2569,32 @@ export class Engine extends EventEmitter {
   }
 
   #round = 0;
+
+  // What an erase deleted, what was held after one once its days are over,
+  // and what was set aside once the app joined again, is saved under a new
+  // key, so no copy of the vault from before, wherever one was left, can be
+  // opened (S33).
+  #renewKey = false;
+
+  // #saveVault saves, under a new key when something went for good since.
+  async #saveVault() {
+    if (!this.#renewKey || typeof this.vault.renew !== 'function') return this.vault.save();
+    if (await this.vault.renew()) this.#renewKey = false;
+  }
+
+  // #saveErased saves what an erase left. When that cannot be written and
+  // nothing is held to come back, the vault is deleted instead, which needs
+  // no room: what the organization chose to delete does not stay because a
+  // disk is full (C68). The app then starts as a new one.
+  async #saveErased(held) {
+    try {
+      await this.#saveVault();
+    } catch (e) {
+      if (held || typeof this.vault.remove !== 'function') throw e;
+      this.log(`the vault could not be written after an erase, so it was deleted: ${e.message}`);
+      await this.vault.remove();
+    }
+  }
   // #trouble is what stopped the last round, and #fails how many rounds in a
   // row something that does not pass by itself did.
   #trouble = null;
