@@ -1,5 +1,6 @@
 // The Mohur window. It draws what the engine reports and asks it to act; it
 // has no keys and no network. Every text from elsewhere is set as text.
+import { Drafts } from './drafts.mjs';
 import { fileKind } from './filetypes.mjs';
 import { groupPeople } from './people.mjs';
 import { TROUBLE, troubleText, clockText } from './status.mjs';
@@ -9,6 +10,7 @@ const $ = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
 let snap = { joined: false };
 let current = null;
+const drafts = new Drafts();
 // How many of the open conversation's newest messages are shown: earlier
 // ones come SHOWN more at a time, as the person asks. The window gets that
 // conversation alone.
@@ -143,6 +145,8 @@ async function refresh() {
   delete document.body.dataset.loading;
   $('join').hidden = snap.joined;
   $('app').hidden = !snap.joined;
+  // What was typed goes with the conversations it was typed in.
+  if (!snap.joined || snap.removed) { drafts.clear(); $('text').value = ''; }
   if (!snap.joined) {
     document.title = 'Mohur';
     // Joining again: the conversations set aside come back with the same
@@ -236,6 +240,7 @@ function drawPeople() {
       b.addEventListener('click', () => {
         if (pending && pending.to !== p.address) dropPending();
         current = p.address;
+        showDraft();
         shown = SHOWN;
         drawPeople();
         refresh().then(() => { markSeen(); $('text').focus(); }).catch(() => {});
@@ -259,17 +264,15 @@ function meta(msg) {
   const out = el('span', { class: 'meta' }, time(msg.at));
   if (msg.dir === 'out' && statusIcons[msg.status]) {
     const sent = ['sent', 'delivered', 'read'].includes(msg.status);
-    // A message that was not sent says why, where the app knows.
-    const why = msg.status === 'failed' && msg.reason ? msg.reason : '';
-    out.title = sent ? times(msg) : why ? `${words}: ${why}` : words;
+    out.title = sent ? times(msg) : words;
     out.append(icon(statusIcons[msg.status]));
-    if (msg.status === 'failed') out.append(words, ...(why ? [el('span', { class: 'visually-hidden' }, ': ' + why)] : []));
+    if (msg.status === 'failed') out.append(words);
     else out.append(el('span', { class: 'visually-hidden' }, sent ? times(msg).replaceAll('\n', ', ') : words));
   }
   return out;
 }
 
-function drawConversation(scroll) {
+function drawConversation() {
   const p = snap.people.find((x) => x.address === current);
   $('conv-empty').hidden = Boolean(p);
   if (!p) {
@@ -288,6 +291,9 @@ function drawConversation(scroll) {
   if (pending && ($('composer').hidden || pending.to !== current)) dropPending();
   $('blocked-bar').hidden = !p || !p.blocked;
   $('left-bar').hidden = !p || !(p.left || p.away);
+  const why = p ? drafts.why(p.address) : '';
+  $('unsent').hidden = !why;
+  if ($('unsent-text').textContent !== why) $('unsent-text').textContent = why;
   closeMenu();
   if (!p) return;
   const first = p.name.split(/\s+/)[0];
@@ -308,7 +314,7 @@ function drawConversation(scroll) {
   const box = $('messages');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const opened = drawnFor !== p.address;
-  if (opened) { drawnFor = p.address; drawn.clear(); }
+  if (opened) { drawnFor = p.address; drawn.clear(); fit(); }
   // The organization's choice of how long messages stay is said where they are.
   const kept = snap.retention ? ` ${snap.me.org} deletes messages on this computer after ${snap.retention === 365 ? 'a year' : snap.retention + ' days'}.` : '';
   box.replaceChildren(el('li', { class: 'e2e' }, icon('i-lock'),
@@ -342,6 +348,9 @@ function drawConversation(scroll) {
       if (msg.file.saveable && msg.file.acts) {
         about.append(el('span', { class: 'file-note' }, 'Mohur adds .download to its name when you save it, so that Windows does nothing with it by itself.'));
       }
+      const failed = el('span', { class: 'file-failed', 'data-save-why': msg.id });
+      showSaveWhy(failed);
+      about.append(failed);
       if (msg.dir === 'in' && !msg.file.saveable) about.append(el('span', { class: 'file-gone' }, 'No longer available'));
       body = el('div', { class: 'file' }, fileIcon(msg.file.name), about);
       if (msg.file.saveable) {
@@ -355,8 +364,7 @@ function drawConversation(scroll) {
             if (done && !done.marked && msg.dir === 'in') toast('Saved. This drive cannot mark a file as coming from someone else, so Windows will not warn you when you open it.', 'bad');
             else if (done && !done.opened) toast(`Saved in ${done.folder}.`);
           } catch (e) {
-            setSave(msg.id, '');
-            alertIn(e.message);
+            setSave(msg.id, '', e.message);
           }
         });
         body.append(save);
@@ -367,25 +375,35 @@ function drawConversation(scroll) {
     // What came from a device its person no longer has says so: it was on the
     // way when the device was removed, or someone else holds it now.
     const gone = msg.gone ? el('span', { class: 'from-gone' }, `From a device ${msg.dir === 'out' ? 'you' : first} no longer ${msg.dir === 'out' ? 'have' : 'has'}`) : null;
-    box.append(el('li', { class: cls, 'data-status': msg.status || '' }, gone, body, meta(msg)));
+    // A message that was not sent says why, where the app knows.
+    const reason = msg.status === 'failed' && msg.reason ? el('span', { class: 'why' }, msg.reason) : null;
+    box.append(el('li', { class: cls, 'data-status': msg.status || '' }, gone, body, meta(msg), reason));
     if (msg === seen) box.append(el('li', { class: 'seen' }, `Read ${when(msg.readAt, Date.now())}`));
   });
-  if (scroll || atBottom || opened) box.scrollTop = box.scrollHeight;
+  if (atBottom || opened) box.scrollTop = box.scrollHeight;
 }
 
-// What a file's Save button says, by message: the button itself is drawn anew
-// whenever something changes in the conversation.
+// What a file's Save button says, by message, and why a file was not saved:
+// both are drawn anew whenever something changes in the conversation.
 const CHECKING = 'Checking…';
 const saves = new Map();
+const saveWhys = new Map();
 function showSave(button) {
   const says = saves.get(button.dataset.save);
   button.textContent = says || 'Save';
   button.disabled = says === CHECKING;
 }
-function setSave(id, says) {
+function showSaveWhy(line) {
+  line.textContent = saveWhys.get(line.dataset.saveWhy) || '';
+  line.hidden = !line.textContent;
+}
+function setSave(id, says, why) {
   if (says) saves.set(id, says);
   else saves.delete(id);
+  if (why) saveWhys.set(id, why);
+  else saveWhys.delete(id);
   for (const b of document.querySelectorAll('button[data-save]')) if (b.dataset.save === id) showSave(b);
+  for (const l of document.querySelectorAll('[data-save-why]')) if (l.dataset.saveWhy === id) showSaveWhy(l);
 }
 
 // showEarlier shows SHOWN more of the open conversation's older messages,
@@ -424,19 +442,76 @@ async function sendPending() {
   const { to, token } = pending;
   $('pending-send').disabled = true;
   $('pending-send').textContent = 'Sending…';
+  sayUnsent(to, '');
   try {
     await m.sendPicked(to, token);
   } catch (e) {
-    alertIn(e.message);
+    sayUnsent(to, e.message);
   }
   // The main process gives a picked file away once, so either way it is gone.
   if (pending && pending.token === token) { pending = null; $('pending').hidden = true; }
   $('text').focus();
 }
 
-function alertIn(text) {
-  $('messages').append(el('li', { class: 'msg system' }, text));
-  $('messages').scrollTop = $('messages').scrollHeight;
+// ── What is typed, and why it was not sent ──
+
+// sayUnsent says above the message box why something for this person was not
+// sent. It stays until they try again there or press OK.
+function sayUnsent(to, why) {
+  if (drafts.why(to) === why) return;
+  drafts.say(to, why);
+  if (current === to) drawConversation();
+}
+
+// showDraft puts in the message box what was typed for the open conversation.
+function showDraft() {
+  $('text').value = drafts.typed(current);
+  fit();
+}
+
+// fit makes the message box as tall as its text, and Send ready when there is
+// something to send.
+function fit() {
+  const text = $('text');
+  text.style.height = 'auto';
+  if (text.scrollHeight) text.style.height = Math.min(text.scrollHeight, 200) + 'px';
+  $('send').disabled = !text.value.trim();
+}
+
+async function sendTyped() {
+  const to = current;
+  const value = $('text').value;
+  if (!value.trim() || !to) return;
+  drafts.type(to, '');
+  showDraft();
+  sayUnsent(to, '');
+  let why = '';
+  try {
+    if (await m.send(to, value)) return;
+  } catch (e) {
+    why = e.message;
+  }
+  // An app removed meanwhile keeps nothing of it, and the person may have
+  // opened another conversation.
+  if (!snap.joined || snap.removed) return;
+  drafts.giveBack(to, value);
+  if (current === to) showDraft();
+  sayUnsent(to, why);
+}
+
+// ── Lines that come and go ──
+
+// tell says what went wrong where it can be seen: the bar for it is part of
+// the list of people, which the screens to join do not have.
+function tell(text) {
+  if (snap.joined) toast(text, 'bad');
+  else joinProblem(text);
+}
+
+function joinProblem(text) {
+  $('join-problem').textContent = text;
+  $('join-problem').hidden = !text;
+  if (text) $('join-problem').scrollIntoView({ block: 'nearest' });
 }
 
 let toastTimer;
@@ -520,6 +595,7 @@ function showJoin(view) {
   }
   if (view === shownView) return;
   shownView = view;
+  joinProblem('');
   if (view === 'invite') $('join-invite').focus();
   else if (view === 'link') $('link-code').focus();
   else $('wait-again').focus();
@@ -844,6 +920,7 @@ function inlineNodes(parts) {
 }
 
 async function openPolicy(name) {
+  joinProblem('');
   try {
     const blocks = await m.policy(name);
     const nodes = blocks.map((b, i) => (b.t === 'ul'
@@ -853,8 +930,7 @@ async function openPolicy(name) {
     $('policy-dialog').showModal();
     $('policy-body').scrollTop = 0;
   } catch (e) {
-    if (snap.joined) toast(e.message, 'bad');
-    else { $('join-notice').textContent = e.message; $('join-notice').dataset.kind = 'bad'; }
+    tell(e.message);
   }
 }
 
@@ -914,12 +990,13 @@ function wire() {
       await m.joinAgain();
       showJoin('invite');
     } catch (e) {
-      toast(e.message, 'bad');
+      tell(e.message);
     }
     await refresh();
   });
   $('kept-back').addEventListener('click', async () => {
-    try { await m.backToKept(); } catch (e) { toast(e.message, 'bad'); }
+    joinProblem('');
+    try { await m.backToKept(); } catch (e) { tell(e.message); }
     await refresh();
   });
   $('join-invite').addEventListener('input', () => {
@@ -980,24 +1057,16 @@ function wire() {
 
   $('search').addEventListener('input', drawPeople);
   const text = $('text');
-  const grow = () => { text.style.height = 'auto'; text.style.height = Math.min(text.scrollHeight, 200) + 'px'; };
-  const ready = () => { $('send').disabled = !text.value.trim(); };
-  text.addEventListener('input', () => { grow(); ready(); });
+  text.addEventListener('input', () => { if (current) drafts.type(current, text.value); fit(); });
   text.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $('composer').requestSubmit(); }
   });
-  $('composer').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const value = text.value;
-    if (!value.trim() || !current) return;
-    text.value = '';
-    grow();
-    ready();
-    try { await m.send(current, value); } catch (e) { text.value = value; ready(); alertIn(e.message); }
-  });
+  $('composer').addEventListener('submit', (ev) => { ev.preventDefault(); sendTyped(); });
+  $('unsent-ok').addEventListener('click', () => { sayUnsent(current, ''); text.focus(); });
   $('attach').addEventListener('click', async () => {
     if (!current) return;
     const to = current;
+    sayUnsent(to, '');
     try {
       const held = await m.pickFile(to);
       const p = snap.people.find((x) => x.address === to);
@@ -1005,7 +1074,7 @@ function wire() {
       if (current !== to || !p) { m.cancelPicked(held.token).catch(() => {}); return; }
       showPending(p, held);
     } catch (e) {
-      alertIn(e.message);
+      sayUnsent(to, e.message);
     }
   });
   $('pending-send').addEventListener('click', sendPending);
