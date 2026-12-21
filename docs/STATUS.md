@@ -365,6 +365,22 @@
   at each read keeps 200 pins; the window gets the open conversation alone,
   its newest 300 messages; and a directory changing every second is read
   once in 30 seconds.
+  Words without servers, on Node's mock timers: a refusal is said in the
+  server's words, signs in once a round and is asked after 15 s, 30 s, 1, 2
+  and 4 minutes, then every 5; the network or a busy server every 5 s, and a
+  refusal after it from 15 s again; coming back to the window asks at once
+  after a refusal, at most every 10 s, and not after a network failure; a
+  server set right ends the trouble and the longer waits; our own
+  organization's key changed reads and sends nothing and says so; an app the
+  server is too old for or does not know asks every minute; a certificate
+  failure is told apart, with this computer's date for an expired one; what
+  stops a round is sorted by Node's code and the answer's status; a request
+  that fails keeps Node's code; stopping the app ends a wait of minutes; the
+  window hears of a clock 5 minutes or more off, and of one that moved 5
+  minutes, and not of every second. The window lists a partner named as this
+  organization, or as another partner, apart under its domain, and gives the
+  date with its year. End to end, the lab server without its CA is a
+  certificate failure.
   Files without servers: a file going up or coming down holds up no message
   and nothing queued; someone blocked before is not uploaded to, someone
   blocked while it went up gets no message, an app that set its

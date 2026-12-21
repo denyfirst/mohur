@@ -195,6 +195,12 @@ are named as last confirmed, or by their address once nothing confirms it, as
 after their organization set up its server again. A conversation of notices
 alone is not listed.
 
+The app lists people by domain, never by name, as a partner may call itself
+anything, this organization's name too. Colleagues, whose addresses are at
+this organization's domain, come first under its name; each partner comes
+under its name and its domain, so a partner named as another, or as this
+organization, is listed apart and shows whose domain it is.
+
 ## Changed keys
 
 A partner's key change pauses the connection, or our request, until an admin
@@ -542,7 +548,10 @@ devices) is the exception: it goes once either clock says the days are over,
 since deleting it is what the organization chose. Nothing else follows the
 server's clock: when a message says it was written, and how long keys are
 kept, go by the computer's own, or a server could date what people write and
-keep old keys alive.
+keep old keys alive. So the window says when the computer's clock and its
+server's, as the last answer gave it, are five minutes or more apart, as
+Kerberos allows: how far, which way, and that the times on messages, here and
+on those the person sends, follow the computer's clock.
 
 Making the time shorter asks first, since it cannot be undone. Choosing either
 is recorded in the event log. The server's own times are fixed and the Server
@@ -979,6 +988,19 @@ every request, for the mail, notices and partner reads being sent, for the
 daily backup and update check and for certificate renewal, and closes the
 database only after all of them. A request that comes in that time gets
 503.
+
+An app whose server cannot be reached, or is busy, says "Connecting…" and
+asks again every five seconds. Anything else that keeps it from its server
+it says, and asks again less and less often, as it does not pass by itself:
+a refusal from its server, in the server's words; a key for its organization
+other than the one it joined with, when it reads and sends nothing; and a
+server certificate that this computer does not trust, or that is not valid on
+this computer's date, which it shows with the year, as a wrong clock is the
+likely cause. It asks after 15 seconds, then after twice as long each time,
+at most five minutes, and at once when its window comes to the front, at most
+every ten seconds, as the person may have just set it right. An app its
+server is too old for, or does not know, asks every minute. Each round signs
+in once: a round that could not sign in asks nothing more.
 
 ## What servers learn
 
