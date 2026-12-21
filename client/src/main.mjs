@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dropReports, Reopener } from './core/crashes.mjs';
 import { Engine } from './core/engine.mjs';
 import { cleanFileName } from './core/files.mjs';
 import { Net } from './core/net.mjs';
@@ -26,19 +27,24 @@ const profileArg = process.argv.find((a) => a.startsWith('--profile='));
 const profile = profileArg ? profileArg.slice(10).replace(/[^a-zA-Z0-9]/g, '').slice(0, 32) : '';
 if (profile) app.setPath('userData', path.join(app.getPath('appData'), 'Mohur', 'profiles', profile));
 
+// The crash reporter's folder.
+const crashDir = path.join(app.getPath('userData'), 'Crashpad');
+
 // A second start only brings the first one's window to the front: it opens
 // nothing, as two apps on one vault would delete each other's writes (C108).
 const primary = app.requestSingleInstanceLock();
 if (!primary) {
   app.quit();
 } else {
-  // Crashes stay on this computer. The crash reporter catches them before
-  // Windows Error Reporting can, sends nothing, and what it wrote is deleted
-  // at the next start: a crash dump can hold parts of open messages.
-  const crashDir = path.join(app.getPath('userData'), 'Crashpad');
+  // The app's own crash reporter sends nothing, and what it wrote is deleted:
+  // right after a crash of the window, here after one of the app itself. A
+  // crash dump can hold parts of open messages. It catches a crash before
+  // Windows Error Reporting can, but not every kind: a fast fail, as after a
+  // stack buffer overrun, ends the process at once, and Windows handles it
+  // (C143).
   try { rmSync(crashDir, { recursive: true, force: true }); } catch { /* still in use; next start */ }
   app.setPath('crashDumps', crashDir);
-  crashReporter.start({ uploadToServer: false, ignoreSystemCrashHandler: true });
+  crashReporter.start({ uploadToServer: false });
 }
 
 let win = null;
@@ -70,6 +76,36 @@ async function askStartAgain(e) {
     noLink: true,
   });
   return response === 1;
+}
+
+// The window's page is opened again when its process ends without the app
+// (C107); when it keeps ending, the person is asked.
+const reopener = new Reopener({
+  alive: () => Boolean(win) && !win.isDestroyed(),
+  open: openPage,
+  ask: askOpenAgain,
+  quit: () => win.destroy(),
+  tell: () => engine.joined,
+  log: (m) => console.log('[mohur]', m),
+});
+
+async function askOpenAgain() {
+  const box = {
+    type: 'error',
+    title: 'Mohur',
+    message: 'Mohur’s window keeps failing',
+    detail: 'It had to be opened again several times in the last few minutes. Your conversations are safe on this computer, and new messages still arrive.\n\nIf it fails again, restart your computer, and tell your admin if that does not help.',
+    buttons: ['Open it again', 'Quit Mohur'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  };
+  const { response } = await (win.isVisible() ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box));
+  return response === 0;
+}
+
+function openPage() {
+  win.loadURL(indexURL).catch((e) => console.log('[mohur] the window\'s page did not open:', e.message));
 }
 
 // openEngine opens the vault and the engine on it, or gives null when the
@@ -124,10 +160,14 @@ const deviceId = (v) => {
 function wire() {
   // The window names the conversation it has open, and how many of its
   // messages it shows; it gets no other conversation.
-  handle('state', (view) => engine.snapshot({
-    open: view && typeof view.open === 'string' && view.open.length <= 320 ? view.open : null,
-    count: view && Number.isSafeInteger(view.count) && view.count > 0 ? view.count : undefined,
+  handle('state', (view) => ({
+    ...engine.snapshot({
+      open: view && typeof view.open === 'string' && view.open.length <= 320 ? view.open : null,
+      count: view && Number.isSafeInteger(view.count) && view.count > 0 ? view.count : undefined,
+    }),
+    reopened: reopener.reopened,
   }));
+  handle('reopened-seen', () => reopener.seen());
   handle('preview-invite', (text) => engine.previewInvite(str(text, 300)));
   handle('join', async (text) => {
     const me = await engine.join(str(text, 300));
@@ -248,8 +288,18 @@ function createWindow() {
     if (n > unread && !win.isFocused()) win.flashFrame(true);
     unread = n;
   });
-  win.loadURL(indexURL);
+  // A file waiting to be sent was shown only by the page that ended.
+  win.webContents.on('render-process-gone', (_ev, details) => {
+    picked.drop();
+    dropReports(crashDir);
+    setImmediate(() => reopener.gone(details).catch((e) => console.log('[mohur] the window was not opened again:', e.message)));
+  });
+  openPage();
 }
+
+// Chromium starts its other processes, such as the graphics one, again by
+// itself.
+app.on('child-process-gone', () => dropReports(crashDir));
 
 app.on('second-instance', () => {
   if (win) { if (win.isMinimized()) win.restore(); win.focus(); }

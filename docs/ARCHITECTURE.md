@@ -1023,9 +1023,27 @@ itself from the join screen and the empty conversation view, so it holds no
 address of denyfirst's and never connects anywhere to show them. Joining
 accepts the terms.
 
-The app starts Electron's crash reporter with uploading off, so a crash is
-caught before Windows Error Reporting can send it. A crash dump can hold parts
-of open messages; it stays on the computer and is deleted at the next start.
+The app starts Electron's crash reporter with uploading off. A crash dump can
+hold parts of open messages; it stays on the computer, and is deleted right
+after a crash of the window or of a helper process, and at the next start
+after a crash of the app itself.
+
+The reporter catches a crash before Windows Error Reporting can, but not every
+kind: a fast fail, as after a stack buffer overrun, ends the process at once
+and skips every handler in it, so Windows writes its own report, which the
+person's Windows settings may send to Microsoft. Two ways to keep Windows
+out do not work for a Store package, and the privacy page promises neither:
+
+- Electron's `ignoreSystemCrashHandler` does nothing on Windows.
+- Electron's helper for such crashes, `Mohur_wer.dll`, and Windows' list of
+  programs to leave out are both named in the person's registry. A package
+  writes there into a private copy that Windows' reporting never reads.
+
+The window's page runs in a process of its own. When that ends without the
+app, on a very long conversation out of memory say, the app opens the page
+again, and a bar says that what was typed and not sent is gone. The engine
+runs on meanwhile. After three times in ten minutes the app asks instead
+whether to open it again or quit.
 
 ## Updates
 

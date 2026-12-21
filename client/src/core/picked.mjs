@@ -33,5 +33,8 @@ export class Picked {
     if (this.#held && typeof token === 'string' && token === this.#held.token) this.#held = null;
   }
 
+  // drop lets the file go, whichever it is, once nothing shows it any more.
+  drop() { this.#held = null; }
+
   get waiting() { return Boolean(this.#held); }
 }

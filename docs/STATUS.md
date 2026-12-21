@@ -89,11 +89,12 @@
   survive a restart, a Refresh button for the contact list, blocking a
   person on all of one's computers and reporting someone to one's own admin, the
   privacy page and terms of use shown in the app (joining accepts them),
-  crash reports that stay on the computer and go at the next start, and a
-  colleague or partner who left: the conversation stays readable, says so and
-  takes no new message. An app whose organization removed it says so, stops
-  and keeps its conversations, unless the organization chose that it deletes
-  them. An app deletes messages older than its organization keeps them,
+  crash reports that stay on the computer and go right after a crash of the
+  window, or at the next start, a window that is opened again when its page
+  crashes, and a colleague or partner who left: the conversation stays
+  readable, says so and takes no new message. An app whose organization
+  removed it says so, stops and keeps its conversations, unless the
+  organization chose that it deletes them. An app deletes messages older than its organization keeps them,
   counted from when they reached it, and says so in every conversation; a
   wrong clock on its computer, or at its server, deletes nothing early.
   Several devices: **Your devices** lists them and adds a computer with a
@@ -406,6 +407,11 @@
   seconds, it starts again with a new key; with a damaged vault or a key that
   does not unseal it asks, Quit leaves everything, and Start again opens it as
   new.
+  A window whose page ended: it is opened again, whatever ended the page, and
+  says so until that is read; after three times in ten minutes the person is
+  asked, once, yes beginning the count again and no quitting; one that ends
+  now and then is never asked about, and a closed window is not opened. The
+  crash reports go, and nothing else of the crash reporter's.
   Files without servers: a file going up or coming down holds up no message
   and nothing queued; someone blocked before is not uploaded to, someone
   blocked while it went up gets no message, an app that set its

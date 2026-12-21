@@ -1,6 +1,6 @@
 # Mohur privacy
 
-Last changed 20 December 2026.
+Last changed 21 December 2026.
 
 Mohur lets people at organizations that each run their own server write to each other, end to end encrypted. It is two programs: the Mohur app for Windows, and the Mohur server, `mohurd`, which each organization runs for itself. denyfirst writes both and publishes them as free software under the AGPL-3.0. denyfirst runs no Mohur server for you.
 
@@ -42,11 +42,13 @@ Blocking someone changes only your own apps. Neither that person nor any server 
 
 **How you check it.** The app's end-to-end tests fail if blocking or unblocking on a single computer sends any request, or if blocking on one of two computers sends anything but an encrypted message to the other. ID: `mohur-blocking-stays-on-your-computer`.
 
-### Crashes stay on your computer
+### Mohur sends no crash report
 
-If Mohur crashes, it writes the crash report on your computer only, never sends it, and deletes it the next time it starts. Because Mohur catches its own crashes, Windows normally has no crash report of Mohur to send.
+If Mohur or its window crashes, Mohur writes the crash report on your computer only and never sends it. After a crash of the window it deletes the report right away; after a crash of Mohur itself, the next time it starts.
 
-**How you check it.** `client/src/main.mjs` starts the crash reporter with uploading turned off and clears its folder at every start. ID: `mohur-crashes-stay-on-your-computer`.
+Windows has crash reports of its own. A few kinds of crash end a program at once, before it can catch them, and Windows handles those itself. Its report can hold a small part of Mohur's memory at that moment, which may include parts of open messages. What Windows sends to Microsoft follows your Windows settings, under **Privacy & security**, then **Diagnostics & feedback**.
+
+**How you check it.** `client/src/main.mjs` starts the crash reporter with uploading turned off and deletes what it wrote; the app's tests check both. ID: `mohur-crashes-stay-on-your-computer`.
 
 ### Mail does not wait for ever
 
@@ -105,7 +107,7 @@ Only if your admin lets you write with that partner: your address, your display 
 ## Microsoft Store
 
 - You install and update Mohur through the Microsoft Store, under Microsoft's privacy statement: [privacy.microsoft.com](https://privacy.microsoft.com/privacystatement). Mohur has no update code of its own; the Store updates it as its settings say.
-- As Mohur's publisher, denyfirst sees in Microsoft Partner Center what Microsoft shows every publisher: totals of installs by country, summaries of use, the ratings and reviews people publish, and crash summaries from computers that share optional diagnostic data with Microsoft. These are totals; they do not tell us who you are. Since Mohur catches its own crashes, its crash summaries should stay empty.
+- As Mohur's publisher, denyfirst sees in Microsoft Partner Center what Microsoft shows every publisher: totals of installs by country, summaries of use, the ratings and reviews people publish, and crash summaries from computers that share optional diagnostic data with Microsoft. These are totals; they do not tell us who you are. Mohur catches most of its own crashes, so the summaries hold only the few that Windows handles itself.
 
 ## Our test organization
 
