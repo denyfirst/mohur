@@ -291,7 +291,7 @@ test('the people of a partner held are left as they were', { timeout: 10000 }, a
   const other = org('beta.example');
   let listed = { key: beta.key, devices: [one] };
   const { e } = app({
-    answers: { '/api/v1/contacts': () => contacts([{ ...beta, key: listed.key }], [{ address: kamran, name: 'Kamran', devices: listed.devices }]) },
+    answers: { '/api/v1/contacts': () => contacts([{ ...beta, key: listed.key }], listed.devices ? [{ address: kamran, name: 'Kamran', devices: listed.devices }] : []) },
     dns: async () => txtOf(beta),
   });
   await e.syncContacts();
@@ -302,6 +302,11 @@ test('the people of a partner held are left as they were', { timeout: 10000 }, a
   assert.equal(e.vault.data.orgs['beta.example'].blocked, true);
   assert.deepEqual(e.vault.data.pins, pins);
   assert.deepEqual(e.vault.data.people, []);
+  // Nor does one that leaves them out drop them, as it would anyone else's
+  // the app holds nothing of (S50).
+  listed = { key: other.key };
+  await e.syncContacts();
+  assert.deepEqual(e.vault.data.pins, pins);
 });
 
 // S42: messages from a partner whose key is not confirmed wait in the vault;

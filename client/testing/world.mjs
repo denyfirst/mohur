@@ -93,8 +93,10 @@ function device(s, address, id, issued) {
   w.last = () => w.sends.at(-1);
   w.pins = (a) => Object.keys(w.e.vault.data.pins[a].devices).map(Number);
   // w.raw sends a payload to one device as an app sends one, encrypted with
-  // this device's keys: what a changed or an older app may send.
-  w.raw = async (to, toId, payload) => {
+  // this device's keys: what a changed or an older app may send. w.sealed
+  // sends any plaintext so.
+  w.raw = (to, toId, payload) => w.sealed(to, toId, Buffer.from(JSON.stringify(payload)));
+  w.sealed = async (to, toId, json) => {
     const them = Signal.ProtocolAddress.new(to, toId);
     const self = Signal.ProtocolAddress.new(address, id);
     if (!w.e.vault.data.signal.sessions[`${to}.${toId}`]) {
@@ -104,7 +106,6 @@ function device(s, address, id, issued) {
         b.kyberPreKey.id, Signal.KEMPublicKey.deserialize(unb64(b.kyberPreKey.pub)), unb64(b.kyberPreKey.sig));
       await Signal.processPreKeyBundle(bundle, them, self, w.e.sessions, w.e.identity, new Date(s.now));
     }
-    const json = Buffer.from(JSON.stringify(payload));
     const padded = Buffer.alloc(Math.ceil((json.length + 1) / 160) * 160);
     json.copy(padded);
     padded[json.length] = 0x80;

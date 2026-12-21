@@ -100,6 +100,18 @@ const COPIED = new Set(['text', 'file']);
 const BLOCKS_EVERY = 7 * DAY;
 // What a block that was unblocked says about why a message was not sent.
 const BLOCKED_BEFORE = 'You blocked this person before this was sent.';
+// What is kept of what comes each day (UTC), from one sender and from one
+// organization: far more than people write, and far less than would fill a
+// computer (S37). What comes past it is opened, so the keys stay in step,
+// and not kept.
+const SENDER_DAY = { count: 1000, bytes: 4 << 20 };
+const DOMAIN_DAY = { count: 5000, bytes: 16 << 20 };
+// How much the messages kept may take, by sizeOf: years of heavy use, and
+// a vault far smaller than a string can be.
+const KEPT_MOST = 256 << 20;
+// How many of a conversation's newest messages the window gets at first,
+// and how many more each time it asks for earlier ones.
+export const SHOWN = 300;
 
 // Plaintexts are padded to 160-byte steps (ISO/IEC 7816-4), so a message's
 // length shows only roughly how long it is.
@@ -120,6 +132,20 @@ function unpad(buf) {
 const addrKey = (a) => `${a.name()}.${a.deviceId()}`;
 const newId = () => b64(crypto.randomBytes(16));
 const own = (o, k) => (o && Object.hasOwn(o, k) ? o[k] : null);
+
+// cleanText is what a message's text keeps: no control characters but tab
+// and line ends, and no lone surrogates, so its JSON is at most twice as long
+// as it is.
+const cleanText = (s) => s.slice(0, 20000).toWellFormed().replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+
+// sizeOf is no less than what a kept message takes in the vault: what it says
+// counts twice, as in JSON, and the rest of it no more than 400 bytes, 400
+// more for a file.
+function sizeOf(m) {
+  const len = (s) => (typeof s === 'string' ? s.length : 0);
+  const f = m.file && typeof m.file === 'object' ? m.file : null;
+  return 400 + 2 * (len(m.text) + len(m.reason)) + (f ? 400 + 2 * (len(f.name) + len(f.type) + len(f.local)) : 0);
+}
 
 // Unverified is a recipient with no device whose keys check out now: one
 // between devices, or one whose keys their organization hands out wrong.
@@ -919,6 +945,28 @@ export class Engine extends EventEmitter {
     }
   }
 
+  // #dropUnknown drops the pins of people the list just read does not name
+  // and this app holds nothing of: no conversation, session, block,
+  // departure, message waiting to be checked or waiting to go. A list that
+  // names someone again takes them as new. Without this, a partner naming
+  // new people at every read would grow every vault for good (S50). The
+  // people of a partner whose key is not confirmed are left as they were.
+  #dropUnknown() {
+    const d = this.vault.data;
+    const keep = new Set([this.me.address, ...d.people.map((p) => p.address)]);
+    for (const id of Object.keys(d.signal.sessions)) keep.add(id.slice(0, id.lastIndexOf('.')));
+    for (const item of d.outbox) if (item && typeof item.to === 'string') keep.add(item.to);
+    for (const w of Array.isArray(d.waiting) ? d.waiting : []) if (w && w.env && typeof w.env.from === 'string') keep.add(w.env.from);
+    for (const address of Object.keys(d.pins)) {
+      if (keep.has(address) || this.#left(address) || this.#blocked(address)) continue;
+      if (Array.isArray(own(d.convs, address)) && d.convs[address].length) continue;
+      let domain;
+      try { ({ domain } = parseAddress(address)); } catch { domain = null; }
+      if (domain && this.#unconfirmed.has(domain)) continue;
+      delete d.pins[address];
+    }
+  }
+
   // #partnerRebuilt forgets what this app trusted at a partner that set up
   // its server again under a new key: its people's devices, their numbers and
   // the sessions with them, so the devices the new server certifies are taken
@@ -1313,6 +1361,7 @@ export class Engine extends EventEmitter {
     // From now on, a device this person adds is told of here.
     d.devicesKnown = true;
     for (const dep of Array.isArray(res.left) ? res.left.slice(0, 2000) : []) this.#acceptDeparture(dep);
+    this.#dropUnknown();
     // The organization's choice of how long to keep messages applies at once.
     if (RETENTION_DAYS.includes(res.retention)) d.retention = res.retention;
     this.#noFuture();
@@ -1890,9 +1939,13 @@ export class Engine extends EventEmitter {
     return true;
   }
 
-  // #fileOf is a file as a message describes it, cut to size.
+  // #fileOf is a file as a message describes it, cut to size, or null for
+  // one whose blob, key, iv, hash or size do not read as a file's (S37).
   #fileOf(f) {
-    return { blob: f.blob, name: String(f.name).slice(0, 255), type: String(f.type).slice(0, 127), size: Number(f.size), key: f.key, iv: f.iv, sha256: f.sha256 };
+    const bytes = (s, n) => { try { return typeof s === 'string' && s.length <= 64 && unb64(s).length === n; } catch { return false; } };
+    if (!f || typeof f !== 'object' || typeof f.blob !== 'string' || !ID.test(f.blob) || !bytes(f.key, 32) || !bytes(f.iv, 12) || !bytes(f.sha256, 32)
+      || !Number.isSafeInteger(f.size) || f.size < 0 || f.size > MAX_FILE) return null;
+    return { blob: f.blob, name: cleanText(String(f.name)).slice(0, 255), type: cleanText(String(f.type)).slice(0, 127), size: f.size, key: f.key, iv: f.iv, sha256: f.sha256 };
   }
 
   // #fromOwn takes what another of this person's devices passed on, each
@@ -1911,10 +1964,11 @@ export class Engine extends EventEmitter {
     if (p.to === this.me.address) throw new Error('unknown payload');
     const at = within(p.at, FIRST, this.clock());
     const received = this.#latest();
+    const file = p.kind === 'file' ? this.#fileOf(p.file) : null;
     if (p.kind === 'text' && typeof p.text === 'string') {
-      this.#store(p.to, { id: p.id, dir: 'out', kind: 'text', text: p.text.slice(0, 20000), at, received, status: 'sent', copy: true, ...this.#fromGone(env) });
-    } else if (p.kind === 'file' && p.file && env.blobs && env.blobs.includes(p.file.blob)) {
-      this.#store(p.to, { id: p.id, dir: 'out', kind: 'file', file: { ...this.#fileOf(p.file), copy: true }, at, received, status: 'sent', copy: true, ...this.#fromGone(env) });
+      this.#keep(env.from, p.to, { id: p.id, dir: 'out', kind: 'text', text: cleanText(p.text), at, received, status: 'sent', copy: true, ...this.#fromGone(env) }, false);
+    } else if (file && Array.isArray(env.blobs) && env.blobs.includes(file.blob)) {
+      this.#keep(env.from, p.to, { id: p.id, dir: 'out', kind: 'file', file: { ...file, copy: true }, at, received, status: 'sent', copy: true, ...this.#fromGone(env) }, false);
     } else if (p.kind === 'seen' && Array.isArray(p.ids)) {
       const conv = d.convs[p.to];
       if (!Array.isArray(conv)) return;
@@ -1969,7 +2023,12 @@ export class Engine extends EventEmitter {
     } else {
       throw new Error('unknown message type');
     }
-    return JSON.parse(unpad(Buffer.from(plain)).toString('utf8'));
+    try {
+      const p = JSON.parse(unpad(Buffer.from(plain)).toString('utf8'));
+      if (p && typeof p === 'object' && !Array.isArray(p)) return p;
+    } catch { /* said below */ }
+    // Only that it does not read: what it says stays out of the log (C139).
+    throw new Error('bad payload');
   }
 
   // #wentAt is when a device stopped being its person's: when the directory
@@ -1991,6 +2050,7 @@ export class Engine extends EventEmitter {
   }
 
   async #receive(envs) {
+    this.#countKept();
     const receipts = {};
     const when = { arrived: this.clock(), received: this.#latest() };
     const tried = new Map();
@@ -2012,10 +2072,33 @@ export class Engine extends EventEmitter {
   // #take opens one message and keeps what it says, with a receipt for what
   // it kept. It reports 'wait' for one whose sender cannot be checked now;
   // any other that does not open is dropped, with a line in the conversation.
+  // A sender this app did not know, with no pin and no conversation, is kept
+  // only once something they sent is, or the list names them: otherwise the
+  // pin and the session the message made go, and no line is left, or a
+  // partner could make up senders without end, each staying for good (S31).
   async #take(env, when, receipts, tried) {
+    const d = this.vault.data;
+    const talked = () => Array.isArray(own(d.convs, env.from)) && d.convs[env.from].length > 0;
+    const listed = () => d.people.some((p) => p.address === env.from);
+    const known = Object.hasOwn(d.pins, env.from) || talked();
+    const session = `${env.from}.${env.fromDevice}`;
+    const hadSession = Object.hasOwn(d.signal.sessions, session);
+    try {
+      return await this.#takeOne(env, when, receipts, tried, () => known || listed());
+    } finally {
+      if (!known && !talked() && !listed()) {
+        delete d.pins[env.from];
+        if (!hadSession) delete d.signal.sessions[session];
+      }
+    }
+  }
+
+  // #takeOne is #take for one message; known says whether its sender is
+  // known by now, so a line may say what became of it.
+  async #takeOne(env, when, receipts, tried, known) {
     try {
       const p = await this.#open(env, tried);
-      if (p.v !== 1 || typeof p.id !== 'string') throw new Error('unknown payload');
+      if (p.v !== 1 || typeof p.id !== 'string' || !ID.test(p.id)) throw new Error('unknown payload');
       if (env.from === this.me.address) {
         this.#fromOwn(p, env);
         return;
@@ -2025,23 +2108,79 @@ export class Engine extends EventEmitter {
       // A sender's clock dates a message no later than it came.
       const at = within(p.at, FIRST, when.arrived);
       const { received } = when;
+      const file = p.kind === 'file' ? this.#fileOf(p.file) : null;
       if (p.kind === 'text' && typeof p.text === 'string') {
-        if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'text', text: p.text.slice(0, 20000), at, received, ...this.#fromGone(env) })) {
+        if (this.#keep(env.from, env.from, { id: p.id, dir: 'in', kind: 'text', text: cleanText(p.text), at, received, ...this.#fromGone(env) }, known())) {
           (receipts[env.from] ||= []).push(p.id);
         }
-      } else if (p.kind === 'file' && p.file && env.blobs && env.blobs.includes(p.file.blob)) {
-        if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'file', file: this.#fileOf(p.file), at, received, ...this.#fromGone(env) })) {
+      } else if (file && Array.isArray(env.blobs) && env.blobs.includes(file.blob)) {
+        if (this.#keep(env.from, env.from, { id: p.id, dir: 'in', kind: 'file', file, at, received, ...this.#fromGone(env) }, known())) {
           (receipts[env.from] ||= []).push(p.id);
         }
       } else if (p.kind === 'receipt' || p.kind === 'read') {
-        applyReceipt(this.vault.data.convs[env.from], p.kind === 'read' ? 'read' : 'delivered', p.ids, p.at, when.arrived);
+        applyReceipt(own(this.vault.data.convs, env.from), p.kind === 'read' ? 'read' : 'delivered', p.ids, p.at, when.arrived);
+      } else if (p.kind === 'file' || p.kind === 'text') {
+        throw new Error('unknown payload');
       }
     } catch (e) {
       if (e instanceof Unchecked) return 'wait';
       if (e && e.code === Signal.ErrorCode.DuplicatedMessage) return;
       this.log(`a message from ${env.from} could not be opened: ${e.message}`);
-      this.#dropLine(env.from, e instanceof TooLate ? e.message : 'A message could not be opened and was dropped.');
+      if (known()) this.#dropLine(env.from, e instanceof TooLate ? e.message : 'A message could not be opened and was dropped.');
     }
+  }
+
+  // ── What is kept of what comes (S37) ──
+  //
+  // Each day, what one sender and one organization send is kept up to
+  // SENDER_DAY and DOMAIN_DAY, and all messages up to KEPT_MOST. What comes
+  // past that is opened, so the keys stay in step, and not kept; the
+  // conversation says so once a day. The day's counts are kept in memory: a
+  // restart begins the day again, and KEPT_MOST holds all the same.
+
+  #intake = { day: '', from: new Map(), told: new Set() };
+  #kept = 0;
+  #full = false;
+
+  // #countKept counts what the messages kept take, before a batch is opened.
+  #countKept() {
+    let n = 0;
+    for (const conv of Object.values(this.vault.data.convs)) if (Array.isArray(conv)) for (const m of conv) if (m && typeof m === 'object') n += sizeOf(m);
+    this.#kept = n;
+    // Full until there is room for a few more of the largest.
+    if (this.#full && n <= KEPT_MOST - (1 << 20)) { this.#full = false; this.changed(); }
+  }
+
+  // #keep keeps a message from sender in the conversation with address, as
+  // #store does, if there is room for it today and in all, and reports
+  // whether it kept it. One that finds no room leaves a line there once a
+  // day, if line is set: not for a stranger, nor for a copy from another of
+  // this person's devices.
+  #keep(sender, address, msg, line) {
+    const size = sizeOf(msg);
+    const today = new Date(this.#latest()).toISOString().slice(0, 10);
+    if (this.#intake.day !== today) this.#intake = { day: today, from: new Map(), told: new Set() };
+    const { domain } = parseAddress(sender);
+    const one = this.#intake.from.get(sender) || { count: 0, bytes: 0 };
+    const all = this.#intake.from.get('@' + domain) || { count: 0, bytes: 0 };
+    const over = (c, most) => c.count >= most.count || c.bytes + size > most.bytes;
+    const why = this.#kept + size > KEPT_MOST ? 'full' : over(one, SENDER_DAY) ? 'sender' : over(all, DOMAIN_DAY) ? 'domain' : null;
+    if (why) {
+      if (why === 'full' && !this.#full) { this.#full = true; this.changed(); }
+      if (this.#intake.told.has(`${why} ${address}`)) return false;
+      this.#intake.told.add(`${why} ${address}`);
+      this.log(`messages from ${sender} are not kept today: ${why === 'full' ? 'this computer keeps no more' : `too many from ${why === 'sender' ? 'one person' : domain}`}`);
+      if (!line) return false;
+      this.#dropLine(address, why === 'full' ? 'This computer holds as many messages as it can keep, so this one and those after it were not kept.'
+        : why === 'sender' ? 'More messages came from this person today than this computer keeps from one person in a day, so the rest of today\'s were not kept.'
+        : `More messages came from ${domain} today than this computer keeps from one organization in a day, so the rest of today's from there were not kept.`);
+      return false;
+    }
+    if (!this.#store(address, msg)) return false;
+    this.#intake.from.set(sender, { count: one.count + 1, bytes: one.bytes + size });
+    this.#intake.from.set('@' + domain, { count: all.count + 1, bytes: all.bytes + size });
+    this.#kept += size;
+    return true;
   }
 
   // #dropLine says in a conversation that a message from address was
@@ -2109,6 +2248,7 @@ export class Engine extends EventEmitter {
     if (!Array.isArray(d.waiting) || !d.waiting.length) return;
     const list = d.waiting;
     d.waiting = [];
+    this.#countKept();
     const receipts = {};
     const now = this.#latest();
     for (const w of list) {
@@ -2309,7 +2449,12 @@ export class Engine extends EventEmitter {
       let syncAfter = 0;
       while (this.running && round === this.#round) {
         try {
-          if (this.ticks() >= syncAfter && (this.directoryChanged || this.ticks() >= syncAt)) {
+          // A change in the directory is read at once, but no sooner than
+          // DIRECTORY_GAP after the last read: a partner changing its own
+          // every few seconds makes no app check every certificate again
+          // as often (S50).
+          const changed = this.directoryChanged && !(this.ticks() - this.syncedAt < Engine.DIRECTORY_GAP);
+          if (this.ticks() >= syncAfter && (changed || this.ticks() >= syncAt)) {
             try {
               await this.syncContacts();
               syncAt = this.ticks() + SYNC_EVERY;
@@ -2377,6 +2522,10 @@ export class Engine extends EventEmitter {
   // Engine.STOP_WAIT is how long the app, as it quits, waits for what it is
   // sending now. Tests shorten it.
   static STOP_WAIT = 3000;
+
+  // Engine.DIRECTORY_GAP is the least time between a read of the contacts
+  // and one for a change in the directory. Tests shorten it.
+  static DIRECTORY_GAP = 30000;
 
   // stop ends the loop. What is being sent now may end first, for at most
   // STOP_WAIT; what it cuts off stays in the outbox.
@@ -2625,7 +2774,11 @@ export class Engine extends EventEmitter {
 
   // ── What the window sees ──
 
-  snapshot() {
+  // snapshot is what the window shows. The window names, in view, the
+  // conversation it has open and how many of its newest messages it shows,
+  // and gets those alone, not every conversation each time something changes
+  // (S37). Without a view, as in tests, every conversation comes whole.
+  snapshot(view) {
     if (!this.joined) {
       // A new computer that sent its keys with a code waits for the person's
       // Add, after a restart too, and shows the same number again. An app
@@ -2678,7 +2831,13 @@ export class Engine extends EventEmitter {
     });
     const convs = {};
     const now = this.#earliest();
-    for (const [a, list] of Object.entries(d.convs)) {
+    let earlier = 0;
+    const open = view === undefined ? Object.entries(d.convs)
+      : view && typeof view.open === 'string' && Array.isArray(own(d.convs, view.open)) ? [[view.open, d.convs[view.open]]] : [];
+    for (const [a, all] of open) {
+      const count = view === undefined ? all.length : Math.min(all.length, Number.isSafeInteger(view.count) && view.count > 0 ? view.count : SHOWN);
+      earlier = all.length - count;
+      const list = all.slice(earlier);
       convs[a] = list.map((m) => ({ id: m.id, dir: m.dir, kind: m.kind, text: m.text, at: m.at, status: m.status, deliveredAt: m.deliveredAt, readAt: m.readAt,
         reason: m.status === 'failed' && typeof m.reason === 'string' ? m.reason : undefined, gone: m.gone === true || undefined,
         file: m.file ? { name: cleanFileName(m.file.name), size: m.file.size, type: m.file.type, saveable: this.#saveable(m, now) } : undefined }));
@@ -2692,6 +2851,10 @@ export class Engine extends EventEmitter {
       retention: RETENTION_DAYS.includes(d.retention) ? d.retention : 0,
       me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain, device: this.me.device },
       people, convs,
+      // How many older messages the open conversation has than those given;
+      // whether there is any conversation at all; and whether this computer
+      // keeps no more of what comes, as it holds as much as it can.
+      earlier, talked: Object.values(d.convs).some((c) => Array.isArray(c) && c.length > 0), full: this.#full,
       // Devices added to this person's account since this computer joined,
       // or back on it after they were removed.
       added: (d.notices || []).filter((n) => n.kind === 'device-added').map((n) => ({ id: n.id, device: n.device, at: n.at, back: n.back === true })),

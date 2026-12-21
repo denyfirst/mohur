@@ -101,7 +101,12 @@ const deviceId = (v) => {
 };
 
 function wire() {
-  handle('state', () => engine.snapshot());
+  // The window names the conversation it has open, and how many of its
+  // messages it shows; it gets no other conversation.
+  handle('state', (view) => engine.snapshot({
+    open: view && typeof view.open === 'string' && view.open.length <= 320 ? view.open : null,
+    count: view && Number.isSafeInteger(view.count) && view.count > 0 ? view.count : undefined,
+  }));
   handle('preview-invite', (text) => engine.previewInvite(str(text, 300)));
   handle('join', async (text) => {
     const me = await engine.join(str(text, 300));
