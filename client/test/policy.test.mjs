@@ -79,12 +79,18 @@ test('the app holds no address of denyfirst\'s', () => {
   for (const f of files) assert.equal(/denyfirst\.(dev|com|net|org)/.test(fs.readFileSync(f, 'latin1')), false, path.relative(root, f));
 });
 
-test('crash reports stay on this computer and go at the next start', () => {
+test('crash reports stay on this computer and go after a crash of the window, or at the next start', () => {
   const main = fs.readFileSync(path.join(root, 'client', 'src', 'main.mjs'), 'utf8');
-  assert.match(main, /crashReporter\.start\(\{ uploadToServer: false, ignoreSystemCrashHandler: true \}\)/);
+  assert.match(main, /crashReporter\.start\(\{ uploadToServer: false \}\)/);
+  // It does nothing on Windows, so it promises nothing here (C143).
+  assert.doesNotMatch(main, /ignoreSystemCrashHandler/);
   assert.doesNotMatch(main, /submitURL/);
   const wipe = main.indexOf('rmSync(crashDir, { recursive: true, force: true })');
   assert.ok(wipe > 0 && wipe < main.indexOf("app.setPath('crashDumps', crashDir)") && wipe < main.indexOf('crashReporter.start('), 'the old reports go before the reporter starts');
+  // Neither the window's process nor another one leaves a report while the
+  // app runs on.
+  assert.match(main, /win\.webContents\.on\('render-process-gone', \(_ev, details\) => \{\n    picked\.drop\(\);\n    dropReports\(crashDir\);\n    setImmediate\(\(\) => reopener\.gone\(details\)/);
+  assert.match(main, /app\.on\('child-process-gone', \(\) => dropReports\(crashDir\)\)/);
 });
 
 test('anything outside that part of Markdown is refused', () => {

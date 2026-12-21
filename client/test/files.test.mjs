@@ -108,6 +108,11 @@ test('a picked file goes once, only with its token and only to whom it was picke
   assert.equal(p.waiting, true);
   p.cancel(c.token);
   assert.equal(p.waiting, false);
+  // The page that showed it ended.
+  const d = p.hold('a@b.c', 'x.txt', Buffer.from('x'));
+  p.drop();
+  assert.equal(p.waiting, false);
+  assert.throws(() => p.take('a@b.c', d.token), /no longer waiting/);
   assert.throws(() => p.take('kamran@beta.example', c.token), /no longer waiting/);
 
   // Only a name and bytes are held.

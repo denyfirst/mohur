@@ -183,6 +183,7 @@ async function refresh() {
   $('clock-text').textContent = off ? clockText(off) : '';
   $('update-bar').hidden = !outdated || removed || unknown;
   $('full-bar').hidden = !snap.full || removed || unknown;
+  $('reopened-bar').hidden = !snap.reopened;
   $('update-text').textContent = snap.outdated || '';
   $('removed-bar').hidden = !removed && !unknown;
   $('removed-text').textContent = snap.held
@@ -859,6 +860,10 @@ function wire() {
   $('over-again').addEventListener('click', showCode);
   $('remove-cancel').addEventListener('click', () => { removing = null; pane('list'); $('add-computer').focus(); });
   $('remove-yes').addEventListener('click', removeDevice);
+  $('reopened-ok').addEventListener('click', () => {
+    $('reopened-bar').hidden = true;
+    m.reopenedSeen().catch((e) => toast(e.message, 'bad'));
+  });
   $('added-ok').addEventListener('click', () => {
     const n = snap.added && snap.added[0];
     if (n) m.dismissNotice(n.id).catch((e) => toast(e.message, 'bad'));
