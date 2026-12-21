@@ -1233,6 +1233,21 @@ device ids so that more devices can come later without a new protocol.
   room; the app then starts as a new one.
 - A second start of the app opens nothing: it brings the first one's window to
   the front and ends, so two apps never write one vault.
+- A vault this computer can no longer open is told apart from one it cannot
+  read just now: its key does not unseal, as after someone else reset the
+  Windows password or the account was copied to another computer, or the file
+  is not a vault, or does not decrypt or read. With no vault written yet,
+  nothing can be lost, so the key is set aside and a new one made without a
+  word: that is so when the app is ended in its first seconds, before Chromium
+  wrote the key that seals `vault.key`. With a vault, the app asks, Quit
+  being the default and leaving everything as it was; Start again moves the
+  vault, its temporary copies, the copies of sent files and both keys into
+  `set-aside/<time>` beside them, and opens as a new app, to join with a new
+  invite or from another of the person's computers. Set-aside folders are
+  deleted 30 days after they were made, at a start, as what they hold must not
+  outlast the organization's retention and an erase for good. A file that
+  cannot be read just now, or no protected storage, stops the start as before,
+  in plain words.
 
 ## Backups
 

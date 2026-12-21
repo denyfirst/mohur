@@ -53,8 +53,35 @@ function vaultKeys() {
   });
 }
 
+// askStartAgain asks the person what to do when what Mohur keeps here can
+// no longer be opened (C100). Quit, the default, leaves everything as it is.
+async function askStartAgain(e) {
+  const why = e.kind === 'key'
+    ? 'Windows no longer opens the key that protects your conversations on this computer. This happens when someone else reset your Windows password, or when your Windows account was copied to another computer.'
+    : 'The file that holds your conversations on this computer cannot be read: it is damaged, or its key was replaced.';
+  const { response } = await dialog.showMessageBox({
+    type: 'error',
+    title: 'Mohur',
+    message: 'Mohur cannot open what it keeps on this computer',
+    detail: `${why}\n\nYou can start again on this computer. Your conversations here are moved into a folder and deleted after 30 days, and Mohur starts as new: join with a new invite from your admin, or from another of your computers. Then ask your admin to remove this computer's old entry, or remove it yourself from another of your computers.`,
+    buttons: ['Quit', 'Start again on this computer'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  return response === 1;
+}
+
+// openEngine opens the vault and the engine on it, or gives null when the
+// person chose to quit.
 async function openEngine() {
-  const vault = await Vault.open(path.join(app.getPath('userData'), 'vault.bin'), vaultKeys());
+  const dir = app.getPath('userData');
+  const vault = await Vault.start(path.join(dir, 'vault.bin'), vaultKeys(), {
+    ask: askStartAgain,
+    also: [path.join(dir, 'sent')],
+    log: (m) => console.log('[mohur]', m),
+  });
+  if (!vault) return null;
   // MOHUR_RESOLVER and MOHUR_EXTRA_CA exist for a company's private DNS or CA
   // and for the local lab. Certificates are verified either way.
   let extraCA;
@@ -235,7 +262,14 @@ app.whenReady().then(async () => {
   try {
     engine = await openEngine();
   } catch (e) {
-    dialog.showErrorBox('Mohur cannot start', e.message);
+    // A file that cannot be read just now, which a start again may read.
+    dialog.showErrorBox('Mohur cannot start', e.code
+      ? `Mohur could not read its files on this computer. Start it again; if this goes on, tell your admin what it says here:\n\n${e.message}`
+      : e.message);
+    app.quit();
+    return;
+  }
+  if (!engine) {
     app.quit();
     return;
   }
