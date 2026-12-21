@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { domainToASCII } from 'node:url';
 import * as Signal from '@signalapp/libsignal-client';
-import { b64, unb64, sign, ContextSession, ContextLink, ContextRemove, parseTXT, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber, MAX_DEVICE_ID } from './proto.mjs';
+import { b64, unb64, sign, ContextSession, ContextLink, ContextRemove, readTXT, TXTError, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber, MAX_DEVICE_ID } from './proto.mjs';
 import { HttpError, Unreachable } from './net.mjs';
 import { cleanFileName } from './files.mjs';
 import { applyReceipt, batches, within, MAX_IDS } from './receipts.mjs';
@@ -63,8 +63,8 @@ const KEEP_REPLACED = 63 * DAY;
 const RETRY_FIRST = 5000;
 const RETRY_MOST = 10 * 60000;
 // The contacts are read every minute, and 15 seconds after a read that got
-// no answer; mail goes on meanwhile. A partner's DNS key is kept 5 minutes
-// when it agrees with what our server says, or when the lookup failed.
+// no answer; mail goes on meanwhile. A partner's key that its DNS record gave
+// is kept 5 minutes for a read that comes after the lookup.
 const SYNC_EVERY = 60000;
 const SYNC_AGAIN = 15000;
 const DNS_KEEP = 5 * 60000;
@@ -83,6 +83,14 @@ const MAX_GONE = 100;
 // What a removed device sent before is taken for this long after it went: mail
 // waits on servers for at most 30 days in all, and a day more is for clocks.
 const LATE = 31 * DAY;
+// A message whose sender this app cannot check now waits in the vault, in
+// the order it came, until it can: their organization's key is not
+// confirmed by its DNS record yet, or the list could not be read. At most
+// this many wait, with this much ciphertext, for this long, as mail waits on
+// servers 30 days in all.
+const WAITING_MOST = 500;
+const WAITING_BYTES = 4 << 20;
+const WAITING_DAYS = 30 * DAY;
 // What one's own other devices get a copy of.
 const COPIED = new Set(['text', 'file']);
 // Whom a person blocked is passed whole to their other devices, with when
@@ -120,6 +128,26 @@ class Unverified extends Error {}
 // TooLate is a message from a device its person has no more, that came later
 // than any it sent while they had it could.
 class TooLate extends Error {}
+
+// Unchecked is a message whose sender this app cannot check now, which waits
+// until it can.
+class Unchecked extends Error {}
+
+// dnsWhy tells a lookup that failed apart as servers do: only DNS saying the
+// name, or a TXT record under it, does not exist is no record; a timeout, a
+// refusal or no network says nothing of the record (C106).
+const dnsWhy = (e) => (e && (e.code === 'ENOTFOUND' || e.code === 'ENODATA') ? 'none' : 'down');
+
+// txtProblem says what is wrong with the DNS record of the domain a person
+// joins, and whom to ask.
+function txtProblem(domain, why) {
+  switch (why) {
+    case 'none': return `${domain} has no Mohur DNS record. Ask your admin: they add it on their Domain page.`;
+    case 'many': return `${domain} has more than one Mohur DNS record, so it cannot be trusted until your admin deletes all but one. Their Domain page says so.`;
+    case 'bad': return `${domain}'s Mohur DNS record cannot be read. Ask your admin to check it on their Domain page.`;
+    default: return `DNS did not answer about ${domain}. Check that this computer is connected to the internet, and try again.`;
+  }
+}
 
 // TakenOut is a send stopped because its item left the outbox on the way: the
 // contacts read again showed that the person left, or that their
@@ -453,13 +481,14 @@ export class Engine extends EventEmitter {
 
   // verifyOrg finds an organization from its domain exactly as servers do:
   // the TXT record, a certificate for its server and its signed document must
-  // all name the same key.
+  // all name the same key. A record that gives no key says why, as servers
+  // do, and DNS that did not answer is no missing record (C106).
   async verifyOrg(domain) {
     let txt;
     try {
-      txt = parseTXT(await this.net.txt('_mohur.' + domain), domain);
-    } catch {
-      throw new Error(`${domain} has no valid Mohur DNS record.`);
+      txt = readTXT(await this.net.txt('_mohur.' + domain), domain);
+    } catch (e) {
+      throw new Error(txtProblem(domain, e instanceof TXTError ? e.why : dnsWhy(e)));
     }
     let doc;
     try {
@@ -764,8 +793,20 @@ export class Engine extends EventEmitter {
   // orgKey returns the verified key of a domain we may talk to, or null.
   orgKey(domain) {
     if (domain === this.me.domain) return this.me.orgKey;
-    const o = this.vault.data.orgs[domain];
+    const o = own(this.vault.data.orgs, domain);
     return o && !o.blocked ? o.key : null;
+  }
+
+  // #unconfirmed holds each partner our server lists with a key this app
+  // does not take, as the list read last showed: 'down' when DNS did not
+  // answer, 'record' when the partner's DNS record does not give that key.
+  #unconfirmed = new Map();
+
+  // #notConfirmed says whether a partner is listed with a key this app has
+  // not confirmed: one it never saw, or a new key that kept the old one.
+  #notConfirmed(domain) {
+    const o = own(this.vault.data.orgs, domain);
+    return this.#unconfirmed.has(domain) || Boolean(o && o.blocked);
   }
 
   // acceptCert pins a device the organization certified, as one of the
@@ -1059,7 +1100,7 @@ export class Engine extends EventEmitter {
   }
 
   #orgName(domain) {
-    const o = this.vault.data.orgs[domain];
+    const o = own(this.vault.data.orgs, domain);
     return domain === this.me.domain ? this.me.orgName : o ? o.name : domain;
   }
 
@@ -1096,17 +1137,28 @@ export class Engine extends EventEmitter {
       const l = this.vault.data.left[address];
       throw new Error(`${l.name} left ${this.#orgName(parseAddress(address).domain)} on ${day(l.at)}. You can still read your conversation.`);
     }
+    // Nothing is written to a partner whose key this computer has not
+    // confirmed with its DNS record.
+    let domain = null;
+    try { ({ domain } = parseAddress(address)); } catch { /* refused further on */ }
+    if (domain && domain !== this.me.domain && this.#notConfirmed(domain)) {
+      throw new Error(`${this.#orgName(domain)}'s key is not confirmed by its DNS record yet, so nothing can be sent there now.`);
+    }
   }
 
-  // syncContacts reads the directory from our server. Partner keys it reports
-  // are checked against each partner's own DNS record, so our own server
-  // cannot quietly swap a partner's key. The list is read and checked outside
-  // the serial queue, so a slow server or DNS holds up no message, and
-  // applied inside it. It must not be called from inside the queue, which
-  // uses #syncNow.
+  // syncContacts reads the directory from our server. A partner key it
+  // reports that this app does not hold is checked against the partner's own
+  // DNS record, so our own server cannot quietly swap one. The list is read
+  // and checked outside the serial queue, so a slow server or DNS holds up no
+  // message, and applied inside it; what waits for its sender to be checked
+  // is opened then. It must not be called from inside the queue, which uses
+  // #syncNow.
   async syncContacts(fresh = false) {
     const read = await this.#readContacts(fresh);
-    await this.serial(() => this.#applyContacts(read));
+    await this.serial(async () => {
+      await this.#applyContacts(read);
+      await this.#openWaiting();
+    });
   }
 
   // #syncNow reads and applies the list from inside the serial queue.
@@ -1122,93 +1174,138 @@ export class Engine extends EventEmitter {
   async #readContacts(fresh) {
     const n = ++this.#contactsAsked;
     const res = await this.api('GET', '/api/v1/contacts' + (fresh ? '?fresh=1' : ''));
-    const orgs = Array.isArray(res && res.orgs) ? res.orgs.filter((o) => o && typeof o.domain === 'string' && o.domain !== this.me.domain) : [];
-    return { n, res, dns: await this.#partnerKeys(orgs) };
+    return { n, res, dns: await this.#partnerKeys(this.#partnersIn(res).filter((o) => !this.#trusted(o))) };
   }
 
   // Engine.DNS_WAIT is how long a read waits for partners' DNS records, all
   // looked up at once. Tests shorten it.
   static DNS_WAIT = 5000;
 
-  // #dns is each partner's key as its DNS record last gave it (null when the
-  // lookup failed), until when it is kept, and the lookup that runs, if any.
+  // #partnersIn returns the partners in a list our server gave: each named
+  // once, by a domain that reads as one and is not this organization's, with
+  // a key.
+  #partnersIn(res) {
+    const seen = new Set();
+    return (Array.isArray(res && res.orgs) ? res.orgs : []).filter((o) => o && typeof o === 'object' && domainOK(o.domain)
+      && o.domain !== this.me.domain && typeof o.key === 'string' && !seen.has(o.domain) && seen.add(o.domain));
+  }
+
+  // #trusted says whether a partner in our server's list comes with the key
+  // this app holds and trusts for it. That key needs no DNS lookup: a DNS
+  // answer can neither block nor change it, so whoever answers this
+  // computer's DNS loses no message for it (S42).
+  #trusted(o) {
+    const known = own(this.vault.data.orgs, o.domain);
+    return Boolean(known && !known.blocked && known.key === o.key);
+  }
+
+  // #dns is, for each partner looked up, what its DNS record last gave and
+  // until when that is kept, or the lookup that runs.
   #dns = new Map();
 
-  // #partnerKeys returns the DNS key of each of orgs that answered within
-  // Engine.DNS_WAIT: kept from before while it agrees with the key our server
-  // gives, or after a failed lookup; looked up again otherwise. A lookup
-  // still running is not started again, and an answer that comes late is
-  // kept for the next read.
+  // #lookupKey reads a partner's DNS record as servers do: { key } it gives,
+  // or { why } it gives none: 'none', 'many', 'bad' or 'down'.
+  #lookupKey(domain) {
+    return this.net.txt('_mohur.' + domain).then((records) => {
+      try {
+        return { key: readTXT(records, domain).key };
+      } catch (e) {
+        return { why: e instanceof TXTError ? e.why : 'bad' };
+      }
+    }, (e) => ({ why: dnsWhy(e) }));
+  }
+
+  // #partnerKeys looks up, all at once, the DNS record of each of orgs, the
+  // partners whose key in the list this app does not trust, and returns what
+  // each gave within Engine.DNS_WAIT. A key one gave is kept for a while for
+  // a read that comes later; anything else is looked up again at every read.
+  // A lookup still running is not started again, and one that answers late
+  // gives the next read its answer.
   async #partnerKeys(orgs) {
     const now = this.ticks();
-    const keys = new Map();
+    const results = new Map();
     const waits = [];
     for (const o of orgs) {
       let e = this.#dns.get(o.domain);
-      if (e && !e.running && e.until > now && (e.key === null || e.key === o.key)) {
-        keys.set(o.domain, e.key);
+      if (e && !e.running && e.until > now && e.result.key === o.key) {
+        results.set(o.domain, e.result);
         continue;
       }
       if (!e || !e.running) {
-        // A lookup that fails, or a record that does not read as one, is
-        // a DNS that does not answer.
-        const running = this.net.txt('_mohur.' + o.domain)
-          .then((records) => parseTXT(records, o.domain).key)
-          .catch(() => null)
-          .then((key) => {
-            this.#dns.set(o.domain, { key, until: this.ticks() + DNS_KEEP, running: null });
-            return key;
-          });
-        e = { key: null, until: 0, running };
+        const running = this.#lookupKey(o.domain).then((result) => {
+          this.#dns.set(o.domain, { result, until: result.key ? this.ticks() + DNS_KEEP : 0, running: null });
+          return result;
+        });
+        e = { running };
         this.#dns.set(o.domain, e);
       }
-      waits.push(e.running.then((key) => keys.set(o.domain, key)));
+      waits.push(e.running.then((result) => results.set(o.domain, result)));
     }
     if (waits.length) {
       let timer;
       await Promise.race([Promise.all(waits), new Promise((r) => { timer = setTimeout(r, Engine.DNS_WAIT); timer.unref?.(); })]);
       clearTimeout(timer);
     }
-    return new Map(keys);
+    return new Map(results);
   }
 
   async #applyContacts({ n, res, dns }) {
     if (n < this.#contactsApplied) return;
     this.#contactsApplied = n;
     const d = this.vault.data;
-    for (const o of res.orgs) {
-      if (o.domain === this.me.domain) {
-        if (o.key !== this.me.orgKey) throw new Error('Your organization\'s key changed. Ask your admin.');
+    const mine = Array.isArray(res.orgs) && res.orgs.find((o) => o && o.domain === this.me.domain);
+    if (mine && mine.key !== this.me.orgKey) throw new Error('Your organization\'s key changed. Ask your admin.');
+    const was = this.#unconfirmed;
+    this.#unconfirmed = new Map();
+    for (const o of this.#partnersIn(res)) {
+      const known = own(d.orgs, o.domain);
+      if (this.#trusted(o)) {
+        d.orgs[o.domain] = { name: o.name, key: o.key, blocked: false };
         continue;
       }
-      const known = d.orgs[o.domain];
-      // A partner whose DNS did not answer in time is checked as one whose
-      // DNS cannot be reached from here.
-      const dnsKey = dns.get(o.domain) || null;
-      const blocked = dnsKey ? dnsKey !== o.key : Boolean(known && known.key !== o.key);
-      // A new key that our server and the partner's DNS record both give
-      // means the partner set up its server again: what this app trusted
-      // under the old key goes before its people are read.
-      if (known && !blocked && known.key !== o.key) this.#partnerRebuilt(o.domain, o.name);
-      d.orgs[o.domain] = { name: o.name, key: blocked && known ? known.key : o.key, blocked };
-      if (blocked) this.log(`partner ${o.domain} blocked: its key does not match its DNS record`);
+      // A key this app does not hold is taken only when the partner's DNS
+      // record, as this computer reads it, gives the same (S34, S44). If this
+      // app held another, the partner set up its server again: what it
+      // trusted under the old key goes before its people are read.
+      const r = dns.get(o.domain) || { why: 'down' };
+      if (r.key === o.key) {
+        if (known && known.key !== o.key) this.#partnerRebuilt(o.domain, o.name);
+        d.orgs[o.domain] = { name: o.name, key: o.key, blocked: false };
+        continue;
+      }
+      // Otherwise nothing changes: a partner never seen is not taken, and one
+      // with a new key keeps the old one and is held. Neither is written to;
+      // what its people send waits until the key is confirmed, and its people
+      // are left as they were.
+      const why = r.key || r.why !== 'down' ? 'record' : 'down';
+      this.#unconfirmed.set(o.domain, why);
+      if (known) d.orgs[o.domain] = { name: o.name, key: known.key, blocked: true, unconfirmed: why };
+      if (was.get(o.domain) !== why) {
+        this.log(`partner ${o.domain}: its ${known ? 'new ' : ''}key is not taken, as ${why === 'down' ? 'DNS did not answer' : 'its DNS record does not give it'}`);
+      }
     }
     // A partner the list leaves out is not connected with this person's
     // organization now, or does not let this person write to it: the
     // conversations with its people say so, until it is listed again.
-    const named = new Set(res.orgs.map((o) => o && o.domain));
+    const named = new Set((Array.isArray(res.orgs) ? res.orgs : []).map((o) => o && o.domain));
     for (const [domain, o] of Object.entries(d.orgs)) if (!named.has(domain) && o && typeof o === 'object') o.off = true;
     // Each person comes with every device they have, this person too: devices
     // no longer listed are dropped first, then each listed one is pinned.
     const people = [];
-    for (const p of res.people) {
-      if (this.#left(p.address)) continue;
+    for (const p of Array.isArray(res.people) ? res.people : []) {
+      if (!p || this.#left(p.address)) continue;
+      // The people of a partner whose key is not confirmed are left as they
+      // were: a list from a server whose key for them this app does not take
+      // neither drops nor adds a device there.
+      let domain;
+      try { ({ domain } = parseAddress(p.address)); } catch { continue; }
+      if (this.#unconfirmed.has(domain)) continue;
       const certs = Array.isArray(p.devices) ? p.devices.slice(0, MAX_DEVICES) : [];
       if (!certs.length || !certs.every((c) => c && c.address === p.address && Number.isInteger(c.device))) continue;
       this.#dropUnlisted(p.address, certs.map((c) => c.device));
       const pinned = certs.map((c) => this.#accept(c, true)).some(Boolean);
       if (p.address === this.me.address || !pinned) continue;
-      people.push({ address: p.address, name: p.name, domain: parseAddress(p.address).domain });
+      people.push({ address: p.address, name: p.name, domain });
     }
     d.people = people;
     // What this list still leaves out of it is asked about again.
@@ -1447,7 +1544,13 @@ export class Engine extends EventEmitter {
   async #ensureSessions(address) {
     const self = address === this.me.address;
     const { domain } = parseAddress(address);
-    if (!this.orgKey(domain)) throw new Error('Your organization is not connected with ' + domain + '.');
+    if (!this.orgKey(domain)) {
+      // What waits to go to a partner whose new key is not confirmed waits
+      // on: a key confirmed later means it set up its server again, and
+      // what was written before is not sent then.
+      if (this.#notConfirmed(domain)) throw new Unverified(`${this.#orgName(domain)}'s key is not confirmed yet.`);
+      throw new Error('Your organization is not connected with ' + domain + '.');
+    }
     const ids = this.#devices(address);
     // This person's other devices are known from the directory; with none,
     // a message has no copies to make.
@@ -1826,17 +1929,26 @@ export class Engine extends EventEmitter {
 
   // ── Receiving ──
 
-  async #open(env) {
+  // #open opens one message. A device not known yet, or a certificate not
+  // signed by the key this app holds, as when the sender's organization set
+  // up its server again, is looked up in the directory first, which also
+  // drops any device the person no longer has: once a batch for each
+  // organization, as tried records, and not for a message that waited
+  // (tried null), as the list was just read. A sender this app cannot check
+  // now, as the list could not be read or their organization's key is not
+  // confirmed, makes the message wait (Unchecked).
+  async #open(env, tried) {
     const { domain } = parseAddress(env.from);
-    // A device not known yet, or a certificate not signed by the key this app
-    // holds, as when the sender's organization set up its server again, is
-    // looked up in the directory first, which also drops any device the
-    // person no longer has.
     const pin = own(this.vault.data.pins, env.from);
     const pinned = own(pin && pin.devices, env.fromDevice) || own(pin && pin.gone, env.fromDevice);
     const key = this.orgKey(domain);
-    if (!key || !pinned || !checkCert(env.fromCert, key, domain)) await this.#syncNow(true).catch(() => {});
+    let read = true;
+    if (tried && (!key || !pinned || !checkCert(env.fromCert, key, domain))) {
+      if (!tried.has(domain)) tried.set(domain, await this.#syncNow(true).then(() => true, () => false));
+      read = tried.get(domain);
+    }
     if (!env.fromCert || env.fromCert.address !== env.from || env.fromCert.device !== env.fromDevice || !this.#accept(env.fromCert)) {
+      if (!read || (!this.orgKey(domain) && this.#notConfirmed(domain))) throw new Unchecked();
       throw new Error('sender not verified');
     }
     // What a device sent while its person had it is here within 30 days of
@@ -1880,57 +1992,137 @@ export class Engine extends EventEmitter {
 
   async #receive(envs) {
     const receipts = {};
-    const arrived = this.clock();
-    const received = this.#latest();
+    const when = { arrived: this.clock(), received: this.#latest() };
+    const tried = new Map();
     for (const env of envs) {
-      try {
-        const p = await this.#open(env);
-        if (p.v !== 1 || typeof p.id !== 'string') throw new Error('unknown payload');
-        if (env.from === this.me.address) {
-          this.#fromOwn(p, env);
-          continue;
-        }
-        // Opened so the keys stay in step; nothing from a blocked person is kept or answered.
-        if (this.#blocked(env.from)) continue;
-        // A sender's clock dates a message no later than it came.
-        const at = within(p.at, FIRST, arrived);
-        if (p.kind === 'text' && typeof p.text === 'string') {
-          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'text', text: p.text.slice(0, 20000), at, received, ...this.#fromGone(env) })) {
-            (receipts[env.from] ||= []).push(p.id);
-          }
-        } else if (p.kind === 'file' && p.file && env.blobs && env.blobs.includes(p.file.blob)) {
-          if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'file', file: this.#fileOf(p.file), at, received, ...this.#fromGone(env) })) {
-            (receipts[env.from] ||= []).push(p.id);
-          }
-        } else if (p.kind === 'receipt' || p.kind === 'read') {
-          applyReceipt(this.vault.data.convs[env.from], p.kind === 'read' ? 'read' : 'delivered', p.ids, p.at, arrived);
-        }
-      } catch (e) {
-        if (e && e.code === Signal.ErrorCode.DuplicatedMessage) continue;
-        this.log(`a message from ${env.from} could not be opened: ${e.message}`);
-        // Someone blocked leaves no line in the conversation (S32).
-        if (env.from !== this.me.address && /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(env.from || '') && !this.#blocked(env.from)) {
-          this.#system(env.from, e instanceof TooLate ? e.message : 'A message could not be opened and was dropped.');
-        }
-      }
+      // A message from a sender whose earlier ones wait goes behind them, in
+      // the order it came; so does one whose sender cannot be checked now.
+      if (this.#waitingFrom(env.from) || await this.#take(env, when, receipts, tried) === 'wait') this.#wait(env, when);
     }
-    // The receipts wait in the outbox from the same save as the messages, so
-    // a lost acknowledgement loses none: the batch that comes again is
-    // all duplicates, which get none.
+    const queued = this.#queueReceipts(receipts, when.arrived);
+    // State first, then acknowledge: a crash in between means the server sends
+    // the message again and libsignal reports it as a duplicate. What waits
+    // to be checked is in the vault by then.
+    await this.vault.save();
+    await this.api('POST', '/api/v1/inbox/ack', { body: { ids: envs.map((e) => e.id) } });
+    this.changed();
+    for (const item of queued) await this.#first(item).catch((e) => this.log('receipt not sent: ' + e.message));
+  }
+
+  // #take opens one message and keeps what it says, with a receipt for what
+  // it kept. It reports 'wait' for one whose sender cannot be checked now;
+  // any other that does not open is dropped, with a line in the conversation.
+  async #take(env, when, receipts, tried) {
+    try {
+      const p = await this.#open(env, tried);
+      if (p.v !== 1 || typeof p.id !== 'string') throw new Error('unknown payload');
+      if (env.from === this.me.address) {
+        this.#fromOwn(p, env);
+        return;
+      }
+      // Opened so the keys stay in step; nothing from a blocked person is kept or answered.
+      if (this.#blocked(env.from)) return;
+      // A sender's clock dates a message no later than it came.
+      const at = within(p.at, FIRST, when.arrived);
+      const { received } = when;
+      if (p.kind === 'text' && typeof p.text === 'string') {
+        if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'text', text: p.text.slice(0, 20000), at, received, ...this.#fromGone(env) })) {
+          (receipts[env.from] ||= []).push(p.id);
+        }
+      } else if (p.kind === 'file' && p.file && env.blobs && env.blobs.includes(p.file.blob)) {
+        if (this.#store(env.from, { id: p.id, dir: 'in', kind: 'file', file: this.#fileOf(p.file), at, received, ...this.#fromGone(env) })) {
+          (receipts[env.from] ||= []).push(p.id);
+        }
+      } else if (p.kind === 'receipt' || p.kind === 'read') {
+        applyReceipt(this.vault.data.convs[env.from], p.kind === 'read' ? 'read' : 'delivered', p.ids, p.at, when.arrived);
+      }
+    } catch (e) {
+      if (e instanceof Unchecked) return 'wait';
+      if (e && e.code === Signal.ErrorCode.DuplicatedMessage) return;
+      this.log(`a message from ${env.from} could not be opened: ${e.message}`);
+      this.#dropLine(env.from, e instanceof TooLate ? e.message : 'A message could not be opened and was dropped.');
+    }
+  }
+
+  // #dropLine says in a conversation that a message from address was
+  // dropped. Someone blocked leaves no line there (S32).
+  #dropLine(address, text) {
+    if (address !== this.me.address && /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(address || '') && !this.#blocked(address)) this.#system(address, text);
+  }
+
+  // #queueReceipts puts a receipt for what was kept in the outbox, from the
+  // same save as the messages, so a lost acknowledgement loses none: the
+  // batch that comes again is all duplicates, which get none. It returns
+  // them, to send after the save.
+  #queueReceipts(receipts, at) {
     const queued = [];
     for (const [to, ids] of Object.entries(receipts)) {
       // Blocked by another of this person's devices in the same batch.
       if (this.#left(to) || this.#blocked(to)) continue;
       for (const batch of batches(ids)) {
-        const item = { to, payload: { v: 1, kind: 'receipt', id: newId(), ids: batch, at: arrived } };
+        const item = { to, payload: { v: 1, kind: 'receipt', id: newId(), ids: batch, at } };
         this.vault.data.outbox.push(item);
         queued.push(item);
       }
     }
-    // State first, then acknowledge: a crash in between means the server sends
-    // the message again and libsignal reports it as a duplicate.
+    return queued;
+  }
+
+  // ── Messages that wait to be checked ──
+  //
+  // A message whose sender this app cannot check now is acknowledged, so it
+  // holds up no other mail on the server, and kept in the vault as it came,
+  // until the list is read again (S42). It opens then if its sender checks
+  // out, waits on while they still cannot be checked, and is dropped with a
+  // line otherwise. Later ones from the same sender wait behind it.
+
+  // #waitingFrom says whether a message from address waits to be checked.
+  #waitingFrom(address) {
+    const w = this.vault.data.waiting;
+    return Array.isArray(w) && w.some((x) => x && x.env && x.env.from === address);
+  }
+
+  // #wait keeps a message to open once its sender can be checked: at most
+  // WAITING_MOST of them, of WAITING_BYTES in all. One past them is dropped
+  // with a line, as a message that cannot be opened is.
+  #wait(env, when) {
+    const d = this.vault.data;
+    if (!Array.isArray(d.waiting)) d.waiting = [];
+    if (d.waiting.some((w) => w && w.env && w.env.id === env.id)) return;
+    const kept = { id: env.id, from: env.from, fromDevice: env.fromDevice, fromCert: env.fromCert, type: env.type, body: env.body,
+      ...(Array.isArray(env.blobs) ? { blobs: env.blobs } : {}) };
+    const size = JSON.stringify(kept).length;
+    if (d.waiting.length >= WAITING_MOST || d.waiting.reduce((n, w) => n + (w && w.size > 0 ? w.size : 0), size) > WAITING_BYTES) {
+      this.log(`a message from ${env.from} was dropped: too many wait for their senders to be checked`);
+      this.#dropLine(env.from, 'A message could not be checked, as too many others wait to be, and was dropped.');
+      return;
+    }
+    d.waiting.push({ env: kept, size, arrived: when.arrived, received: when.received });
+  }
+
+  // #openWaiting opens, in the order they came, the messages that wait to be
+  // checked, once the list was read; those whose sender still cannot be
+  // checked wait on, all from the same organization alike. What waited
+  // WAITING_DAYS is dropped with a line.
+  async #openWaiting() {
+    const d = this.vault.data;
+    if (!Array.isArray(d.waiting) || !d.waiting.length) return;
+    const list = d.waiting;
+    d.waiting = [];
+    const receipts = {};
+    const now = this.#latest();
+    for (const w of list) {
+      if (!w || !w.env || typeof w.env !== 'object') continue;
+      if (!(now - w.received <= WAITING_DAYS)) {
+        this.log(`a message from ${w.env.from} was dropped: its sender could not be checked for 30 days`);
+        this.#dropLine(w.env.from, 'A message waited 30 days for its sender to be checked, and was dropped.');
+      } else if (await this.#take(w.env, w, receipts, null) === 'wait') {
+        d.waiting.push(w);
+      }
+    }
+    if (!d.waiting.length) delete d.waiting;
+    const queued = this.#queueReceipts(receipts, this.clock());
     await this.vault.save();
-    await this.api('POST', '/api/v1/inbox/ack', { body: { ids: envs.map((e) => e.id) } });
     this.changed();
     for (const item of queued) await this.#first(item).catch((e) => this.log('receipt not sent: ' + e.message));
   }
@@ -2448,7 +2640,7 @@ export class Engine extends EventEmitter {
         ...(keptFate ? { keptFate } : {}) } };
     }
     const d = this.vault.data;
-    const orgName = (domain) => (domain === this.me.domain ? this.me.orgName : d.orgs[domain] ? d.orgs[domain].name : domain);
+    const orgName = (domain) => this.#orgName(domain);
     // People who left stay listed while there is a conversation with them,
     // to be read, not written to. So does someone no longer in the
     // directory (C56, C66, C37): a person between devices after New device,
@@ -2469,7 +2661,10 @@ export class Engine extends EventEmitter {
       .map((address) => {
         const domain = domainOf(address);
         const o = domain !== this.me.domain && own(d.orgs, domain);
-        return { address, name: named(address) ? d.pins[address].name : address, domain, away: true, ...(o && o.off ? { awayOrg: true } : {}) };
+        // A partner held with its old key says why: DNS did not answer, or
+        // its record does not give the new key (S42).
+        const why = o && o.blocked ? { unconfirmed: o.unconfirmed === 'down' ? 'down' : 'record' } : o && o.off ? { awayOrg: true } : {};
+        return { address, name: named(address) ? d.pins[address].name : address, domain, away: true, ...why };
       });
     const people = [...d.people, ...gone, ...away].map((p) => {
       const conv = d.convs[p.address] || [];
@@ -2479,7 +2674,7 @@ export class Engine extends EventEmitter {
       return { address: p.address, name: p.name, org: orgName(p.domain), domain: p.domain, own: p.domain === this.me.domain,
         last: last ? (last.kind === 'file' ? '📎 ' + cleanFileName(last.file.name) : last.text) : '', lastOut: Boolean(last && last.dir === 'out'),
         lastAt: last ? last.at : 0, unread: this.#blocked(p.address) ? 0 : conv.filter((m) => m.dir === 'in' && !m.seen).length, blocked: this.#blocked(p.address),
-        left: p.left || 0, leftOn: p.left ? day(p.left) : '', away: Boolean(p.away), awayOrg: Boolean(p.awayOrg) };
+        left: p.left || 0, leftOn: p.left ? day(p.left) : '', away: Boolean(p.away), awayOrg: Boolean(p.awayOrg), unconfirmed: p.unconfirmed || '' };
     });
     const convs = {};
     const now = this.#earliest();

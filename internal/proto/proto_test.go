@@ -58,6 +58,50 @@ func TestParseTXT(t *testing.T) {
 	}
 }
 
+// TestParseTXTAsTheAppDoes reads the records the app's own test reads
+// (client/test/verify.test.mjs), with K for the key: the app and the server
+// must take and refuse the same, or the Domain page says Verified while new
+// people are told there is no valid record (C159).
+func TestParseTXTAsTheAppDoes(t *testing.T) {
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	withKey := func(r string) string { return strings.ReplaceAll(r, "K", B64(pub)) }
+	taken := []string{
+		"v=mohur1 server=mohur.example.com key=K",
+		"v=mohur1 server=mohur.example.com key=K ",
+		"v=mohur1 server=mohur.example.com key=K\t",
+		"v=mohur1  server=mohur.example.com \u00a0 key=K\u0085",
+		"v=mohur1 server=mohur.example.com key=K =x",
+		"v=mohur1 constructor= server=mohur.example.com key=K",
+		"v=mohur1 __proto__=x toString= server=mohur.example.com key=K",
+		"v=mohur1 = server=mohur.example.com key=K",
+		"v=mohur1 server=mohur.example.com key=K next=a=b",
+	}
+	refused := []string{
+		"v=mohur1 =x =y server=mohur.example.com key=K",
+		"v=mohur1 server=mohur.example.com key=K\ufeff",
+		"v=mohur1 server=mohur.example.com key=K key=K",
+		"v=mohur1 server=mohur.example.com server=mohur.example.com key=K",
+		"v=mohur1 server=mohur.example.com key=K x",
+		"v=mohur1 server=mohur.example.com",
+		"v=mohur1 key=K",
+		"v=mohur1 server=mohur.example.org key=K",
+		"v=mohur1 server=mohur.example.com key=K=",
+		"v=mohur1\tserver=mohur.example.com key=K",
+		"v=mohur2 server=mohur.example.com key=K",
+	}
+	for _, r := range taken {
+		got, err := ParseTXT([]string{"google-site-verification=x", withKey(r)}, "example.com")
+		if err != nil || got.Server != "mohur.example.com" || !got.Key.Equal(pub) {
+			t.Errorf("ParseTXT(%q) = %+v, %v", r, got, err)
+		}
+	}
+	for _, r := range refused {
+		if _, err := ParseTXT([]string{withKey(r)}, "example.com"); err == nil {
+			t.Errorf("ParseTXT(%q) accepted", r)
+		}
+	}
+}
+
 func TestDeviceCertificateCheck(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	other, otherPriv, _ := ed25519.GenerateKey(rand.Reader)

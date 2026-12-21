@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { test } from 'node:test';
 import * as Signal from '@signalapp/libsignal-client';
 import { Engine } from '../src/core/engine.mjs';
-import { HttpError } from '../src/core/net.mjs';
+import { HttpError, Unreachable } from '../src/core/net.mjs';
 import { b64, sign, ContextDevice, ContextLeft } from '../src/core/proto.mjs';
 
 const aylin = 'aylin@alpha.example';
@@ -74,13 +74,15 @@ function world() {
 // app is an engine on dev's vault. Its server lists dev's organization, the
 // other one with the key in w.partnerKey (the other's own key by default)
 // unless w.off, and the people with w.certs(); the other organization's DNS record gives
-// w.dnsKey (its own key by default; null fails). What it sends passes
+// w.dnsKey (its own key by default; null fails), and counts its lookups in
+// w.looked; w.contactsDown makes the list go unanswered. What it sends passes
 // w.answer, then reaches the app of who it is for, as from dev.
 function app(s, dev, other, certs) {
-  const w = { dev, certs, inbox: [], sent: 0, logged: [], left: [], answer: () => {} };
+  const w = { dev, certs, inbox: [], sent: 0, logged: [], left: [], looked: 0, answer: () => {} };
   const keyOf = (o) => (w.partnerKey !== undefined ? w.partnerKey : o.key);
   const net = {
     txt: async (name) => {
+      w.looked++;
       if (name !== '_mohur.' + other().domain) return never();
       const key = w.dnsKey !== undefined ? w.dnsKey : other().key;
       if (key === null) throw new Error('no answer');
@@ -91,7 +93,9 @@ function app(s, dev, other, certs) {
       switch (u.pathname) {
         case '/api/v1/session/challenge': return { nonce: 'n' };
         case '/api/v1/session': return { token: 't' };
-        case '/api/v1/contacts': return {
+        case '/api/v1/contacts':
+          if (w.contactsDown) throw new Unreachable('request timed out');
+          return {
           orgs: [{ domain: dev.org.domain, name: dev.org.name, key: dev.org.key }, ...(w.off ? [] : [{ domain: other().domain, name: other().name, key: keyOf(other()) }])],
           people: w.certs().map((c) => ({ address: c.address, name: c.name, devices: [c] })),
           left: w.left, directory: 1, retention: 0,
@@ -392,4 +396,120 @@ test('a conversation stays listed under the address when a partner set up its se
   s.A.certs = () => [s.aylin.cert, s.kamran.cert];
   await s.A.e.syncContacts();
   assert.deepEqual(row(s, kamran), { name: 'Kamran Əliyev', org: 'Beta LLC', away: false, awayOrg: false, unread: 1 });
+});
+
+// S42: whoever answered Aylin's DNS, as on a café's Wi-Fi, could block Beta,
+// and every message from Kamran then was dropped for good.
+test('a spoofed DNS answer changes nothing for a partner whose key the app holds', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  const looked = s.A.looked;
+  // Past the five minutes a key DNS gave is kept, too.
+  const t0 = s.A.e.ticks();
+  s.A.e.ticks = () => t0 + 6 * 60000;
+  s.A.dnsKey = org('beta.example', 'Beta LLC').key;
+  await s.A.e.syncContacts(true);
+  await s.K.e.sendText(aylin, 'Still you?');
+  await s.A.e.pollOnce();
+  assert.equal(s.A.texts(kamran).at(-1), 'in: Still you?');
+  assert.equal(s.A.looked, looked, 'a key held was looked up');
+  assert.deepEqual(s.A.e.vault.data.orgs['beta.example'], { name: 'Beta LLC', key: s.beta.key, blocked: false });
+});
+
+// rowOf is what Aylin's app shows for someone in its list.
+const rowOf = (s, address) => s.A.e.snapshot().people.find((x) => x.address === address);
+
+// S42, S44: a partner with a new key that Aylin's computer cannot confirm
+// is held with the old one, and what its people send waits in her app.
+test('messages from a partner whose new key is not confirmed wait, in order, and open once it is', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  s.rebuild();
+  s.A.dnsKey = null;
+  await s.A.e.syncContacts();
+  assert.deepEqual(s.A.e.vault.data.orgs['beta.example'], { name: 'Beta LLC', key: s.old.beta.key, blocked: true, unconfirmed: 'down' });
+  const r = rowOf(s, kamran);
+  assert.deepEqual([r.name, r.away, r.unconfirmed, r.awayOrg], ['Kamran Əliyev', true, 'down', false]);
+  await assert.rejects(s.A.e.sendText(kamran, 'Hello?'), /^Error: Beta LLC's key is not confirmed by its DNS record yet, so nothing can be sent there now\.$/);
+
+  // Kamran's new app writes three times, read in batches of their own.
+  await s.K.e.syncContacts();
+  for (const text of ['Bir.', 'İki.']) {
+    await s.K.e.sendText(aylin, text);
+    await s.A.e.pollOnce();
+  }
+  // DNS answers now, but the third comes before the list is read again: it
+  // waits behind the others, with nothing asked about it.
+  await s.K.e.sendText(aylin, 'Üç.');
+  s.A.dnsKey = undefined;
+  const looked = s.A.looked;
+  await s.A.e.pollOnce();
+  assert.equal(s.A.looked, looked);
+  assert.deepEqual(s.A.inbox, [], 'what waits was not acknowledged');
+  assert.deepEqual(s.A.e.vault.data.waiting.map((w) => w.env.from), [kamran, kamran, kamran]);
+  assert.equal(s.A.conv(kamran).some((m) => m.dir === 'system'), false);
+
+  // The list read next confirms the key: each opens, in the order it came.
+  await s.A.e.syncContacts();
+  const texts = s.A.texts(kamran);
+  assert.match(texts.at(-4), /^system: Beta LLC set up its server again/);
+  assert.deepEqual(texts.slice(-3), ['in: Bir.', 'in: İki.', 'in: Üç.']);
+  assert.equal(s.A.e.vault.data.waiting, undefined);
+  assert.equal(rowOf(s, kamran).away, false);
+  // Kamran's app hears that each arrived.
+  await s.K.e.pollOnce();
+  assert.deepEqual(s.K.conv(aylin).map((m) => m.status), ['delivered', 'delivered', 'delivered']);
+});
+
+test('messages from a partner never seen wait until its DNS gives its key', { timeout: 30000 }, async () => {
+  for (const dnsKey of [null, 'own server\'s']) {
+    const s = world();
+    // Alpha's server lists Beta with a key of its own making, with DNS that
+    // does not answer, or with DNS giving the real one.
+    const fake = org('beta.example', 'Beta LLC');
+    if (dnsKey) s.A.partnerKey = fake.key;
+    else s.A.dnsKey = null;
+    await s.A.e.syncContacts();
+    assert.equal(Object.hasOwn(s.A.e.vault.data.orgs, 'beta.example'), false);
+    assert.equal(rowOf(s, kamran), undefined);
+    await s.K.e.syncContacts();
+    await s.K.e.sendText(aylin, 'Salam, Aylin.');
+    await s.A.e.pollOnce();
+    assert.deepEqual([s.A.inbox, s.A.conv(kamran)], [[], []]);
+    assert.equal(s.A.e.vault.data.waiting.length, 1);
+    delete s.A.partnerKey;
+    delete s.A.dnsKey;
+    await s.A.e.syncContacts();
+    assert.deepEqual(s.A.texts(kamran), ['in: Salam, Aylin.']);
+    assert.equal(rowOf(s, kamran).away, false);
+  }
+});
+
+test('a message waits while the list cannot be read, and opens at the next read', { timeout: 30000 }, async () => {
+  const s = world();
+  s.A.contactsDown = true;
+  await s.K.e.syncContacts();
+  await s.K.e.sendText(aylin, 'Salam.');
+  await s.A.e.pollOnce();
+  assert.deepEqual([s.A.inbox, s.A.e.vault.data.waiting.length], [[], 1]);
+  s.A.contactsDown = false;
+  await s.A.e.syncContacts();
+  assert.deepEqual(s.A.texts(kamran), ['in: Salam.']);
+});
+
+test('what waited and still does not check out is dropped once the list says so', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  s.rebuild();
+  s.A.dnsKey = null;
+  await s.A.e.syncContacts();
+  for (const fromCert of [null, { ...s.kamran.cert, sig: 'AA' }, s.old.kamran.cert]) {
+    s.A.inbox.push({ id: crypto.randomUUID(), from: kamran, fromDevice: 1, fromCert, type: 2, body: 'AA' });
+  }
+  await s.A.e.pollOnce();
+  assert.equal(s.A.e.vault.data.waiting.length, 3);
+  delete s.A.dnsKey;
+  await s.A.e.syncContacts();
+  assert.equal(s.A.conv(kamran).filter((m) => m.text === 'A message could not be opened and was dropped.').length, 3);
+  assert.equal(s.A.e.vault.data.waiting, undefined);
 });

@@ -148,11 +148,35 @@ read ends, so they find the new list ready. Notices that keep coming read
 the partner and wake the apps at most once every ten seconds. A read that
 was on its way when the list was marked old is not kept, and runs again. The app checks each
 partner's key in its server's answer against the partner's own DNS record, so
-its own server cannot quietly swap one. It looks all partners up at once, waits
-at most five seconds, and keeps a record that agrees, or a lookup that failed,
-for five minutes; a record that differs is looked up again at every read. It
-reads and checks the list while its messages go on, and keeps polling for mail
-and sending while the list cannot be read, trying again after 15 seconds.
+its own server cannot quietly swap one. A key it holds and trusts is not
+looked up again, so whoever answers this computer's DNS, as on a café's
+network, can neither block nor change it. A key it does not hold, for a
+partner it never saw or as a new key, is taken only when the partner's DNS
+record, read from this computer, gives the same. Until then a partner never
+seen is not taken, and one with a new key keeps the old one and is held:
+nothing is written to it, its people are left as they were, and the
+conversations there say why. The app looks those partners up at once, waits
+at most five seconds, and looks them up again at every read; a key a late
+answer gave is kept five minutes for the read that comes next. It tells DNS
+that did not answer apart from a record that is missing, more than one, or
+cannot be read, as servers do, and says which when a person joins. It does
+not fetch a partner's signed document itself: it talks only to its own
+server, a partner's server may be on a network it cannot reach, and servers
+check that document over TLS already. So an admin who runs both this
+organization's server and the DNS this computer uses can still give a
+partner never seen a key of their choosing; a later change shows its line in
+every conversation there. The app reads and checks the list while its
+messages go on, and keeps polling for mail and sending while the list cannot
+be read, trying again after 15 seconds.
+
+A message whose sender the app cannot check now, as their organization's
+key is not confirmed or the list could not be read, is acknowledged, so it
+holds up no other mail on the server, and waits in the vault as it came: at
+most 500 such messages, of 4 MiB in all, for 30 days. Each list read opens
+them in the order they came. One whose sender still cannot be checked waits
+on, with any later from the same sender behind it; one that the list shows
+is not from whom it says is dropped with a line in the conversation, as is
+one past those bounds.
 
 The app marks, in its encrypted vault, each message the person has seen, and
 shows the rest as unread, in the list and in the window title. What is unread
@@ -189,8 +213,8 @@ certificate is refused outright.
 A partner with a new key has set up its server again, and its people join it
 again with new devices, numbered from 1. The app takes the new key only when
 its server lists it, after the admin accepted it, and the partner's DNS record
-gives the same key; a key its server gives alone blocks the partner, as above,
-and changes nothing else. It then forgets the devices it trusted there, their
+gives the same key; a key its server gives alone holds the partner with the
+old key, as above, and changes nothing else. It then forgets the devices it trusted there, their
 numbers and the sessions with them, so nothing signed with the old key opens
 and the devices the new server certifies are taken as new. Each conversation
 at that partner stays, with a notice. What waited to go there is not sent,

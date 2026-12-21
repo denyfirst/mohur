@@ -154,8 +154,9 @@ test('a message that cannot go to one person holds up no one else\'s', { timeout
   assert.deepEqual(w.queued(), [kamran]);
   assert.ok(w.logged.some((s) => s.startsWith(`a device of ${kamran} has keys that do not check out`)));
 
-  // Beta is no longer trusted: its key no longer matches its DNS record.
-  // Kamran's is not sent, says why, and what came after it goes.
+  // Beta is no longer trusted: our server gives a new key, which its DNS
+  // record does not. Kamran's waits on, as Beta is held with its old key,
+  // and what came after it goes.
   w.betaKey = org('beta.example').key;
   await w.e.syncContacts(true);
   assert.equal(w.e.vault.data.orgs['beta.example'].blocked, true);
@@ -163,9 +164,8 @@ test('a message that cannot go to one person holds up no one else\'s', { timeout
   w.e.vault.data.convs[nigar].push({ id: 'after', dir: 'out', kind: 'text', text: 'After it.', at: Date.now(), status: 'waiting' });
   w.now += 60 * 60000;
   await w.e.flushOutbox();
-  assert.deepEqual([w.status(kamran, k1), w.status(nigar, 'after')], ['failed', 'sent']);
-  assert.equal(w.msg(kamran, k1).reason, 'Your organization is not connected with beta.example.');
-  assert.deepEqual(w.queued(), []);
+  assert.deepEqual([w.status(kamran, k1), w.status(nigar, 'after')], ['waiting', 'sent']);
+  assert.deepEqual(w.queued(), [kamran]);
   assert.equal(w.sent[kamran], undefined);
 
   // A refusal at the first try says why too, cut to a readable length, and
@@ -176,7 +176,7 @@ test('a message that cannot go to one person holds up no one else\'s', { timeout
   assert.equal(refused.status, 'failed');
   assert.equal(refused.reason.length, 300);
   assert.match(refused.reason, /^That person at Alpha LLC cannot receive messages from you\. x+$/);
-  assert.deepEqual(w.queued(), []);
+  assert.deepEqual(w.queued(), [kamran]);
   assert.equal(w.msg(samir, s1).reason, undefined);
 
   // A message shown as not sent that a receipt shows arrived after all says
