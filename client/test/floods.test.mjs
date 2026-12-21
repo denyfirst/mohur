@@ -124,6 +124,21 @@ test('a file is kept only when its blob, key, iv, hash and size read as a file\'
   assert.deepEqual([kept.name, kept.size, kept.key], ['plan.pdf', 10, good.key]);
 });
 
+test('a name longer than Windows takes keeps its extension as it comes, and so its warning (C110)', async () => {
+  const s = await both();
+  const good = { blob: 'B'.repeat(22), type: '', size: 10, key: b64(crypto.randomBytes(32)), iv: b64(crypto.randomBytes(12)), sha256: b64(crypto.randomBytes(32)) };
+  for (const name of ['p'.repeat(400) + '.pdf', '🙂'.repeat(400) + '.js', 'invoice.pdf' + '\u3164'.repeat(400) + '.exe']) {
+    await s.N1.raw(aylin, 1, { v: 1, kind: 'file', id: newId(), file: { ...good, name }, at: s.now });
+    box(s).at(-1).blobs = [good.blob];
+  }
+  await s.A.e.pollOnce();
+  const kept = s.A.e.vault.data.convs[nigar].map((m) => m.file.name);
+  assert.ok(kept.every((n) => n.length <= 255 && n.isWellFormed()));
+  const shown = s.A.e.snapshot({ open: nigar }).convs[nigar].map((m) => m.file);
+  assert.deepEqual(shown.map((f) => [f.name.slice(-4), f.runs]), [['.pdf', false], ['🙂.js'.slice(-4), true], ['.exe', true]]);
+  assert.equal(shown[2].name, 'invoice.pdf.exe');
+});
+
 test('text keeps no control characters but tab and line ends, and no lone surrogates, also in a copy from another computer', async () => {
   const s = await both();
   const A2 = s.add(aylin, 2);

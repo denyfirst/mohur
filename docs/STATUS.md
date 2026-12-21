@@ -271,8 +271,13 @@
   receipt and makes no second one; further
   tests check the organization check, invite parsing and that sessions are
   post-quantum.
-  Without servers: file names (control, invisible and direction characters,
-  Windows' reserved characters and device names, trailing dots, long names),
+  Without servers: file names (every character of Unicode that shows as
+  nothing, runs of blanks, Windows' reserved characters and device names,
+  desktop.ini, trailing dots, long names counted as Windows counts, their
+  extension kept when sent, when they come and when saved), what can run and
+  what Windows acts on by itself, saving (marked before it holds anything,
+  whole before it has its name, nothing left behind and the old file kept
+  when it fails, the mark read back on Windows),
   a picked file that goes once, only with its token and only to whom it was
   picked for, kinds and labels from names, the kept copies (checked, offered
   for 30 days, swept as the app starts, ids that are not ids name nothing),

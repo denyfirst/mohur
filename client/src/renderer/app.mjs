@@ -336,18 +336,28 @@ function drawConversation(scroll) {
     if (msg.kind === 'file') {
       const about = el('div', { class: 'file-about' }, el('strong', {}, msg.file.name), el('span', { class: 'size' }, size(msg.file.size)));
       // A program from someone else runs with the person's own rights.
-      if (msg.dir === 'in' && fileKind(msg.file.name).kind === 'program') {
-        about.append(el('span', { class: 'file-warn' }, 'A program. Open it only if you expected it.'));
+      if (msg.dir === 'in' && msg.file.runs) {
+        about.append(el('span', { class: 'file-warn' }, 'This can run a program or change your computer. Open it only if you expected it.'));
+      }
+      if (msg.file.saveable && msg.file.acts) {
+        about.append(el('span', { class: 'file-note' }, 'Mohur adds .download to its name when you save it, so that Windows does nothing with it by itself.'));
       }
       if (msg.dir === 'in' && !msg.file.saveable) about.append(el('span', { class: 'file-gone' }, 'No longer available'));
       body = el('div', { class: 'file' }, fileIcon(msg.file.name), about);
       if (msg.file.saveable) {
-        const save = el('button', { type: 'button', class: 'secondary' }, 'Save');
+        const save = el('button', { type: 'button', class: 'secondary', 'data-save': msg.id });
+        showSave(save);
         save.addEventListener('click', async () => {
-          save.disabled = true;
-          save.textContent = 'Checking…';
-          try { await m.saveFile(p.address, msg.id); save.textContent = 'Saved'; } catch (e) { save.textContent = 'Save'; alertIn(e.message); }
-          save.disabled = false;
+          setSave(msg.id, CHECKING);
+          try {
+            const done = await m.saveFile(p.address, msg.id);
+            setSave(msg.id, done ? 'Saved' : '');
+            if (done && !done.marked && msg.dir === 'in') toast('Saved. This drive cannot mark a file as coming from someone else, so Windows will not warn you when you open it.', 'bad');
+            else if (done && !done.opened) toast(`Saved in ${done.folder}.`);
+          } catch (e) {
+            setSave(msg.id, '');
+            alertIn(e.message);
+          }
         });
         body.append(save);
       }
@@ -361,6 +371,21 @@ function drawConversation(scroll) {
     if (msg === seen) box.append(el('li', { class: 'seen' }, `Read ${when(msg.readAt, Date.now())}`));
   });
   if (scroll || atBottom || opened) box.scrollTop = box.scrollHeight;
+}
+
+// What a file's Save button says, by message: the button itself is drawn anew
+// whenever something changes in the conversation.
+const CHECKING = 'Checking…';
+const saves = new Map();
+function showSave(button) {
+  const says = saves.get(button.dataset.save);
+  button.textContent = says || 'Save';
+  button.disabled = says === CHECKING;
+}
+function setSave(id, says) {
+  if (says) saves.set(id, says);
+  else saves.delete(id);
+  for (const b of document.querySelectorAll('button[data-save]')) if (b.dataset.save === id) showSave(b);
 }
 
 // showEarlier shows SHOWN more of the open conversation's older messages,

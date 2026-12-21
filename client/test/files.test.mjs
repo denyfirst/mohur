@@ -8,7 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Engine } from '../src/core/engine.mjs';
-import { cleanFileName, HIDDEN_RANGES, MAX_NAME } from '../src/core/files.mjs';
+import { actsAlone, canRun, cleanFileName, cutName, hidden, MAX_NAME, nameToSave } from '../src/core/files.mjs';
 import { Picked } from '../src/core/picked.mjs';
 import { b64 } from '../src/core/proto.mjs';
 import { fileKind } from '../src/renderer/filetypes.mjs';
@@ -31,6 +31,19 @@ test('a file name is shown and saved only as plain visible characters', () => {
     ['LPT9.log', '_LPT9.log'],
     ['com' + ch(0xb9) + '.txt', '_com' + ch(0xb9) + '.txt'],
     ['console.txt', 'console.txt'],
+    // Blank characters that push the extension out of sight, or stand alone.
+    ['invoice.pdf' + ch(0x3164).repeat(60) + '.exe', 'invoice.pdf.exe'],
+    ['invoice.pdf' + ch(0x2800).repeat(60) + '.exe', 'invoice.pdf.exe'],
+    ['invoice.pdf' + ' '.repeat(60) + '.exe', 'invoice.pdf .exe'],
+    ['invoice.pdf' + (ch(0xa0) + ch(0x3000) + ch(0x200b) + ch(0x2003)).repeat(20) + '.exe', 'invoice.pdf .exe'],
+    [ch(0x3000) + ch(0xa0) + 'a' + ch(0x2009) + 'b.txt' + ch(0x3000), 'a b.txt'],
+    [ch(0xffa0) + ch(0x115f) + ch(0xfe0f) + ch(0xe0061) + ch(0xfffc) + ch(0x1d159), 'file'],
+    // Half a character.
+    ['a' + String.fromCharCode(0xd83d) + 'b.txt', 'ab.txt'],
+    // A folder is drawn as its desktop.ini says.
+    ['desktop.ini', '_desktop.ini'],
+    ['Desktop.INI ', '_Desktop.INI'],
+    ['desktop.ini.txt', 'desktop.ini.txt'],
     ['report. .', 'report'],
     ['notes.txt...', 'notes.txt'],
     ['  padded.txt  ', 'padded.txt'],
@@ -41,24 +54,68 @@ test('a file name is shown and saved only as plain visible characters', () => {
   ];
   for (const [given, want] of cases) assert.equal(cleanFileName(given), want, JSON.stringify(given));
 
-  // A long name keeps its extension and fits Windows.
-  const long = cleanFileName('a'.repeat(300) + '.txt');
-  assert.equal(Array.from(long).length, MAX_NAME);
-  assert.ok(long.endsWith('a.txt'));
-  const wide = cleanFileName('ə'.repeat(300) + '.pdf');
-  assert.equal(Array.from(wide).length, MAX_NAME);
-  assert.ok(wide.endsWith('.pdf'));
-  // An "extension" too long to be one is cut like the rest.
-  assert.equal(Array.from(cleanFileName('x.' + 'y'.repeat(400))).length, MAX_NAME);
+  // No character that shows as nothing survives, wherever it is in Unicode,
+  // and a letter, a digit or an emoji does.
+  let dropped = 0;
+  for (let cp = 0; cp <= 0x10ffff; cp++) {
+    const c = ch(cp);
+    if (!/[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}]/u.test(c) || /[\p{Cn}\p{Co}\p{Zs}]/u.test(c)) continue;
+    assert.equal(cleanFileName('x' + c + 'y.txt'), 'xy.txt', cp.toString(16));
+    dropped++;
+  }
+  assert.ok(dropped > 2000, String(dropped));
+  for (const c of 'aə9界ы🙂') assert.equal(cleanFileName('x' + c + 'y.txt'), 'x' + c + 'y.txt');
+});
 
-  // No hidden character survives, from anywhere in the ranges.
-  for (const [a, b] of HIDDEN_RANGES) {
-    for (const cp of new Set([a, b, Math.floor((a + b) / 2)])) assert.equal(cleanFileName('x' + ch(cp) + 'y.txt'), 'xy.txt', cp.toString(16));
+test('a long name fits Windows, counted as Windows counts, and keeps its extension', () => {
+  const cases = [['a'.repeat(300) + '.txt', '.txt'], ['ə'.repeat(300) + '.pdf', '.pdf'], ['🙂'.repeat(200) + '.pdf', '.pdf'], ['x' + '🙂'.repeat(200) + '.pdf', '.pdf'],
+    ['q'.repeat(400) + '.searchconnector-ms', '.searchconnector-ms'], ['x.' + 'y'.repeat(400), 'y'], ['a'.repeat(400), 'a'], ['CON.' + 'a'.repeat(400), 'a']];
+  for (const [given, end] of cases) {
+    const got = cleanFileName(given);
+    assert.ok(got.length <= MAX_NAME && got.length >= MAX_NAME - 1 && got.endsWith(end) && got.isWellFormed(), given.slice(0, 5) + ' ' + got.length);
+    assert.equal(cleanFileName(got), got);
+  }
+  assert.ok(cleanFileName('CON.' + 'a'.repeat(400)).startsWith('_CON.'));
+  assert.equal(cutName('short.txt', 9), 'short.txt');
+  assert.equal(cutName('longer .txt', 10), 'longer.txt');
+  assert.equal(cutName('🙂🙂🙂', 5), '🙂🙂');
+  assert.equal(cutName('abcd. efgh', 6), 'abcd');
+});
+
+test('what Windows runs says so, and what it acts on by itself is saved under a name it leaves alone', () => {
+  const runs = ['setup.exe', 'Q4-figures.js', 'invoice.JSE', 'a.py', 'a.jar', 'console.msc', 'sheet.xll', 'office.rdp', 'x.settingcontent-ms', 'x.application',
+    'patch.reg', 'disk.iso', 'disk.vhdx', 'tool.ps1', 'run.sh', '.exe', 'x.pdf.exe', 'theme.themepack'];
+  const acts = ['Meeting.url', 'a.lnk', 'invoice.pdf.PIF', 'a.scf', 'a.appref-ms', 'a.library-ms', 'a.search-ms', 'a.searchConnector-ms', 'a.website', 'app.exe.local', '.url',
+    'Files.{20D04FE0-3AEA-1069-A2D8-08002B30309D}'];
+  const calm = ['plan.pdf', 'letter.docx', 'photo.jpeg', 'notes.txt', 'exe', 'readme', 'js', 'a.exe.txt', 'Meeting.url.download', 'a.{not-an-object}', 'file'];
+  for (const n of runs) assert.deepEqual([canRun(n), actsAlone(n)], [true, false], n);
+  for (const n of acts) assert.deepEqual([canRun(n), actsAlone(n)], [true, true], n);
+  for (const n of calm) assert.deepEqual([canRun(n), actsAlone(n)], [false, false], n);
+  // Every kind drawn as a program says so.
+  for (const e of ['msi', 'msix', 'appx', 'bat', 'cmd', 'com', 'scr', 'vbs', 'vbe', 'wsf', 'wsh', 'hta', 'cpl', 'dll', 'sys', 'msp', 'apk', 'run', 'bin', 'appimage', 'xlam', 'ppam', 'chm']) {
+    assert.deepEqual([fileKind('x.' + e).kind, canRun('x.' + e)], ['program', true], e);
+  }
+
+  const folder = 'C:/Users/Aylin/Downloads';
+  for (const n of [...runs, ...calm]) assert.equal(nameToSave(n, folder), n);
+  for (const n of acts) {
+    assert.equal(nameToSave(n, folder), n + '.download');
+    assert.equal(canRun(nameToSave(n, folder)), false, n);
+  }
+  // Cleaned first, so nothing hides behind the check.
+  assert.equal(nameToSave('Meeting.u' + ch(0x200b) + 'rl. ', folder), 'Meeting.url.download');
+  // The whole path stays short enough for other programs.
+  for (const n of ['a'.repeat(300) + '.pdf', 'a'.repeat(300) + '.url', '🙂'.repeat(200) + '.pdf']) {
+    const got = nameToSave(n, folder);
+    const whole = path.win32.join(folder, got);
+    assert.ok(whole.length <= 259 && whole.length >= 257 && got.isWellFormed() && /(\.pdf|\.url\.download)$/.test(got), got);
+    // In a folder already too deep, the name stays one to know it by.
+    assert.equal(nameToSave(n, 'C:/' + 'd'.repeat(300)).length, 64);
   }
 });
 
 test('the app ships no hidden or direction characters in its code', () => {
-  const hiddenIn = (text) => [...text].some((c) => HIDDEN_RANGES.some(([a, b]) => c.codePointAt(0) >= a && c.codePointAt(0) <= b && c !== '\n' && c !== '\r' && c !== '\t'));
+  const hiddenIn = (text) => [...text].some((c) => hidden(c) && c !== '\n' && c !== '\r' && c !== '\t');
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const files = walk(path.join(here, '..', 'src')).filter((f) => /\.(mjs|cjs|js|html|css)$/.test(f));
   assert.ok(files.length > 5);
@@ -196,6 +253,7 @@ test('a sent file opens again from its kept copy, checked, until its message or 
   const shown = app.snapshot().convs['kamran@beta.example'];
   assert.deepEqual(shown.map((m) => m.file.saveable), [true, false, false, true, true, false, true, true]);
   assert.equal(shown[0].file.name, 'contractfdp.exe');
+  assert.deepEqual([shown[0].file.runs, shown[0].file.acts, shown[3].file.runs], [true, false, false]);
   assert.equal(Object.hasOwn(shown[0].file, 'local'), false);
 
   const opened = await app.openFile('kamran@beta.example', id('a'));

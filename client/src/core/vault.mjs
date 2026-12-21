@@ -16,7 +16,7 @@ const AAD = Buffer.from('mohur/vault/v1');
 // tried again for about two seconds, as graceful-fs does.
 const BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const RETRIES = [10, 20, 40, 80, 160, 320, 640, 1000];
-async function rename(from, to) {
+export async function rename(from, to) {
   for (let i = 0; ; i++) {
     try {
       return await fs.rename(from, to);
