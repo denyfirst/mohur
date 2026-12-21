@@ -27,19 +27,69 @@ async function rename(from, to) {
   }
 }
 
-// sweep deletes the temporary files writes to file left: file.<12 hex>.tmp.
-// One still open elsewhere stays for the next sweep.
-async function sweep(file) {
-  const base = path.basename(file);
+// copiesOf lists the temporary files writes to file left, file.<12 hex>.tmp.
+async function copiesOf(file) {
   let names;
   try {
     names = await fs.readdir(path.dirname(file));
   } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
+  }
+  const temp = new RegExp(`^${path.basename(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.[0-9a-f]{12}\\.tmp$`);
+  return names.filter((n) => temp.test(n)).map((n) => path.join(path.dirname(file), n));
+}
+
+// sweep deletes them. One still open elsewhere stays for the next sweep.
+async function sweep(file) {
+  for (const f of await copiesOf(file)) await fs.rm(f, { force: true }).catch(() => {});
+}
+
+// Unopenable is a vault this computer can no longer open, as opposed to one
+// it cannot read just now: its key does not unseal (kind 'key'), as after
+// someone else reset the Windows password, or the file is not a vault, or
+// does not decrypt or read under the key (kind 'vault'). empty says no vault
+// was written, so starting again loses nothing.
+export class Unopenable extends Error {
+  constructor(message, kind, empty = false) {
+    super(message);
+    this.kind = kind;
+    this.empty = empty;
+  }
+}
+
+const present = (file) => fs.access(file).then(() => true, () => false);
+
+// What a vault that cannot be opened leaves is moved into set-aside/<time>,
+// beside it, and deleted after 30 days: what it holds must not outlast the
+// organization's retention and an erase for good, and the days give the
+// person time to get help.
+const ASIDE_DAYS = 30;
+const stampOf = (ms) => new Date(ms).toISOString().replace(/[:.]/g, '-');
+// timeOf reads the time back from a folder's name; a name that is not one
+// this code makes, to the character, is none.
+function timeOf(name) {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z(?:-\d{1,2})?$/.exec(name);
+  const t = m ? Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`) : NaN;
+  return Number.isFinite(t) && stampOf(t) === name.slice(0, 24) ? t : NaN;
+}
+
+// forget deletes the set-aside folders whose days are over. Folders of other
+// names are not ours, and stay.
+async function forget(file, clock) {
+  const dir = path.join(path.dirname(file), 'set-aside');
+  let names;
+  try {
+    names = await fs.readdir(dir);
+  } catch (e) {
     if (e.code === 'ENOENT') return;
     throw e;
   }
-  const temp = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.[0-9a-f]{12}\\.tmp$`);
-  for (const n of names.filter((x) => temp.test(x))) await fs.rm(path.join(path.dirname(file), n), { force: true }).catch(() => {});
+  for (const n of names) {
+    const at = timeOf(n);
+    if (Number.isFinite(at) && clock() - at >= ASIDE_DAYS * 86400000) await fs.rm(path.join(dir, n), { recursive: true, force: true }).catch(() => {});
+  }
+  await fs.rmdir(dir).catch(() => {});
 }
 
 function decrypt(raw, key) {
@@ -65,10 +115,18 @@ export class KeyFile {
     this.unseal = unseal;
   }
 
+  // #open reads a sealed key. A file that cannot be read now fails as it
+  // does; one that does not unseal never will.
   async #open(file) {
-    const { result, shouldReEncrypt } = await this.unseal(await fs.readFile(file));
-    if (shouldReEncrypt) await this.#write(file, result);
-    return Buffer.from(result, 'base64');
+    const sealed = await fs.readFile(file);
+    let opened;
+    try {
+      opened = await this.unseal(sealed);
+    } catch (e) {
+      throw new Unopenable(`The vault key does not unseal on this computer: ${e.message}`, 'key');
+    }
+    if (opened.shouldReEncrypt) await this.#write(file, opened.result);
+    return Buffer.from(String(opened.result), 'base64');
   }
 
   async #write(file, text, flag = 'w') {
@@ -142,11 +200,18 @@ export class Vault {
 
   // open reads the vault under keys: a KeyFile, or a function that gives a
   // fixed key. A vault written under a new key before the app stopped opens
-  // with it, which then becomes the key.
+  // with it, which then becomes the key. A vault this computer can no longer
+  // open throws Unopenable.
   static async open(file, keys) {
     const kf = typeof keys === 'function' ? null : keys;
-    const { key, next } = kf ? await kf.read() : { key: await keys(), next: null };
-    if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('vault key unavailable');
+    let key, next;
+    try {
+      ({ key, next } = kf ? await kf.read() : { key: await keys(), next: null });
+      if (!Buffer.isBuffer(key) || key.length !== 32) throw new Unopenable('The vault key is not a key.', 'key');
+    } catch (e) {
+      if (e instanceof Unopenable) e.empty = !(await present(file));
+      throw e;
+    }
     await sweep(file);
     let raw;
     try {
@@ -156,18 +221,70 @@ export class Vault {
       if (next) await kf.drop();
       return new Vault(file, key, null, kf);
     }
-    if (raw.length < 4 + 12 + 16 || !raw.subarray(0, 4).equals(MAGIC)) throw new Error('vault file is not a Mohur vault');
+    if (raw.length < 4 + 12 + 16 || !raw.subarray(0, 4).equals(MAGIC)) throw new Unopenable('The vault file is not a Mohur vault.', 'vault');
     let plain;
     let used = key;
     try {
       plain = decrypt(raw, key);
-    } catch (e) {
-      if (!next) throw e;
-      plain = decrypt(raw, next);
-      used = next;
+    } catch {
+      try {
+        if (!next) throw new Error('no new key');
+        plain = decrypt(raw, next);
+        used = next;
+      } catch {
+        throw new Unopenable('The vault file does not open with its key.', 'vault');
+      }
+    }
+    let data;
+    try {
+      data = JSON.parse(plain.toString('utf8'));
+    } catch {
+      throw new Unopenable('The vault file holds no state.', 'vault');
     }
     if (next) await (used === next ? kf.keep() : kf.drop());
-    return new Vault(file, used, JSON.parse(plain.toString('utf8')), kf);
+    return new Vault(file, used, data, kf);
+  }
+
+  // start opens the vault as the app does when it starts. One this computer
+  // can no longer open is set aside, not deleted, and a new one begins: at
+  // once when no vault was written, as nothing can be lost, which is so
+  // after a stop in the app's first seconds; otherwise only when ask(e)
+  // says so, and null when it does not. also lists what goes aside with the
+  // vault. Set-aside folders whose days are over go first.
+  static async start(file, keys, { ask, also = [], log = () => {}, clock = Date.now } = {}) {
+    await forget(file, clock);
+    try {
+      return await Vault.open(file, keys);
+    } catch (e) {
+      if (!(e instanceof Unopenable)) throw e;
+      if (!e.empty && !(await ask(e))) return null;
+      const where = await Vault.setAside(file, keys, also, clock);
+      log(`what this computer kept could not be opened, so it was set aside in ${where}: ${e.message}`);
+      return Vault.open(file, keys);
+    }
+  }
+
+  // setAside moves the vault, the copies writes left of it, what also
+  // lists, and its keys into a new folder in set-aside, and gives the folder.
+  // The keys go last, so a stop part way leaves a vault that still asks.
+  static async setAside(file, keys, also = [], clock = Date.now) {
+    const parent = path.join(path.dirname(file), 'set-aside');
+    await fs.mkdir(parent, { recursive: true });
+    let where;
+    for (let n = 0; ; n++) {
+      where = path.join(parent, stampOf(clock()) + (n ? `-${n}` : ''));
+      try {
+        await fs.mkdir(where);
+        break;
+      } catch (e) {
+        if (e.code !== 'EEXIST' || n >= 99) throw e;
+      }
+    }
+    const kf = typeof keys === 'function' ? null : keys;
+    for (const from of [file, ...(await copiesOf(file)), ...also, ...(kf ? [kf.file, kf.next] : [])]) {
+      if (await present(from)) await rename(from, path.join(where, path.basename(from)));
+    }
+    return where;
   }
 
   // save writes the current state. Calls are serialized, and each write sees

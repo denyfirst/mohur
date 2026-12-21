@@ -393,7 +393,17 @@
   erase, the end of what was held, and joining again are saved under a new
   key, and a removal without erase keeps the key; a new key that could not
   be made is made at the next save; and an erase that cannot be written
-  deletes the vault unless something is held to come back.
+  deletes the vault unless something is held to come back. A key that does
+  not unseal or is no key, and a file that is no vault, does not decrypt or
+  holds no state, cannot be opened, unlike a file that cannot be read just
+  now; with no vault written, the app begins anew without asking, the key and
+  the copies of sent files set aside; with one, the person is asked, no
+  leaving everything as it was and yes setting it all aside, each time in a
+  folder of its own; set-aside folders go 30 days after, and no folder of
+  another name. The real app, on three profiles at once: ended in its first
+  seconds, it starts again with a new key; with a damaged vault or a key that
+  does not unseal it asks, Quit leaves everything, and Start again opens it as
+  new.
   Files without servers: a file going up or coming down holds up no message
   and nothing queued; someone blocked before is not uploaded to, someone
   blocked while it went up gets no message, an app that set its

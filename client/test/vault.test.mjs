@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { KeyFile, Vault } from '../src/core/vault.mjs';
+import { KeyFile, Unopenable, Vault } from '../src/core/vault.mjs';
 
 function place(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mohur-vault-'));
@@ -101,10 +101,10 @@ test('the key is made once, sealed, read back, and sealed again when the system 
   assert.equal(fs.readFileSync(p.key, 'utf8'), sealed);
   // A key of the wrong length, no sealing, or one that does not unseal opens nothing.
   fs.writeFileSync(p.key, 'sealed:' + crypto.randomBytes(16).toString('base64'));
-  await assert.rejects(Vault.open(p.file, keyFile(p)), /vault key unavailable/);
-  await assert.rejects(Vault.open(p.file, keyFile(p, { available: async () => false })), /no protected storage/);
+  await assert.rejects(Vault.open(p.file, keyFile(p)), (e) => e instanceof Unopenable && e.kind === 'key' && /not a key/.test(e.message));
+  await assert.rejects(Vault.open(p.file, keyFile(p, { available: async () => false })), (e) => !(e instanceof Unopenable) && /no protected storage/.test(e.message));
   fs.writeFileSync(p.key, 'garbage');
-  await assert.rejects(Vault.open(p.file, keyFile(p)), /cannot be unsealed/);
+  await assert.rejects(Vault.open(p.file, keyFile(p)), (e) => e instanceof Unopenable && e.kind === 'key' && /cannot be unsealed/.test(e.message));
 });
 
 test('a new key leaves no copy from before that opens, with either key', async (t) => {
@@ -238,4 +238,128 @@ test('removing the vault deletes it, what writes left, and both keys', async (t)
   assert.deepEqual(names(p), ['notes.txt']);
   // The next start is a new app.
   assert.equal((await Vault.open(p.file, keyFile(p))).data, null);
+});
+
+// sealedVault writes a vault file that holds text under key, as the app
+// writes one: what is no JSON still decrypts.
+function sealedVault(file, key, text) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  c.setAAD(Buffer.from('mohur/vault/v1'));
+  const body = Buffer.concat([c.update(Buffer.from(text)), c.final()]);
+  fs.writeFileSync(file, Buffer.concat([Buffer.from('MHV1'), iv, body, c.getAuthTag()]));
+}
+const unopenable = (kind, empty) => (e) => e instanceof Unopenable && e.kind === kind && e.empty === empty;
+
+test('a vault this computer can no longer open is told apart from one it cannot read just now', async (t) => {
+  const p = place(t);
+  const key = crypto.randomBytes(32);
+  // A key that does not unseal, with no vault written yet, and with one.
+  fs.writeFileSync(p.key, 'sealed elsewhere');
+  await assert.rejects(Vault.open(p.file, keyFile(p)), unopenable('key', true));
+  fs.writeFileSync(p.file, 'anything');
+  await assert.rejects(Vault.open(p.file, keyFile(p)), unopenable('key', false));
+  fs.writeFileSync(p.key, 'sealed:' + crypto.randomBytes(31).toString('base64'));
+  await assert.rejects(Vault.open(p.file, keyFile(p)), unopenable('key', false));
+  await assert.rejects(Vault.open(p.file, fixed(Buffer.alloc(16))), unopenable('key', false));
+  // A file that is no vault, does not open with its key, or holds no state.
+  for (const raw of ['', 'MHV1', 'not a vault at all, and long enough to be one']) {
+    fs.writeFileSync(p.file, raw);
+    await assert.rejects(Vault.open(p.file, fixed(key)), unopenable('vault', false), JSON.stringify(raw));
+  }
+  sealedVault(p.file, crypto.randomBytes(32), '{}');
+  await assert.rejects(Vault.open(p.file, fixed(key)), unopenable('vault', false));
+  sealedVault(p.file, key, 'not JSON');
+  await assert.rejects(Vault.open(p.file, fixed(key)), unopenable('vault', false));
+  sealedVault(p.file, key, '{"ok":1}');
+  assert.deepEqual((await Vault.open(p.file, fixed(key))).data, { ok: 1 });
+  // What cannot be read just now is not one: the key or the vault a folder.
+  fs.rmSync(p.file);
+  fs.mkdirSync(p.file);
+  await assert.rejects(Vault.open(p.file, fixed(key)), (e) => !(e instanceof Unopenable) && !!e.code);
+  fs.rmSync(p.key);
+  fs.mkdirSync(p.key);
+  await assert.rejects(Vault.open(path.join(p.dir, 'v.bin'), keyFile(p)), (e) => !(e instanceof Unopenable) && !!e.code);
+});
+
+const NOW = Date.UTC(2026, 11, 21, 10, 30, 0, 123);
+const DAY = 86400000;
+const asked = (answer) => {
+  const a = async (e) => { a.seen.push(e); return answer; };
+  a.seen = [];
+  return a;
+};
+const tree = (dir) => fs.readdirSync(dir, { recursive: true }).map((n) => n.replace(/\\/g, '/')).sort();
+
+test('a vault that cannot be opened, with none written, begins anew without asking', async (t) => {
+  const p = place(t);
+  fs.writeFileSync(p.key, 'sealed elsewhere');
+  fs.mkdirSync(path.join(p.dir, 'sent'));
+  fs.writeFileSync(path.join(p.dir, 'sent', 'm1'), 'copy');
+  const ask = asked(false);
+  const logged = [];
+  const v = await Vault.start(p.file, keyFile(p), { ask, also: [path.join(p.dir, 'sent')], log: (m) => logged.push(m), clock: () => NOW });
+  assert.equal(ask.seen.length, 0);
+  assert.equal(v.data, null);
+  assert.deepEqual(tree(path.join(p.dir, 'set-aside')), ['2026-12-21T10-30-00-123Z', '2026-12-21T10-30-00-123Z/sent', '2026-12-21T10-30-00-123Z/sent/m1', '2026-12-21T10-30-00-123Z/vault.key']);
+  assert.match(logged.join(), /set aside in .*set-aside.2026-12-21T10-30-00-123Z: The vault key does not unseal/);
+  // The new key is made, and opens what is written next.
+  v.data = { n: 1 };
+  await v.save();
+  assert.equal((await Vault.start(p.file, keyFile(p), { ask, clock: () => NOW })).data.n, 1);
+  assert.equal(ask.seen.length, 0);
+});
+
+test('with a vault, the person is asked: no leaves everything, yes sets it all aside and begins anew', async (t) => {
+  const p = place(t);
+  const v = await Vault.open(p.file, keyFile(p));
+  v.data = { secret: 'kept' };
+  await v.save();
+  await keyFile(p).make();
+  fs.writeFileSync(path.join(p.dir, 'vault.bin.0a1b2c3d4e5f.tmp'), 'copy');
+  fs.mkdirSync(path.join(p.dir, 'sent'));
+  fs.writeFileSync(path.join(p.dir, 'notes.txt'), 'not ours');
+  fs.writeFileSync(p.key, 'sealed elsewhere');
+  const before = names(p);
+  const no = asked(false);
+  assert.equal(await Vault.start(p.file, keyFile(p), { ask: no, also: [path.join(p.dir, 'sent')], clock: () => NOW }), null);
+  assert.deepEqual(no.seen.map((e) => [e.kind, e.empty]), [['key', false]]);
+  assert.deepEqual(names(p), before);
+  const yes = asked(true);
+  const w = await Vault.start(p.file, keyFile(p), { ask: yes, also: [path.join(p.dir, 'sent'), path.join(p.dir, 'none')], clock: () => NOW });
+  assert.equal(yes.seen.length, 1);
+  assert.equal(w.data, null);
+  assert.deepEqual(names(p), ['notes.txt', 'set-aside', 'vault.key']);
+  const stamp = '2026-12-21T10-30-00-123Z';
+  assert.deepEqual(tree(path.join(p.dir, 'set-aside')), [stamp, `${stamp}/sent`, `${stamp}/vault.bin`, `${stamp}/vault.bin.0a1b2c3d4e5f.tmp`, `${stamp}/vault.key`, `${stamp}/vault.key.next`]);
+  assert.equal(fs.readFileSync(path.join(p.dir, 'set-aside', stamp, 'vault.key'), 'utf8'), 'sealed elsewhere');
+  // A damaged vault asks the same, and a second setting aside in the same
+  // moment gets its own folder.
+  fs.writeFileSync(p.file, 'damaged');
+  const again = asked(true);
+  assert.equal((await Vault.start(p.file, keyFile(p), { ask: again, clock: () => NOW })).data, null);
+  assert.deepEqual(again.seen.map((e) => [e.kind, e.empty]), [['vault', false]]);
+  assert.deepEqual(fs.readdirSync(path.join(p.dir, 'set-aside')).sort(), [stamp, `${stamp}-1`]);
+  // What cannot be read just now is not asked about.
+  const not = asked(true);
+  await assert.rejects(Vault.start(p.file, keyFile(p, { available: async () => false }), { ask: not }), /no protected storage/);
+  assert.equal(not.seen.length, 0);
+});
+
+test('what was set aside is deleted 30 days after, and nothing else there', async (t) => {
+  const p = place(t);
+  const aside = path.join(p.dir, 'set-aside');
+  const made = { '2026-11-21T10-30-00-122Z': 'past', '2026-11-21T10-30-00-124Z-1': 'kept', '2026-11-21T10-30-00-123Z': 'past', 'notes': 'kept', '2026-11-21T10-30-00-123Z.bak': 'kept', '2026-13-01T00-00-00-000Z': 'kept', '2026-02-31T00-00-00-000Z': 'kept', '2026-11-21T10-30-00-123Z-100': 'kept' };
+  for (const n of Object.keys(made)) {
+    fs.mkdirSync(path.join(aside, n), { recursive: true });
+    fs.writeFileSync(path.join(aside, n, 'vault.bin'), 'old');
+  }
+  await Vault.start(p.file, fixed(crypto.randomBytes(32)), { ask: asked(false), clock: () => NOW });
+  assert.deepEqual(fs.readdirSync(aside).sort(), Object.keys(made).filter((n) => made[n] === 'kept').sort());
+  // Once none is left, the folder goes too.
+  await Vault.start(p.file, fixed(crypto.randomBytes(32)), { ask: asked(false), clock: () => NOW + 400 * DAY });
+  assert.deepEqual(fs.readdirSync(aside).sort(), ['2026-02-31T00-00-00-000Z', '2026-11-21T10-30-00-123Z-100', '2026-11-21T10-30-00-123Z.bak', '2026-13-01T00-00-00-000Z', 'notes']);
+  for (const n of fs.readdirSync(aside)) fs.rmSync(path.join(aside, n), { recursive: true });
+  await Vault.start(p.file, fixed(crypto.randomBytes(32)), { ask: asked(false), clock: () => NOW });
+  assert.ok(!fs.existsSync(aside));
 });
