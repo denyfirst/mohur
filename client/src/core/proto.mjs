@@ -24,7 +24,7 @@ export function unb64(s) {
   return b;
 }
 
-export function signedBytes(context, ...fields) {
+function signedBytes(context, ...fields) {
   const parts = [];
   for (const f of [context, ...fields]) {
     const b = Buffer.from(String(f), 'utf8');
@@ -37,7 +37,7 @@ export function signedBytes(context, ...fields) {
 
 const ED25519_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 
-export function ed25519Public(raw) {
+function ed25519Public(raw) {
   const b = typeof raw === 'string' ? unb64(raw) : raw;
   if (b.length !== 32) throw new Error('invalid Ed25519 key');
   return crypto.createPublicKey({ key: Buffer.concat([ED25519_SPKI, b]), format: 'der', type: 'spki' });
@@ -69,7 +69,7 @@ export function parseAddress(a) {
 }
 
 // serverOK mirrors proto.ServerName: the host is the domain or under it.
-export function serverOK(server, domain) {
+function serverOK(server, domain) {
   const m = /^([a-z0-9.-]+)(?::([0-9]{1,5}))?$/.exec(server || '');
   if (!m || !domainOK(m[1])) return false;
   if (m[2] !== undefined && (Number(m[2]) < 1 || Number(m[2]) > 65535 || String(Number(m[2])) !== m[2])) return false;
@@ -78,7 +78,7 @@ export function serverOK(server, domain) {
 
 // mohurRecords mirrors proto.MohurRecords: the TXT records that are Mohur's,
 // those that start v=mohur1. A name may hold other TXT records too.
-export function mohurRecords(records) {
+function mohurRecords(records) {
   return records.filter((r) => r === 'v=mohur1' || r.startsWith('v=mohur1 '));
 }
 

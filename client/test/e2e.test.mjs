@@ -120,7 +120,7 @@ test('partners appear as contacts with certified devices', async () => {
   const k = snap.people.find((p) => p.address === 'kamran@beta.e2e.test');
   assert.ok(k, 'Kamran is in Aylin\'s contacts');
   assert.equal(k.org, 'Beta LLC');
-  assert.equal(snap.partners[0].blocked, false);
+  assert.equal(k.blocked, false);
 });
 
 test('a message, its delivery receipt and a reply', async () => {

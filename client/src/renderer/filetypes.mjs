@@ -47,6 +47,3 @@ export function fileKind(name) {
   const label = (LABELS[ext] || ext.toUpperCase()).slice(0, 4);
   return { kind, label };
 }
-
-// The kinds with an icon of their own; the others are drawn as a plain page.
-export const FILE_KINDS = ['other', ...Object.keys(KINDS)];

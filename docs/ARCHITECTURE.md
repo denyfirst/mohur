@@ -643,7 +643,7 @@ copied it, and a saved file stays where it was saved.
   order, but holds up no one else's: one for a person with no device whose
   keys check out now waits for that person alone, and one refused for any
   other reason (a partner no longer trusted, a refusal from the server) is
-  shown as not sent, with the reason, while the rest go on. Nothing is
+  shown as not sent, with the reason under it, while the rest go on. Nothing is
   refused while the app's own server cannot be reached or takes this app no
   more for now (too old, not known, removed): everything waits. The outbox
   has no end of its own: a message there shows as waiting to send until it
@@ -1069,6 +1069,15 @@ app, on a very long conversation out of memory say, the app opens the page
 again, and a bar says that what was typed and not sent is gone. The engine
 runs on meanwhile. After three times in ten minutes the app asks instead
 whether to open it again or quit.
+
+What is typed stays with the person it is typed for. Another conversation
+opens with its own text or an empty box, so nothing meant for one person is
+one Enter away from another, and a text that could not be sent comes back to
+the conversation it was typed in, whichever is open by then. The window keeps
+this in memory alone, and drops it when the app is removed or joins again. Why
+something was not sent, or a file not saved, is said where it belongs and
+stays there: under the message or the file, or above the message box when no
+message was left (`client/src/renderer/drafts.mjs`).
 
 ## Updates
 

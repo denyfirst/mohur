@@ -112,7 +112,7 @@ test('a computer another one removed deletes its keys, hides the conversations, 
   let s = e.snapshot();
   assert.equal(s.removed, words);
   assert.equal(s.held, NOW + 7 * DAY);
-  assert.deepEqual([s.people, s.convs, s.added, s.partners], [[], {}, [], []]);
+  assert.deepEqual([s.people, s.convs, s.added], [[], {}, []]);
   assert.ok(!secret(s), 'the window gets what is hidden');
   // The keys and what waited to go out are gone at once.
   const d = e.vault.data;

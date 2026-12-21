@@ -174,6 +174,7 @@ button.secondary:hover:not(:disabled) { background: var(--side); }
 .msg[data-status="failed"] { color: var(--ink); background: color-mix(in srgb, var(--bad) 12%, var(--card)); border: 1px solid color-mix(in srgb, var(--bad) 55%, var(--rule)); }
 .msg[data-status="failed"] .meta { color: var(--bad); font-weight: 650; }
 .msg .text { display: inline; }
+.msg .why { display: block; clear: both; padding-top: 5px; font-size: 12.5px; line-height: 1.4; color: var(--bad); }
 .from-gone { display: block; margin-bottom: 3px; font-size: 12px; font-weight: 600; color: var(--warn); }
 .msg::after { content: ""; display: block; clear: both; }
 .msg.system { align-self: center; max-width: 80%; margin: 10px 0; padding: 6px 14px; font-size: 13px; color: var(--soft); background: var(--side); border: 1px solid var(--rule); box-shadow: none; text-align: center; }
@@ -181,9 +182,10 @@ button.secondary:hover:not(:disabled) { background: var(--side); }
 .file-about { flex: 1; min-width: 0; }
 .file strong { display: block; font-weight: 650; overflow-wrap: anywhere; }
 .file .size { display: block; font-size: 12px; color: var(--soft); }
-.file-warn, .file-gone, .file-note { display: block; margin-top: 2px; font-size: 12px; font-weight: 600; }
+.file-warn, .file-gone, .file-note, .file-failed { display: block; margin-top: 2px; font-size: 12px; font-weight: 600; }
 .file-note { color: var(--soft); font-weight: 400; }
 .file-warn { color: var(--warn); }
+.file-failed { color: var(--bad); }
 .file-gone { color: var(--faint); }
 .file button { min-height: 32px; padding: 0 12px; font-size: 13px; }
 .msg.out .file button.secondary { background: color-mix(in srgb, var(--card) 70%, transparent); border-color: var(--mine-rule); }
@@ -211,6 +213,11 @@ button.secondary:hover:not(:disabled) { background: var(--side); }
 .ft[data-kind="font"] { --ft: var(--ft-font); }
 .ft[data-kind="disk"] { --ft: var(--ft-disk); }
 
+/* Why something was not sent stays above the composer until it is read. */
+.unsent { display: flex; gap: 10px; align-items: center; margin: 0 0 8px; padding: 8px 8px 8px 14px; font-size: 13.5px; color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--card)); border: 1px solid color-mix(in srgb, var(--bad) 30%, var(--rule)); border-radius: 16px; }
+.unsent .i { flex: none; width: 17px; height: 17px; }
+.unsent span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.unsent button { min-height: 32px; padding: 0 14px; font-size: 13.5px; }
 /* A picked file waits above the composer until Send or Cancel. */
 .pending { display: flex; gap: 12px; align-items: center; margin: 0 0 8px; padding: 10px 10px 10px 14px; background: var(--card); border: 1px solid color-mix(in srgb, var(--tool) 45%, var(--rule)); border-radius: 16px; box-shadow: var(--shadow); animation: rise 0.18s ease-out; }
 .pending-icon { display: flex; }

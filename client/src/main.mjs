@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dropReports, Reopener } from './core/crashes.mjs';
-import { Engine } from './core/engine.mjs';
+import { Engine, NotSent } from './core/engine.mjs';
 import { canRun, cleanFileName, nameToSave } from './core/files.mjs';
 import { Net } from './core/net.mjs';
 import { Picked } from './core/picked.mjs';
@@ -206,7 +206,12 @@ function wire() {
   handle('cancel-code', () => engine.cancelCode());
   handle('remove-device', (id) => engine.removeDevice(deviceId(id)));
   handle('dismiss-notice', (id) => engine.dismissNotice(str(id, 64)));
-  handle('send', ({ to, text } = {}) => engine.sendText(str(to, 300), str(text, 20000)));
+  // The window hears true for what went or waits to go, and false for what
+  // stays in its conversation as not sent, which says why there itself. Only
+  // what left nothing there is an error. The engine says so itself when a
+  // text is too long.
+  const told = (sending) => sending.then(() => true, (e) => { if (e instanceof NotSent) return false; throw e; });
+  handle('send', ({ to, text } = {}) => told(engine.sendText(str(to, 300), str(text, 200000))));
   // Sending a file takes two steps: the person picks it, sees what they
   // picked, and only then sends it. The bytes stay here in between.
   handle('pick-file', async ({ to } = {}) => {
@@ -223,7 +228,7 @@ function wire() {
   });
   handle('send-picked', ({ to, token } = {}) => {
     const f = picked.take(str(to, 300), str(token, 64));
-    return engine.sendFile(to, { name: f.name, type: '', data: f.data });
+    return told(engine.sendFile(to, { name: f.name, type: '', data: f.data }));
   });
   handle('cancel-picked', ({ token } = {}) => {
     picked.cancel(str(token, 64));

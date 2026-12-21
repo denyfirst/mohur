@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
 import * as Signal from '@signalapp/libsignal-client';
-import { Engine } from '../src/core/engine.mjs';
+import { Engine, NotSent } from '../src/core/engine.mjs';
 import { HttpError, Unreachable } from '../src/core/net.mjs';
 import { b64, sign, ContextDevice, ContextLeft } from '../src/core/proto.mjs';
 
@@ -171,13 +171,21 @@ test('a message that cannot go to one person holds up no one else\'s', { timeout
   // A refusal at the first try says why too, cut to a readable length, and
   // leaves nothing in the outbox. A message that went says nothing.
   w.send = () => { throw new HttpError(403, 'That person at Alpha LLC cannot receive messages from you. ' + 'x'.repeat(1000)); };
-  await assert.rejects(w.e.sendText(samir, 'Refused.'), /cannot receive messages from you/);
+  // The message keeps it, so the window need not say it a second time.
+  await assert.rejects(w.e.sendText(samir, 'Refused.'), (e) => e instanceof NotSent && /cannot receive messages from you/.test(e.message) && e.cause instanceof HttpError);
   const refused = w.e.snapshot().convs[samir].at(-1);
   assert.equal(refused.status, 'failed');
   assert.equal(refused.reason.length, 300);
   assert.match(refused.reason, /^That person at Alpha LLC cannot receive messages from you\. x+$/);
   assert.deepEqual(w.queued(), [kamran]);
   assert.equal(w.msg(samir, s1).reason, undefined);
+  await assert.rejects(w.e.sendFile(samir, { name: 'a.txt', type: '', data: Buffer.from('a') }), NotSent);
+  assert.deepEqual([w.e.snapshot().convs[samir].at(-1).kind, w.e.snapshot().convs[samir].at(-1).status], ['file', 'failed']);
+
+  // What leaves nothing in the conversation is an error of its own.
+  const count = w.e.vault.data.convs[samir].length;
+  await assert.rejects(w.e.sendText(samir, 'x'.repeat(20001)), (e) => !(e instanceof NotSent) && /up to 20,000 characters/.test(e.message));
+  assert.equal(w.e.vault.data.convs[samir].length, count);
 
   // A message shown as not sent that a receipt shows arrived after all says
   // no reason, and a reason that is not text is never shown.
@@ -404,7 +412,7 @@ test('what changed while a file went up is checked again before its message goes
   const w = app();
   await w.e.syncContacts();
   await w.e.block(samir);
-  await assert.rejects(w.e.sendFile(samir, { name: 'a.txt', type: '', data: Buffer.from('a') }), /You blocked this person/);
+  await assert.rejects(w.e.sendFile(samir, { name: 'a.txt', type: '', data: Buffer.from('a') }), (e) => !(e instanceof NotSent) && /You blocked this person/.test(e.message));
   assert.equal(w.uploads.length, 0);
 
   // Someone blocked while it went up gets no message.

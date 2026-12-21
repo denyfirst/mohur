@@ -203,6 +203,10 @@ function txtProblem(domain, why) {
 // organization set up its server again. The message says why already.
 class TakenOut extends Error {}
 
+// NotSent is thrown for a message that stays in its conversation as not
+// sent. The message says why, so whoever asked for it need not say it again.
+export class NotSent extends Error {}
+
 // missedIn is the devices a server says a message leaves out, when that is why
 // it refused it: the recipient's under to, this person's other ones under own.
 const missedIn = (e) => (e instanceof HttpError && e.status === 409 && e.body && e.body.missing && typeof e.body.missing === 'object' ? e.body.missing : null);
@@ -1825,7 +1829,7 @@ export class Engine extends EventEmitter {
     } catch (e) {
       msg.status = 'failed';
       msg.reason = reasonOf(e);
-      throw e;
+      throw new NotSent(msg.reason, { cause: e });
     } finally {
       await this.vault.save();
       this.changed();
@@ -1887,7 +1891,7 @@ export class Engine extends EventEmitter {
   // would act on it by itself.
   #shownFile(m, now) {
     const name = cleanFileName(m.file.name);
-    return { name, size: m.file.size, type: m.file.type, saveable: this.#saveable(m, now), runs: canRun(name), acts: actsAlone(name) };
+    return { name, size: m.file.size, saveable: this.#saveable(m, now), runs: canRun(name), acts: actsAlone(name) };
   }
 
   // openFile fetches a file, checks it and returns its bytes: a received one
@@ -3017,7 +3021,7 @@ export class Engine extends EventEmitter {
       held: d.removed && d.held && !emptied(d) ? d.held.until : 0,
       unknown: d.unknown ? d.unknown.text : '',
       retention: RETENTION_DAYS.includes(d.retention) ? d.retention : 0,
-      me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain, device: this.me.device },
+      me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain },
       people, convs,
       // How many older messages the open conversation has than those given;
       // whether there is any conversation at all; and whether this computer
@@ -3026,7 +3030,6 @@ export class Engine extends EventEmitter {
       // Devices added to this person's account since this computer joined,
       // or back on it after they were removed.
       added: (d.notices || []).filter((n) => n.kind === 'device-added').map((n) => ({ id: n.id, device: n.device, at: n.at, back: n.back === true })),
-      partners: Object.entries(d.orgs).filter(([k]) => k !== this.me.domain).map(([domain, o]) => ({ domain, name: o.name, blocked: Boolean(o.blocked) })),
     };
   }
 }

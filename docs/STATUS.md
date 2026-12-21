@@ -389,6 +389,11 @@
   organization, or as another partner, apart under its domain, and gives the
   date with its year. End to end, the lab server without its CA is a
   certificate failure.
+  The window's page: a text typed for one person is never another's, one that
+  was not sent comes back to where it was typed, in order and before what was
+  typed since, the reason stays with that person, a removed app keeps none of
+  it, a refused message says why itself while what left no message is an error
+  of its own, and every element and icon the window names is on its page.
   The vault on disk: a write that cannot finish leaves no temporary copy, and
   one Windows holds up for a moment is tried again; opening the vault deletes
   the temporary copies earlier writes left, and no other file; the key is
