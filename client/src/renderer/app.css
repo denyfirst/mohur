@@ -151,6 +151,8 @@ button.secondary:hover:not(:disabled) { background: var(--side); }
 .messages { flex: 1; overflow-y: auto; margin: 0; padding: 20px 28px 10px; list-style: none; display: flex; flex-direction: column; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--faint) 40%, transparent) transparent; }
 .e2e { align-self: center; display: flex; gap: 8px; align-items: center; max-width: 440px; margin: 4px 0 14px; padding: 8px 14px; font-size: 12.5px; color: var(--soft); text-align: left; background: color-mix(in srgb, var(--card) 70%, transparent); border: 1px solid var(--rule); border-radius: 12px; }
 .e2e .i { width: 16px; height: 16px; color: var(--good); stroke-width: 2; }
+.earlier { align-self: center; margin: 0 0 6px; }
+.earlier button { padding: 5px 14px; font-size: 12.5px; border-radius: 999px; }
 .day { align-self: center; margin: 14px 0 10px; padding: 3px 12px; font-size: 12px; font-weight: 650; color: var(--soft); background: var(--side); border: 1px solid var(--rule); border-radius: 999px; }
 .msg { position: relative; max-width: min(72%, 640px); margin-top: 8px; padding: 8px 12px 6px 14px; border-radius: 18px; overflow-wrap: anywhere; white-space: pre-wrap; box-shadow: var(--shadow); }
 .msg.cont { margin-top: 2px; }

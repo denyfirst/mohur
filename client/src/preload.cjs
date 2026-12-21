@@ -7,7 +7,7 @@ const call = (name, arg) => ipcRenderer.invoke(name, arg).catch((e) => {
 });
 
 contextBridge.exposeInMainWorld('mohur', {
-  state: () => call('state'),
+  state: (view) => call('state', { open: typeof view?.open === 'string' ? view.open : null, count: Number(view?.count) || 0 }),
   previewInvite: (text) => call('preview-invite', String(text)),
   join: (text) => call('join', String(text)),
   askToAdd: (text) => call('ask-to-add', String(text)),

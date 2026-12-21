@@ -193,7 +193,7 @@ its server leaves out of the list is not connected with this organization, or
 does not let this person write to it; anyone else is not on the list now. They
 are named as last confirmed, or by their address once nothing confirms it, as
 after their organization set up its server again. A conversation of notices
-alone, such as a stranger's message that could not be opened, is not listed.
+alone is not listed.
 
 ## Changed keys
 
@@ -372,6 +372,15 @@ while it lasts.
   left, from the day they left. A device known from its message or keys
   alone, which a directory read a little earlier does not have yet, is not
   called removed, but ends after the same time if no directory lists it.
+- **Pins go with the list and with what the app holds.** Each read of the
+  list drops the pins of people it does not name and of whom the app holds
+  nothing: no conversation, session, block, departure, message waiting to be
+  checked and none waiting to go. A list that names them again takes them as
+  new. The people of a partner whose key is not confirmed are left as they
+  were. So a partner naming new people at every read grows no vault. A
+  change in the directory is read no sooner than 30 seconds after the last
+  read, as a partner can change its own every 10 seconds and each read checks
+  every certificate in it.
 - **Every device gets each message.** The app encrypts a message for every
   device of the recipient, and a copy, naming the recipient, for each of the
   sender's other devices, and sends them in one request. A copy shows there
@@ -662,6 +671,28 @@ copied it, and a saved file stays where it was saved.
   message came: an earlier time is taken as that day, a later one, or none,
   as that moment. So neither a wrong clock nor a made-up time keeps a
   conversation at the top of the list.
+- What a message holds is kept only when it reads as a message: an id of
+  the app's own form, at most 64 characters, and a file whose blob, key, iv,
+  hash and size read as a file's. Text keeps no control characters but tab
+  and line ends, and no lone surrogates, so a message takes in the vault no
+  more than twice what it says. A message that does not read is dropped with
+  a line, and the log says only that: nothing it holds is logged.
+- A sender the app does not know, with no pin, no conversation and no place
+  in the list, is kept only once something they sent is. Otherwise the pin
+  and the session their message made go and no line is left, or a partner's
+  server could make up senders without end, each staying for good.
+- What comes is kept within bounds, so no sender, partner or server can fill
+  a computer or freeze the app. Each day, by UTC, the app keeps at most 1,000
+  messages or 4 MiB from one sender, and 5,000 or 16 MiB from one
+  organization, far more than people write; the rest are opened, so the keys
+  stay in step, and not kept, with one line a day in the conversation, and
+  get no receipt. All messages kept take at most 256 MiB, years of heavy use,
+  counted generously; past that nothing more that comes is kept, a line says
+  so once a day in each conversation, and a bar says so until there is room.
+  The day's counts live in memory: a restart begins the day again, and the
+  256 MiB hold all the same. The window is given the conversation it has open
+  alone, its newest 300 messages, and 300 more each time the person asks for
+  earlier ones, not every conversation each time something changes.
 - Every wait in the app, such as the minute between two reads of the contacts
   or the one before a message is tried again, is measured by a counter no one
   sets, so a clock put back keeps nothing waiting.

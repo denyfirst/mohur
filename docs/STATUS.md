@@ -334,7 +334,7 @@
   connected again only someone not chosen stays apart; a partner that set up
   its server again without someone keeps the conversation under the address;
   a colleague whose departure was missed stays to be read; a stranger's
-  message that could not be opened adds no one to the list.
+  message that could not be opened leaves nothing, no line, pin or session.
   Partner keys in the app, without servers, with real keys: a key the app
   holds is not looked up again, so a spoofed DNS answer changes nothing and
   messages go on; a partner never seen is taken only when its DNS record
@@ -347,6 +347,24 @@
   with a line; at most 500 wait, of 4 MiB in all, for 30 days, each one
   past them dropped with a line; and a list with odd partners, or one named
   twice, takes the first that reads as one.
+  Floods without servers, with real keys: 40 made-up senders certified by
+  their organization, whose messages do not open, leave no pin, session or
+  conversation and cost one read of the list; a stranger is kept once
+  something they sent is, not for a receipt or a message that does not read,
+  and stays once the list names them; a message that does not read, as JSON
+  or as a message, with an id of 190,000 characters or one not of the app's
+  form, is dropped with a line and logged as that alone; a file whose blob,
+  key, iv, hash or size does not read as one is dropped; text loses control
+  characters but tab and line ends, and lone surrogates, in a copy from
+  another computer too; one sender has 1,000 messages or 4 MiB kept a day and
+  one organization 16 MiB, the rest opened and not kept with one line, and
+  the next day's kept again; past 256 MiB nothing more is kept, with a line
+  and a bar, until there is room; pins of people no longer listed go unless
+  the app holds a conversation, session, block, departure or message waiting
+  for them, and those of a partner held stay; a list naming 200 new people
+  at each read keeps 200 pins; the window gets the open conversation alone,
+  its newest 300 messages; and a directory changing every second is read
+  once in 30 seconds.
   Files without servers: a file going up or coming down holds up no message
   and nothing queued; someone blocked before is not uploaded to, someone
   blocked while it went up gets no message, an app that set its

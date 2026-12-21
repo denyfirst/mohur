@@ -7,6 +7,16 @@ const $ = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
 let snap = { joined: false };
 let current = null;
+// How many of the open conversation's newest messages are shown: earlier
+// ones come SHOWN more at a time, as the person asks. The window gets that
+// conversation alone.
+const SHOWN = 300;
+let shown = SHOWN;
+// Each refresh asks for the conversation open then; an answer that comes
+// after a later one is left, and earlier messages that come in are not
+// animated as new.
+let asked = 0;
+let quiet = false;
 let checked = null;
 // A file the person picked and has not sent yet: what the main process
 // showed of it, and for whom.
@@ -124,7 +134,10 @@ function times(msg) {
 }
 
 async function refresh() {
-  snap = await m.state();
+  const n = ++asked;
+  const now = await m.state({ open: current, count: shown });
+  if (n !== asked) return;
+  snap = now;
   delete document.body.dataset.loading;
   $('join').hidden = snap.joined;
   $('app').hidden = !snap.joined;
@@ -160,6 +173,7 @@ async function refresh() {
   $('status').toggleAttribute('data-removed', removed);
   $('status-text').textContent = removed ? 'Removed' : unknown ? 'Not known' : outdated ? 'Update needed' : snap.online ? 'Connected' : 'Connecting…';
   $('update-bar').hidden = !outdated || removed || unknown;
+  $('full-bar').hidden = !snap.full || removed || unknown;
   $('update-text').textContent = snap.outdated || '';
   $('removed-bar').hidden = !removed && !unknown;
   $('removed-text').textContent = snap.held
@@ -218,10 +232,9 @@ function drawPeople() {
       b.addEventListener('click', () => {
         if (pending && pending.to !== p.address) dropPending();
         current = p.address;
+        shown = SHOWN;
         drawPeople();
-        drawConversation(true);
-        markSeen();
-        $('text').focus();
+        refresh().then(() => { markSeen(); $('text').focus(); }).catch(() => {});
       });
       list.append(b);
     }
@@ -296,6 +309,11 @@ function drawConversation(scroll) {
   const kept = snap.retention ? ` ${snap.me.org} deletes messages on this computer after ${snap.retention === 365 ? 'a year' : snap.retention + ' days'}.` : '';
   box.replaceChildren(el('li', { class: 'e2e' }, icon('i-lock'),
     `Encrypted end to end. Only you and ${p.name} can read these messages; no server can.${kept}`));
+  if (snap.earlier > 0) {
+    const more = el('button', { type: 'button', class: 'secondary' }, 'Show earlier messages');
+    more.addEventListener('click', showEarlier);
+    box.append(el('li', { class: 'earlier' }, more));
+  }
   const list = snap.convs[p.address] || [];
   // When the newest message is one's own and was read, it says when.
   const newest = list.findLast((x) => x.dir !== 'system');
@@ -308,7 +326,7 @@ function drawConversation(scroll) {
     let cls = 'msg ' + msg.dir;
     if (together(list[i - 1], msg)) cls += ' cont';
     if (together(msg, list[i + 1])) cls += ' more';
-    if (!opened && !drawn.has(msg.id)) cls += ' new';
+    if (!opened && !quiet && !drawn.has(msg.id)) cls += ' new';
     drawn.add(msg.id);
     let body;
     if (msg.kind === 'file') {
@@ -339,6 +357,17 @@ function drawConversation(scroll) {
     if (msg === seen) box.append(el('li', { class: 'seen' }, `Read ${when(msg.readAt, Date.now())}`));
   });
   if (scroll || atBottom || opened) box.scrollTop = box.scrollHeight;
+}
+
+// showEarlier shows SHOWN more of the open conversation's older messages,
+// keeping in place the one the person was looking at.
+async function showEarlier() {
+  const box = $('messages');
+  const fromBottom = box.scrollHeight - box.scrollTop;
+  shown += SHOWN;
+  quiet = true;
+  try { await refresh(); } finally { quiet = false; }
+  box.scrollTop = box.scrollHeight - fromBottom;
 }
 
 // ── A picked file, waiting for Send or Cancel ──
@@ -840,7 +869,7 @@ function wire() {
   $('join-again').addEventListener('click', () => {
     $('again-kept').textContent = snap.held
       ? `Your conversations stay hidden on this computer until ${longDay(snap.held)}, and come back once you have joined ${snap.me.org} again. Your admin gives you a new invite, or another of your computers shows a code.`
-      : Object.values(snap.convs).some((c) => c.length)
+      : snap.talked
         ? `Your conversations stay on this computer, set aside until you have joined ${snap.me.org} again. Messages still waiting to go out are not sent.`
         : 'No conversations are left on this computer to bring back.';
     $('again-dialog').showModal();

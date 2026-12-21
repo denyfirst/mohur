@@ -47,13 +47,15 @@ test('a colleague no longer listed, whose departure this app missed, stays liste
   assert.equal(s.A.e.vault.data.orgs['alpha.example'].off, true);
 });
 
-test('a conversation of notices alone, such as a stranger\'s message that could not be opened, is not listed', async () => {
+test('a stranger\'s message that could not be opened leaves nothing, and a conversation of notices alone is not listed', async () => {
   const s = world();
   await s.A.e.syncContacts();
   const murad = 'murad@alpha.example';
   s.box[`${aylin}.1`].push({ id: crypto.randomUUID(), from: murad, fromDevice: 1, fromCert: null, type: 2, body: 'AA' });
   await s.A.e.pollOnce();
-  assert.deepEqual(s.A.texts(murad), [DROPPED]);
+  assert.deepEqual([s.A.texts(murad), Object.hasOwn(s.A.e.vault.data.convs, murad)], [[], false]);
+  assert.match(s.A.logged.at(-1), /^a message from murad@alpha\.example could not be opened: /);
+  s.A.e.vault.data.convs[murad] = [{ id: 'Y'.repeat(22), dir: 'system', kind: 'notice', text: DROPPED, at: s.now, received: s.now }];
   assert.equal(row(s, murad), null);
   // Nor is one under a name that is no address, as an odd vault may hold.
   s.A.e.vault.data.convs['not an address'] = [{ id: 'X'.repeat(22), dir: 'in', kind: 'text', text: 'x', at: s.now, received: s.now }];
