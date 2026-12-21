@@ -381,6 +381,19 @@
   organization, or as another partner, apart under its domain, and gives the
   date with its year. End to end, the lab server without its CA is a
   certificate failure.
+  The vault on disk: a write that cannot finish leaves no temporary copy, and
+  one Windows holds up for a moment is tried again; opening the vault deletes
+  the temporary copies earlier writes left, and no other file; the key is
+  made once, sealed, and sealed again when the system asks; a new key leaves
+  no copy from before that opens, and a stop before or after the vault was
+  written under it leaves it opening with one of the two, with a half-written
+  or unused new key dropped; a new key not yet in place is put there before
+  another is made; one that cannot be made or used leaves the vault under the
+  old key; and removing the vault deletes it, its copies and both keys. An
+  erase, the end of what was held, and joining again are saved under a new
+  key, and a removal without erase keeps the key; a new key that could not
+  be made is made at the next save; and an erase that cannot be written
+  deletes the vault unless something is held to come back.
   Files without servers: a file going up or coming down holds up no message
   and nothing queued; someone blocked before is not uploaded to, someone
   blocked while it went up gets no message, an app that set its

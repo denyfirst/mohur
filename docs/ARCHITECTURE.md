@@ -1217,7 +1217,22 @@ device ids so that more devices can come later without a new protocol.
 - The app keeps one encrypted vault per profile. Its key is protected with the
   operating system's user store (DPAPI on Windows, Keychain on macOS, libsecret
   on Linux) through Electron `safeStorage`. Writes go to a temporary file and
-  are renamed into place.
+  are renamed into place; a rename Windows refuses while a scanner or an
+  indexer has the file open is tried again for about two seconds. A temporary
+  file a write could not finish is deleted then, and any left by a stop is
+  deleted when the vault is next opened, as it holds what the vault held:
+  otherwise it would outlast the organization's retention and an erase.
+- When a removed app erases, when what it held for joining again is deleted
+  after its days, and when it joins again and what it set aside goes, the
+  vault is written under a new key and the old key is deleted, so no copy of
+  the vault from before, wherever one was left, opens again. The
+  new key is written beside the old one first, and takes its place only once
+  the vault is written under it, so after any stop one of the two opens the
+  vault. When an erase cannot be written, a full disk say, and nothing is held
+  to come back, the vault and its keys are deleted instead, which needs no
+  room; the app then starts as a new one.
+- A second start of the app opens nothing: it brings the first one's window to
+  the front and ends, so two apps never write one vault.
 
 ## Backups
 
