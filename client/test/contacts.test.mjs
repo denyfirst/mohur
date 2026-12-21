@@ -459,7 +459,7 @@ test('what the app refuses in the contacts still stops the round', { timeout: 20
   assert.equal(asked['/api/v1/inbox'] || 0, 0);
   assert.equal(flushes, 0);
   assert.equal(e.online, false);
-  assert.match(logged[0], /^connection problem: Your organization's key changed\. Ask your admin\.$/);
+  assert.match(logged[0], /^connection problem \(key, next try in 15 s\): Your organization's key changed\. Ask your admin\.$/);
 });
 
 // C41: an approval or removal the server made was shown as failed when only

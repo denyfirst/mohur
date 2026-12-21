@@ -208,11 +208,16 @@ function createWindow() {
     },
   });
   win.once('ready-to-show', () => win.show());
-  // Coming to the front reads the list again if it is not fresh, and stops
-  // the taskbar flashing that a new message started.
+  // Coming to the front reads the list again if it is not fresh, tries to
+  // connect again at once after a refusal or a certificate problem, as the
+  // person may have just set it right, and stops the taskbar flashing that a
+  // new message started.
   win.on('focus', () => {
     win.flashFrame(false);
-    if (engine && engine.joined) engine.refreshIfStale().catch(() => {});
+    if (engine && engine.joined) {
+      engine.retryNow();
+      engine.refreshIfStale().catch(() => {});
+    }
   });
   // The page puts the unread count in its title, "(2) Mohur"; a higher count
   // while the window is in the background flashes it in the taskbar.

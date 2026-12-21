@@ -1,6 +1,8 @@
 // The Mohur window. It draws what the engine reports and asks it to act; it
 // has no keys and no network. Every text from elsewhere is set as text.
 import { fileKind } from './filetypes.mjs';
+import { groupPeople } from './people.mjs';
+import { TROUBLE, troubleText, clockText } from './status.mjs';
 
 const m = window.mohur;
 const $ = (id) => document.getElementById(id);
@@ -168,10 +170,17 @@ async function refresh() {
   // An app its server does not know says so and offers to join again; it
   // keeps asking, as the server may know it again.
   const unknown = Boolean(snap.unknown) && !removed;
+  // What keeps this computer from its server, other than the network.
+  const trouble = !removed && !unknown && !outdated && !snap.online && snap.trouble && Object.hasOwn(TROUBLE, snap.trouble.kind) ? snap.trouble : null;
   $('status').toggleAttribute('data-online', snap.online && !outdated && !removed && !unknown);
-  $('status').toggleAttribute('data-outdated', (outdated || unknown) && !removed);
+  $('status').toggleAttribute('data-outdated', (outdated || unknown || Boolean(trouble)) && !removed);
   $('status').toggleAttribute('data-removed', removed);
-  $('status-text').textContent = removed ? 'Removed' : unknown ? 'Not known' : outdated ? 'Update needed' : snap.online ? 'Connected' : 'Connecting…';
+  $('status-text').textContent = removed ? 'Removed' : unknown ? 'Not known' : outdated ? 'Update needed' : snap.online ? 'Connected' : trouble ? TROUBLE[trouble.kind] : 'Connecting…';
+  $('trouble-bar').hidden = !trouble;
+  $('trouble-text').textContent = trouble ? troubleText(trouble) : '';
+  const off = !removed && !unknown && Number.isFinite(snap.clockOff) ? snap.clockOff : 0;
+  $('clock-bar').hidden = !off;
+  $('clock-text').textContent = off ? clockText(off) : '';
   $('update-bar').hidden = !outdated || removed || unknown;
   $('full-bar').hidden = !snap.full || removed || unknown;
   $('update-text').textContent = snap.outdated || '';
@@ -203,18 +212,12 @@ function drawPeople() {
   const list = $('people');
   list.replaceChildren();
   const people = snap.people.filter((p) => !q || p.name.toLowerCase().includes(q) || p.address.includes(q) || p.org.toLowerCase().includes(q));
-  const groups = new Map();
-  for (const p of people.sort((a, b) => (b.lastAt - a.lastAt) || a.name.localeCompare(b.name))) {
-    const key = p.own ? snap.me.org : p.org;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(p);
-  }
-  const order = [...groups.keys()].sort((a, b) => (a === snap.me.org) - (b === snap.me.org) || a.localeCompare(b));
-  for (const g of order) {
-    const own = g === snap.me.org;
-    const items = groups.get(g);
-    list.append(el('p', { class: 'group', title: own ? 'Your colleagues' : 'A partner, verified by its domain' },
-      own ? null : icon('i-verified'), g, el('span', { class: 'count' }, String(items.length))));
+  // By domain, never by name (S36).
+  const order = groupPeople(people.sort((a, b) => (b.lastAt - a.lastAt) || a.name.localeCompare(b.name)), snap.me.org);
+  for (const { name, domain, items } of order) {
+    const own = domain === null;
+    list.append(el('p', { class: 'group', title: own ? 'Your colleagues' : `A partner, verified by its domain, ${domain}` },
+      own ? null : icon('i-verified'), name, own ? null : el('span', { class: 'domain' }, domain), el('span', { class: 'count' }, String(items.length))));
     for (const p of items) {
       const preview = el('span', { class: 'preview' }, p.lastOut ? el('span', { class: 'you' }, 'You: ') : null, p.last || p.address);
       const b = el('button', { type: 'button', class: 'person', 'aria-current': String(p.address === current) },

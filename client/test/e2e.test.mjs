@@ -10,7 +10,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as Signal from '@signalapp/libsignal-client';
-import { Engine } from '../src/core/engine.mjs';
+import { Engine, troubleOf } from '../src/core/engine.mjs';
 import { HttpError, Net, Unreachable } from '../src/core/net.mjs';
 import { b64, unb64 } from '../src/core/proto.mjs';
 import { Vault } from '../src/core/vault.mjs';
@@ -1048,4 +1048,12 @@ test('a partner between devices stays readable, and can be written to again once
   await next.syncContacts(true);
   while (await next.pollOnce() > 0) { /* drain */ }
   assert.deepEqual(texts(next, 'aylin@alpha.e2e.test'), ['Welcome back.']);
+});
+
+// C101: an app that does not trust its server's certificate says so, and
+// does not wait for it as for the network.
+test('a server certificate this computer does not trust is told apart from the network', async () => {
+  const bare = new Net({ resolver: lab.resolver });
+  await assert.rejects(bare.request('POST', aylin.url('/api/v1/session/challenge'), { body: {} }),
+    (e) => e instanceof Unreachable && e.code !== '' && troubleOf(e).kind === 'certificate');
 });

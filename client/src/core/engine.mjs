@@ -67,6 +67,9 @@ const RETRY_MOST = 10 * 60000;
 // is kept 5 minutes for a read that comes after the lookup.
 const SYNC_EVERY = 60000;
 const SYNC_AGAIN = 15000;
+// CLOCK_OFF is how far this computer's clock may be from its server's before
+// the window says so: five minutes, as Kerberos allows.
+const CLOCK_OFF = 5 * 60000;
 const DNS_KEEP = 5 * 60000;
 // What a message the app was sending when it quit, from before the outbox
 // kept such messages, says.
@@ -158,6 +161,26 @@ class TooLate extends Error {}
 // Unchecked is a message whose sender this app cannot check now, which waits
 // until it can.
 class Unchecked extends Error {}
+
+// KeyChanged is our own server giving a key for our organization other than
+// the one this computer joined with: nothing is read or sent until that is
+// seen to.
+class KeyChanged extends Error {}
+
+// troubleOf says what stopped a round of the loop, as the window tells it
+// (C101): the network, or the server busy, which passes by itself; a refusal
+// from our own server, with its words; our organization's key changed; the
+// server's certificate not valid on this computer's date; or a certificate
+// this computer does not trust.
+const DATE_CODES = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID']);
+const CERT_CODES = /^(ERR_TLS_CERT_ALTNAME_INVALID|HOSTNAME_MISMATCH|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_GET_ISSUER_CERT(_LOCALLY)?|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_DECRYPT_CERT_SIGNATURE|UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY|CERT_[A-Z_]+|INVALID_CA|INVALID_PURPOSE|PATH_LENGTH_EXCEEDED)$/;
+export function troubleOf(e) {
+  if (e instanceof KeyChanged) return { kind: 'key' };
+  if (e instanceof Unreachable && DATE_CODES.has(e.code)) return { kind: 'date' };
+  if (e instanceof Unreachable && CERT_CODES.test(e.code)) return { kind: 'certificate' };
+  if (e instanceof HttpError && e.status >= 400 && e.status < 500 && ![408, 425, 429].includes(e.status)) return { kind: 'refused', text: String(e.message).slice(0, 300) };
+  return { kind: 'network' };
+}
 
 // dnsWhy tells a lookup that failed apart as servers do: only DNS saying the
 // name, or a TXT record under it, does not exist is no record; a timeout, a
@@ -449,8 +472,29 @@ export class Engine extends EventEmitter {
   // computer's, or it could date what people write and keep old keys alive.
 
   #heard = (t) => {
-    if (this.joined) this.vault.data.time = heard(t, this.clock());
+    if (!this.joined) return;
+    this.vault.data.time = heard(t, this.clock());
+    // The window hears of a clock that moved by CLOCK_OFF since it last
+    // heard, as one that comes to be off, or is set right, does; not of
+    // every answer.
+    const off = this.#clockOff();
+    if (Math.abs(off - this.#clockTold) >= CLOCK_OFF) {
+      this.#clockTold = off;
+      this.changed();
+    }
   };
+
+  // #clockOff is how far this computer's clock was ahead of its server's, or
+  // behind it when below 0, at the server's last answer: the times on
+  // messages follow this computer's clock, so the window says so when it is
+  // CLOCK_OFF or more. 0 otherwise.
+  #clockOff() {
+    const t = this.vault.data && this.vault.data.time;
+    const off = t && Number.isFinite(t.clock) && Number.isFinite(t.at) ? t.clock - t.at : 0;
+    return Math.abs(off) >= CLOCK_OFF ? off : 0;
+  }
+
+  #clockTold = 0;
 
   #bothClocks() {
     const now = this.clock();
@@ -1302,7 +1346,7 @@ export class Engine extends EventEmitter {
     this.#contactsApplied = n;
     const d = this.vault.data;
     const mine = Array.isArray(res.orgs) && res.orgs.find((o) => o && o.domain === this.me.domain);
-    if (mine && mine.key !== this.me.orgKey) throw new Error('Your organization\'s key changed. Ask your admin.');
+    if (mine && mine.key !== this.me.orgKey) throw new KeyChanged('Your organization\'s key changed. Ask your admin.');
     const was = this.#unconfirmed;
     this.#unconfirmed = new Map();
     for (const o of this.#partnersIn(res)) {
@@ -2440,6 +2484,9 @@ export class Engine extends EventEmitter {
     await this.serial(() => this.#unsent()).catch((e) => this.log('messages being sent stay as they are: ' + e.message));
     this.running = true;
     this.online = false;
+    // A new start knows of no trouble yet.
+    this.#trouble = null;
+    this.#fails = 0;
     // A loop stopped while it waits ends then, even if a newer one runs.
     const round = ++this.#round;
     const loop = async () => {
@@ -2462,7 +2509,9 @@ export class Engine extends EventEmitter {
               // Mail still goes and comes while the contacts cannot be read:
               // a partner, or the server, too slow to list them holds up no
               // message. What the app refuses to take stops the round.
-              if (!(e instanceof HttpError) && !(e instanceof Unreachable)) throw e;
+              // A round that could not sign in ends here: the keys and the
+              // mail would only ask again (C101).
+              if (!this.token || (!(e instanceof HttpError) && !(e instanceof Unreachable))) throw e;
               syncAt = syncAfter = this.ticks() + SYNC_AGAIN;
               this.log('contacts not read: ' + e.message);
             }
@@ -2481,14 +2530,32 @@ export class Engine extends EventEmitter {
           // known here first.
           await this.passBlocks().catch((e) => this.log('blocks not passed on: ' + e.message));
           await this.flushOutbox();
-          if (!this.online) { this.online = true; this.changed(); }
+          if (!this.online) {
+            this.online = true;
+            this.#fails = 0;
+            this.changed();
+          }
           await this.pollOnce(true);
         } catch (e) {
-          if (this.online) { this.online = false; this.changed(); }
-          this.log('connection problem: ' + e.message);
-          // An app the server is too old for, or that it does not know, asks
-          // again only now and then.
-          await new Promise((r) => setTimeout(r, this.outdated || (this.vault.data && this.vault.data.unknown) ? 60000 : 5000));
+          // The window says what stopped the round (C101). The network, or
+          // the server busy, is tried again soon. What does not pass by
+          // itself, such as a refusal or a wrong date, is tried less and less
+          // often, and at once when the window comes to the front, as the
+          // person may have just set it right. An app the server is too old
+          // for, or that it does not know, asks again only now and then.
+          const trouble = troubleOf(e);
+          const network = trouble.kind === 'network';
+          this.#fails = network ? 0 : this.#fails + 1;
+          const wait = this.outdated || (this.vault.data && this.vault.data.unknown) ? 60000
+            : network ? Engine.RETRY_NETWORK : Math.min(Engine.RETRY_MOST, Engine.RETRY_FIRST * 2 ** Math.min(this.#fails - 1, 20));
+          const was = this.#trouble;
+          this.#trouble = trouble.kind === 'date' ? { ...trouble, date: this.clock() } : trouble;
+          if (this.online || !was || was.kind !== trouble.kind || was.text !== trouble.text) {
+            this.online = false;
+            this.changed();
+          }
+          this.log(`connection problem (${trouble.kind}, next try in ${Math.round(wait / 1000)} s): ${e.message}`);
+          await this.#pause(wait, !network);
         }
       }
     };
@@ -2496,6 +2563,34 @@ export class Engine extends EventEmitter {
   }
 
   #round = 0;
+  // #trouble is what stopped the last round, and #fails how many rounds in a
+  // row something that does not pass by itself did.
+  #trouble = null;
+  #fails = 0;
+  // #waiting is the wait between two rounds, while the loop waits.
+  #waiting = null;
+
+  // #pause waits ms between two rounds. stop() ends the wait, and so does
+  // retryNow() when early is set.
+  #pause(ms, early) {
+    let mine;
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      mine = { early, since: this.ticks(), end: () => { clearTimeout(timer); resolve(); } };
+      this.#waiting = mine;
+    }).finally(() => {
+      if (this.#waiting === mine) this.#waiting = null;
+    });
+  }
+
+  // retryNow ends the wait after a failure that does not pass by itself, as
+  // the window comes to the front, once RETRY_WAKE has passed since it.
+  retryNow() {
+    const w = this.#waiting;
+    if (!w || !w.early || this.ticks() - w.since < Engine.RETRY_WAKE) return false;
+    w.end();
+    return true;
+  }
 
   // #unsent settles messages still 'sending' as the app starts: one whose
   // payload is in the outbox waits there, and one from before the outbox
@@ -2527,10 +2622,21 @@ export class Engine extends EventEmitter {
   // and one for a change in the directory. Tests shorten it.
   static DIRECTORY_GAP = 30000;
 
+  // Engine.RETRY_* are the waits between rounds after a failure (C101): the
+  // network, or the server busy, is tried again after RETRY_NETWORK; what
+  // does not pass by itself after RETRY_FIRST, then twice as long each time,
+  // up to RETRY_MOST, and at once when the window comes to the front, at
+  // most every RETRY_WAKE. Tests shorten them.
+  static RETRY_NETWORK = 5000;
+  static RETRY_FIRST = 15000;
+  static RETRY_MOST = 5 * 60000;
+  static RETRY_WAKE = 10000;
+
   // stop ends the loop. What is being sent now may end first, for at most
   // STOP_WAIT; what it cuts off stays in the outbox.
   async stop() {
     this.running = false;
+    if (this.#waiting) this.#waiting.end();
     clearInterval(this.pruner);
     this.pruner = null;
     let timer;
@@ -2801,8 +2907,7 @@ export class Engine extends EventEmitter {
     // lets this person write to, or anyone at a partner no longer connected.
     // Their name is the one last confirmed, or their address once nothing
     // confirms it, as after their organization set up its server again. A
-    // conversation of notices alone, such as a stranger's message that could
-    // not be opened, stays out.
+    // conversation of notices alone stays out.
     const listed = new Set(d.people.map((p) => p.address));
     const talked = (a) => !listed.has(a) && Array.isArray(d.convs[a]) && d.convs[a].length > 0;
     const gone = Object.entries(d.left || {}).filter(([a]) => talked(a))
@@ -2844,6 +2949,9 @@ export class Engine extends EventEmitter {
     }
     return {
       joined: true, online: Boolean(this.online), outdated: this.outdated, removed: d.removed ? d.removed.text : '',
+      // What stopped the last round, while the app is not connected, and how
+      // far this computer's clock is from its server's (C101).
+      trouble: !this.online && this.#trouble ? { ...this.#trouble } : null, clockOff: this.#clockOff(),
       // Until when conversations another of the person's computers made this
       // one hide are held; zero when none are.
       held: d.removed && d.held && !emptied(d) ? d.held.until : 0,

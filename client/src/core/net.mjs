@@ -16,8 +16,14 @@ export class HttpError extends Error {
 
 // Unreachable is a request that got no answer: the network, the name, the
 // connection or its certificate failed, or the server took too long. It
-// carries the reason in its message.
-export class Unreachable extends Error {}
+// carries the reason in its message, and Node's code for it, such as
+// CERT_HAS_EXPIRED, when there is one.
+export class Unreachable extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = typeof code === 'string' ? code : '';
+  }
+}
 
 export class Net {
   constructor({ resolver, extraCA } = {}) {
@@ -93,10 +99,10 @@ export class Net {
           if (raw) return resolve(buf);
           try { resolve(JSON.parse(buf.toString('utf8'))); } catch (e) { reject(e); }
         });
-        res.on('error', (e) => reject(new Unreachable(e.message)));
+        res.on('error', (e) => reject(new Unreachable(e.message, e.code)));
       });
       req.on('timeout', () => req.destroy(new Error('request timed out')));
-      req.on('error', (e) => reject(new Unreachable(e.message)));
+      req.on('error', (e) => reject(new Unreachable(e.message, e.code)));
       if (data) req.write(data);
       req.end();
     });
