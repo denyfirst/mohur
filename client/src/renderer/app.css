@@ -181,7 +181,8 @@ button.secondary:hover:not(:disabled) { background: var(--side); }
 .file-about { flex: 1; min-width: 0; }
 .file strong { display: block; font-weight: 650; overflow-wrap: anywhere; }
 .file .size { display: block; font-size: 12px; color: var(--soft); }
-.file-warn, .file-gone { display: block; margin-top: 2px; font-size: 12px; font-weight: 600; }
+.file-warn, .file-gone, .file-note { display: block; margin-top: 2px; font-size: 12px; font-weight: 600; }
+.file-note { color: var(--soft); font-weight: 400; }
 .file-warn { color: var(--warn); }
 .file-gone { color: var(--faint); }
 .file button { min-height: 32px; padding: 0 12px; font-size: 13px; }

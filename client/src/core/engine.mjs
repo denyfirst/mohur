@@ -10,7 +10,7 @@ import { domainToASCII } from 'node:url';
 import * as Signal from '@signalapp/libsignal-client';
 import { b64, unb64, sign, ContextSession, ContextLink, ContextRemove, readTXT, TXTError, checkOrgDoc, checkCert, checkDeparture, day, parseAddress, domainOK, linkNumber, MAX_DEVICE_ID } from './proto.mjs';
 import { HttpError, Unreachable } from './net.mjs';
-import { cleanFileName } from './files.mjs';
+import { actsAlone, canRun, cleanFileName, cutName, MAX_NAME } from './files.mjs';
 import { applyReceipt, batches, within, MAX_IDS } from './receipts.mjs';
 import { DAY, heard, passed } from './time.mjs';
 
@@ -1859,7 +1859,7 @@ export class Engine extends EventEmitter {
     const sha256 = b64(crypto.createHash('sha256').update(sealed).digest());
     const { id: blob } = await this.api('POST', '/api/v1/blobs?to=' + encodeURIComponent(to), { body: sealed, timeout: 10 * 60000 });
     if (typeof blob !== 'string' || !ID.test(blob)) throw new Error('Your server did not take the file.');
-    const file = { blob, name: String(name).slice(0, 255), type: String(type || 'application/octet-stream').slice(0, 127), size: data.length, key: b64(key), iv: b64(iv), sha256 };
+    const file = { blob, name: cutName(String(name), MAX_NAME), type: String(type || 'application/octet-stream').slice(0, 127), size: data.length, key: b64(key), iv: b64(iv), sha256 };
     return this.serial(async () => {
       // During the upload this app may have set its conversations aside to
       // join again, or the person may have been blocked or left.
@@ -1880,6 +1880,14 @@ export class Engine extends EventEmitter {
       await this.#settle(msg, this.#sendPayload(to, { v: 1, kind: 'file', id: msg.id, file, at: msg.at }, [blob]));
       return msg.id;
     });
+  }
+
+  // #shownFile is what the window needs of a file: its clean name, and
+  // whether opening it can run a program or change the computer, or Windows
+  // would act on it by itself.
+  #shownFile(m, now) {
+    const name = cleanFileName(m.file.name);
+    return { name, size: m.file.size, type: m.file.type, saveable: this.#saveable(m, now), runs: canRun(name), acts: actsAlone(name) };
   }
 
   // openFile fetches a file, checks it and returns its bytes: a received one
@@ -1995,7 +2003,7 @@ export class Engine extends EventEmitter {
     const bytes = (s, n) => { try { return typeof s === 'string' && s.length <= 64 && unb64(s).length === n; } catch { return false; } };
     if (!f || typeof f !== 'object' || typeof f.blob !== 'string' || !ID.test(f.blob) || !bytes(f.key, 32) || !bytes(f.iv, 12) || !bytes(f.sha256, 32)
       || !Number.isSafeInteger(f.size) || f.size < 0 || f.size > MAX_FILE) return null;
-    return { blob: f.blob, name: cleanText(String(f.name)).slice(0, 255), type: cleanText(String(f.type)).slice(0, 127), size: f.size, key: f.key, iv: f.iv, sha256: f.sha256 };
+    return { blob: f.blob, name: cutName(cleanText(String(f.name)), MAX_NAME), type: cleanText(String(f.type)).slice(0, 127), size: f.size, key: f.key, iv: f.iv, sha256: f.sha256 };
   }
 
   // #fromOwn takes what another of this person's devices passed on, each
@@ -2997,7 +3005,7 @@ export class Engine extends EventEmitter {
       const list = all.slice(earlier);
       convs[a] = list.map((m) => ({ id: m.id, dir: m.dir, kind: m.kind, text: m.text, at: m.at, status: m.status, deliveredAt: m.deliveredAt, readAt: m.readAt,
         reason: m.status === 'failed' && typeof m.reason === 'string' ? m.reason : undefined, gone: m.gone === true || undefined,
-        file: m.file ? { name: cleanFileName(m.file.name), size: m.file.size, type: m.file.type, saveable: this.#saveable(m, now) } : undefined }));
+        file: m.file ? this.#shownFile(m, now) : undefined }));
     }
     return {
       joined: true, online: Boolean(this.online), outdated: this.outdated, removed: d.removed ? d.removed.text : '',

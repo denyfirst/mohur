@@ -9,10 +9,11 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dropReports, Reopener } from './core/crashes.mjs';
 import { Engine } from './core/engine.mjs';
-import { cleanFileName } from './core/files.mjs';
+import { canRun, cleanFileName, nameToSave } from './core/files.mjs';
 import { Net } from './core/net.mjs';
 import { Picked } from './core/picked.mjs';
 import { parsePolicy, POLICIES } from './core/policy.mjs';
+import { saveFile } from './core/saving.mjs';
 import { KeyFile, Vault } from './core/vault.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -230,11 +231,15 @@ function wire() {
   });
   handle('save-file', async ({ address, id } = {}) => {
     const f = await engine.openFile(str(address, 300), str(id, 64));
-    const target = await dialog.showSaveDialog(win, { title: 'Save file', defaultPath: path.join(app.getPath('downloads'), path.basename(f.name)) });
-    if (target.canceled || !target.filePath) return false;
-    await fs.writeFile(target.filePath, f.data);
-    shell.showItemInFolder(target.filePath);
-    return true;
+    const downloads = app.getPath('downloads');
+    const target = await dialog.showSaveDialog(win, { title: 'Save file', defaultPath: path.join(downloads, nameToSave(f.name, downloads)) });
+    if (target.canceled || !target.filePath) return null;
+    const marked = await saveFile(target.filePath, f.data);
+    // What can run a program is not put one double click away.
+    const folder = path.dirname(target.filePath);
+    const opened = !canRun(path.basename(target.filePath));
+    if (opened) shell.showItemInFolder(target.filePath);
+    return { marked, opened, folder: path.basename(folder) || folder };
   });
   handle('refresh', () => engine.syncContacts(true));
   handle('read', (address) => engine.markRead(str(address, 300)));

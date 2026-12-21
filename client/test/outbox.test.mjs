@@ -393,6 +393,10 @@ test('a file goes up outside the queue, so mail comes and goes meanwhile', { tim
   up.open();
   const id = await sending;
   assert.deepEqual([w.msg(nigar, id).kind, w.status(nigar, id), w.sent[nigar]], ['file', 'sent', 1]);
+  // A name too long for Windows is cut before its extension.
+  const long = await w.e.sendFile(nigar, { name: 'p'.repeat(300) + '.pdf', type: '', data });
+  const held = w.e.vault.data.convs[nigar].find((m) => m.id === long).file.name;
+  assert.deepEqual([held.length, held.slice(-5)], [255, 'p.pdf']);
 });
 
 test('what changed while a file went up is checked again before its message goes', { timeout: 20000 }, async () => {

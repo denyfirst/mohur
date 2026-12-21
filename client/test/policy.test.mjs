@@ -93,6 +93,16 @@ test('crash reports stay on this computer and go after a crash of the window, or
   assert.match(main, /app\.on\('child-process-gone', \(\) => dropReports\(crashDir\)\)/);
 });
 
+test('a file is saved marked as a download, and what can run opens no folder', () => {
+  const main = fs.readFileSync(path.join(root, 'client', 'src', 'main.mjs'), 'utf8');
+  const save = main.slice(main.indexOf("handle('save-file'"), main.indexOf("handle('refresh'"));
+  assert.match(save, /defaultPath: path\.join\(downloads, nameToSave\(f\.name, downloads\)\)/);
+  assert.match(save, /if \(target\.canceled \|\| !target\.filePath\) return null;/);
+  assert.match(save, /const marked = await saveFile\(target\.filePath, f\.data\);/);
+  assert.match(save, /const opened = !canRun\(path\.basename\(target\.filePath\)\);\n    if \(opened\) shell\.showItemInFolder/);
+  assert.equal(main.match(/writeFile/g), null, 'main writes no file but through saveFile');
+});
+
 test('anything outside that part of Markdown is refused', () => {
   const ok = '# Title\n\nLast changed 1 January 2027.\n\n';
   for (const bad of [

@@ -769,10 +769,35 @@ copied it, and a saved file stays where it was saved.
   the folder as it starts, every ten minutes and when its organization's time
   for messages gets shorter, and deletes anything in it that is not a copy it
   still offers.
-- File names are shown and saved without control, invisible and direction
-  characters, without the characters Windows reserves, and with Windows'
-  device names and trailing dots made harmless, so "invoice[RLO]fdp.exe"
-  cannot read as a PDF. A program from someone else says so.
+- File names are shown and saved without control, direction and other
+  characters that show as nothing, with each run of blanks as one space,
+  without the characters Windows reserves, and with Windows' device names,
+  `desktop.ini` and trailing dots made harmless. So "invoice[RLO]fdp.exe"
+  cannot read as a PDF, and "invoice.pdf", sixty blanks and ".exe" cannot
+  hide its end. A name longer than the 255 UTF-16 units Windows takes is cut
+  before its extension, where it is sent, where it comes in and where it is
+  saved; the path offered for saving stays under 260, as most programs open
+  no longer one.
+- A file from someone else whose kind can run a program or change the computer
+  when it is opened says so: programs and installers, scripts, settings and
+  shortcuts, remote desktop files, disk images. The list is in
+  `client/src/core/files.mjs`.
+- Windows acts on some kinds before anyone opens them, or never shows their
+  extension: a shortcut's icon is fetched from wherever the file says as soon
+  as its folder is shown, which can hand the person's Windows sign-in to a
+  stranger's server, and "invoice.pdf.pif" shows as "invoice.pdf". Such a file
+  is offered with `.download` at the end of its name, as browsers do.
+- Every file saved is marked as coming from the internet, with a
+  `Zone.Identifier` stream, so SmartScreen asks before running it and Office
+  opens it closed to changes, its macros blocked. One's own sent files too: a
+  file downloaded, sent and saved again must not lose its mark. The mark names
+  no address, as Windows can ask Microsoft about one, which would tell who
+  writes to whom. A drive that takes no mark, such as a FAT stick, gets the
+  file without one, and the window says so.
+- A file is saved under a passing name beside the target, marked first, then
+  written, then renamed: it never stands under its name unmarked or in part,
+  and a file it was to replace stays when saving fails. The folder is opened
+  afterwards, but not for a file that can run.
 - The window draws each file's kind from its name's extension only. It does
   not ask Windows for the file's icon, which would load whatever icon handler
   another program installed for an extension a stranger chose.
