@@ -208,9 +208,15 @@ func Address(s string) (user, domain string, err error) {
 func DisplayName(s string) (string, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" || len([]rune(s)) > 80 || strings.ContainsFunc(s, func(r rune) bool {
-		return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+		return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 || Reorders(r)
 	}) {
 		return "", false
 	}
 	return s, true
+}
+
+// Reorders reports whether r is one of the characters that show the text
+// after them in another order than it was written.
+func Reorders(r rune) bool {
+	return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
 }

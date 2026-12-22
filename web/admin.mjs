@@ -1005,43 +1005,84 @@ function openReports(n) {
   $('rail-reports').textContent = n;
 }
 
+// manyFrom is how many open reports of one person are offered to be handled
+// at once.
+const manyFrom = 3;
+
 async function reports() {
   const mine = newest('reports');
-  const list = await api('reports');
+  const { reports: list, damaged, mostOpen } = await api('reports');
   if (!mine()) return;
-  openReports(list.filter((r) => !r.closed).length);
-  const ul = $('report-list');
-  ul.replaceChildren();
-  $('report-empty').hidden = list.length > 0;
-  for (const r of list) {
+  const open = list.filter((r) => !r.closed);
+  openReports(open.length);
+  drawMany(open, mostOpen);
+  $('report-empty').hidden = list.length > 0 || damaged > 0;
+  $('report-damaged').hidden = damaged === 0;
+  $('report-damaged').textContent = `${damaged === 1 ? 'One report' : damaged + ' reports'} could not be read, as the server's database is damaged there. A daily copy may still have ${damaged === 1 ? 'it' : 'them'}: see Backups on the Server page.`;
+  $('report-list').replaceChildren(...list.map((r) => {
     const about = r.aboutName ? `${r.aboutName} (${r.about})` : r.about;
-    const where = r.aboutHere ? 'one of your people' : r.aboutOrg ? 'at ' + r.aboutOrg : 'at ' + r.about.split('@')[1];
+    const { where, next, page } = standing(r);
     const main = el('div', { class: 'row-main' },
       el('strong', {}, `${r.fromName} reported ${about}`),
       el('span', { class: 'sub' }, `${r.reasonText} · ${where} · ${when(r.at)}`));
     if (r.note) main.append(el('blockquote', { class: 'report-note' }, r.note));
-    main.append(el('span', { class: 'access-line' }, r.aboutHere
-      ? 'You can remove this person on the People page.'
-      : `You can stop your people writing with ${r.aboutOrg || 'this partner'}, or disconnect it, on the Partners page.`));
+    if (r.noteLost) main.append(el('span', { class: 'access-line' }, `${r.fromName} wrote a note, but it can no longer be read.`));
+    if (next) main.append(el('span', { class: 'access-line' }, next));
+    if (r.fromLeft) main.append(el('span', { class: 'access-line' }, `${r.fromName} left on ${shortDay(r.fromLeft)}.`));
     const side = el('div', { class: 'row-side' });
     if (r.closed) {
       side.append(pill('Handled', 'good'));
       main.append(el('span', { class: 'sub' }, `Handled by ${r.closedBy} on ${when(r.closed)}`));
     } else {
       side.append(pill('Open', 'warn'));
-      side.append(el('a', { class: 'button secondary small', href: r.aboutHere ? '/people' : '/partners', 'data-link': '' }, r.aboutHere ? 'People' : 'Partners'));
-      side.append(el('button', { type: 'button', class: 'small', onclick: onRow('reports', r.id, () => closeReport(r)) }, 'Mark handled'));
+      if (page) side.append(el('a', { class: 'button secondary small', href: '/' + page.toLowerCase(), 'data-link': '' }, page));
+      side.append(el('button', { type: 'button', class: 'small', onclick: onRow('reports', r.id, () => closeReports([r])) }, 'Mark handled'));
     }
     const li = el('li', { class: 'row' }, el('span', { class: 'avatar flag', 'aria-hidden': 'true' }), main, side);
     if (r.closed) li.dataset.closed = ''; else li.dataset.attention = '';
-    ul.append(li);
-  }
+    return li;
+  }));
 }
 
-async function closeReport(r) {
-  await api('reports/close', { id: r.id });
+// standing says how the person a report is about stands now, what the admin can
+// do about them, and on which page; nothing where nothing is left to do (C80).
+function standing(r) {
+  const org = r.aboutOrg || r.about.split('@')[1];
+  if (r.stands === 'left') return { where: `left ${r.aboutHere ? '' : org + ' '}on ${shortDay(r.aboutLeft)}`, next: `${r.aboutName} can no longer write to anyone.` };
+  if (r.stands === 'ended') return { where: 'at ' + org, next: `You are not connected with ${org} now, so no one there can write to your people.` };
+  if (r.aboutHere) {
+    if (r.stands === 'none') return { where: 'no one here has this address' };
+    return { where: 'one of your people', next: 'You can remove this person on the People page.', page: 'People' };
+  }
+  return { where: r.stands === 'none' ? `at ${org}, not on its list of people now` : 'at ' + org,
+    next: `You can stop your people writing with ${org}, or disconnect it, on the Partners page.`, page: 'Partners' };
+}
+
+// drawMany lists those who have several open reports, to be marked handled in
+// one press (S16).
+function drawMany(open, most) {
+  const by = new Map();
+  for (const r of open) by.set(r.from, [...(by.get(r.from) || []), r]);
+  const many = [...by.values()].filter((l) => l.length >= manyFrom).sort((a, b) => b.length - a.length);
+  $('report-many').hidden = many.length === 0;
+  $('report-many').replaceChildren(...many.map((l) => {
+    const { from, fromName: name, fromLeft } = l[0];
+    const sub = fromLeft ? `${name} left on ${shortDay(fromLeft)}.` : l.length >= most ? `That is the most one person can have. ${name} can send more once you have handled some.`
+      : 'You can mark them handled one by one below, or all at once.';
+    return el('li', { class: 'row' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(name)),
+      el('div', { class: 'row-main' }, el('strong', {}, `${name} sent ${l.length === open.length ? `all ${l.length}` : `${l.length} of the ${open.length}`} open reports`), el('span', { class: 'sub' }, sub)),
+      el('div', { class: 'row-side' }, el('button', { type: 'button', class: 'secondary small', onclick: onRow('reports', 'all of ' + from, async () => {
+        if (await confirmAction(`Mark ${l.length} reports handled?`, `These are the open reports from ${name} on this page. They stay here, as handled.`, 'Mark handled', [], 'calm')) await closeReports(l);
+      }) }, `Mark all ${l.length} handled`)));
+  }));
+}
+
+// closeReports marks the reports it is given handled: only what the page
+// showed, so one that came since stays open.
+async function closeReports(list) {
+  const { handled } = await api('reports/close', { ids: list.map((r) => r.id) });
   await reports();
-  notice($('page-reports'), 'Marked handled.');
+  notice($('page-reports'), list.length === 1 ? 'Marked handled.' : `${handled === 1 ? 'One report' : handled + ' reports'} from ${list[0].fromName} marked handled.`);
 }
 
 const stateWords = {
@@ -1281,14 +1322,16 @@ function domain() {
 }
 
 // confirmAction asks before a change, saying what it does; items, when
-// given, list what follows from it.
-function confirmAction(title, text, yes, items = []) {
+// given, list what follows from it. The button is red unless the change is
+// calm: one that takes nothing away.
+function confirmAction(title, text, yes, items = [], kind = 'danger') {
   const d = $('confirm-dialog');
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = text;
   $('confirm-list').replaceChildren(...items.map((t) => el('li', {}, t)));
   $('confirm-list').hidden = items.length === 0;
   $('confirm-yes').textContent = yes;
+  $('confirm-yes').className = kind;
   return new Promise((resolve) => {
     d.onclose = () => resolve(d.returnValue === 'yes');
     d.returnValue = '';

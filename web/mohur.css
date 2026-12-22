@@ -593,7 +593,8 @@ details[open] > summary::before { transform: rotate(45deg) translate(-2px, -1px)
 .pass-on .help { margin: 0; font-size: 13px; }
 .pass-on output { font-family: inherit; font-size: 14px; line-height: 1.5; }
 .code-groups { display: inline-block; margin: 8px 0 4px; padding: 8px 12px; font-family: var(--mono); font-size: 14px; letter-spacing: 0.06em; color: var(--ink); background: var(--well); border: 1px solid var(--rule); border-radius: var(--r-s); }
-.report-note { margin: 10px 0 4px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; color: var(--ink); background: var(--well); border-left: 3px solid color-mix(in srgb, var(--warn) 60%, var(--rule)); border-radius: 0 var(--r-s) var(--r-s) 0; }
+.report-note { margin: 10px 0 4px; padding: 10px 14px; white-space: pre-wrap; tab-size: 20; overflow-wrap: anywhere; font-size: 14px; color: var(--ink); background: var(--well); border-left: 3px solid color-mix(in srgb, var(--warn) 60%, var(--rule)); border-radius: 0 var(--r-s) var(--r-s) 0; }
+#report-many { margin-bottom: 24px; }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 12px; margin: 0; padding: 48px 32px; text-align: center; color: var(--ink-soft); background: color-mix(in srgb, var(--card) 60%, transparent); border: 1.5px dashed var(--rule-strong); border-radius: var(--r-l); }
 .empty .glyph { width: 28px; height: 28px; color: var(--ink-faint); }
 

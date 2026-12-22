@@ -264,7 +264,9 @@
   <main class="page" id="page-reports" hidden>
     <header class="page-head"><p class="eyebrow">Reports</p><h1>Reports</h1><p class="hint">Your people can report someone they talk to from the app. A report holds who sent it, about whom, a reason and their own note. Messages stay encrypted between the two people, so they are never part of a report.</p></header>
     <p class="notice" role="status" data-notice></p>
-    <ul class="rows" id="report-list"></ul>
+    <p class="notice" id="report-damaged" data-kind="warn" hidden></p>
+    <ul class="rows" id="report-many" aria-label="Several open reports from one person" hidden></ul>
+    <ul class="rows" id="report-list" aria-label="Reports"></ul>
     <p class="empty" id="report-empty" hidden><svg class="glyph" aria-hidden="true"><use href="#i-check"/></svg><span>No reports. When someone reports a person from the app, it shows here.</span></p>
   </main>
 

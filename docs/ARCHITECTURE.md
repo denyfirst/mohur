@@ -963,11 +963,35 @@ holds:
 
 A report never holds a message. Messages stay encrypted between the two
 people. The note is sealed at rest with the instance key and is never logged.
-Partners hear nothing of reports. An admin sees open reports on the Reports
-page and marks them handled. The admin can act from the People page (remove
-the person) or the Partners page (choose who writes with that partner, or
-disconnect). A person can send five reports a minute. A server keeps at most
-1,000 open reports, and handled ones go after 90 days.
+Partners hear nothing of reports.
+
+A report is about someone who can write with the person: anyone here who
+joined, also when they left since, or anyone at a connected partner that the
+admin lets this person write with, on the partner's list now or not. A partner
+paused by a changed key counts as connected, as its admin has yet to decide.
+Any other report is refused, with the reason and the way that is left: to tell
+the admin directly.
+
+A note reaches the admin as it was written. Tabs stay, every kind of line end
+becomes a new line, and other control characters and those that would show the
+text in another order are taken out; no one can see them to remove them, so
+they refuse nothing. A note from before that is shown the same way.
+
+An admin sees open reports on the Reports page and marks them handled. The
+page says how both people stand now, and offers the People page (remove the
+person) or the Partners page (choose who writes with that partner, or
+disconnect) while that still helps. A person can send five reports a minute,
+from whatever address, and have 20 open; a server keeps at most 1,000 open. Of
+each person at most 20 count towards that, so not even a pile from before there
+was a limit for each keeps the others out. Three or more open reports of one
+person can be marked handled in one press, which the page asks about first:
+those it showed, so one that came since stays open. When someone leaves, the
+reports they sent stay open and say so: a person who reported harassment and
+then left is not to be missed. Handled reports go after 90 days.
+
+A record in the database that no longer reads costs only itself: the others
+are listed and counted, new ones are taken, and the page and the log say how
+many could not be read. A note that no longer opens costs only the note.
 
 ## What the log says
 

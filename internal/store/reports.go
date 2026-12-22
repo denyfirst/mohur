@@ -14,8 +14,16 @@ import (
 // much waiting for every device a message is for.
 var ErrFull = errors.New("full")
 
-// MaxOpenReports caps open reports, so a person cannot fill the disk.
-const MaxOpenReports = 1000
+// ErrOwnReports means this person has as many open reports as one may have.
+var ErrOwnReports = errors.New("too many open reports from this person")
+
+// MaxOpenReports caps open reports, so they cannot fill the disk, and
+// MaxOpenFrom those of one person, so no one keeps the others from reaching
+// their admin (S16).
+const (
+	MaxOpenReports = 1000
+	MaxOpenFrom    = 20
+)
 
 // ReportKeep is how long a handled report stays on the Reports page.
 const ReportKeep = 90 * 24 * time.Hour
@@ -24,11 +32,13 @@ const ReportKeep = 90 * 24 * time.Hour
 // It holds the reason and the person's own words, never message content:
 // messages stay encrypted between the two people.
 type Report struct {
-	ID       string `json:"id"`
-	From     string `json:"from"`  // username here
-	About    string `json:"about"` // address, here or at a partner
-	Reason   string `json:"reason"`
-	Note     string `json:"-"`
+	ID     string `json:"id"`
+	From   string `json:"from"`  // username here
+	About  string `json:"about"` // address, here or at a partner
+	Reason string `json:"reason"`
+	Note   string `json:"-"`
+	// NoteLost says that there is a note that does not open.
+	NoteLost bool   `json:"-"`
 	At       int64  `json:"at"`
 	Closed   int64  `json:"closed,omitempty"`
 	ClosedBy string `json:"closedBy,omitempty"`
@@ -37,6 +47,22 @@ type Report struct {
 type reportRecord struct {
 	Report
 	Note []byte `json:"note,omitempty"` // sealed
+}
+
+// eachReport runs do for each report as stored, its note still sealed, and
+// counts the records that do not read. One damaged record takes nothing from
+// the others (C75).
+func eachReport(tx *bolt.Tx, do func(reportRecord)) (damaged int) {
+	_ = tx.Bucket(bucketReports).ForEach(func(k, v []byte) error {
+		var rec reportRecord
+		if jsonUnmarshal(v, &rec) != nil || rec.ID != string(k) {
+			damaged++
+		} else {
+			do(rec)
+		}
+		return nil
+	})
+	return damaged
 }
 
 // AddReport stores a new report and returns it with its ID and time.
@@ -49,28 +75,22 @@ func (s *Store) AddReport(r Report) (Report, error) {
 	r.At = s.now().Unix()
 	r.Closed, r.ClosedBy = 0, ""
 	err := s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketReports)
-		open := 0
-		var stale [][]byte
-		if err := b.ForEach(func(k, v []byte) error {
-			var rec reportRecord
-			if err := jsonUnmarshal(v, &rec); err != nil {
-				return err
-			}
-			switch {
-			case rec.Closed == 0:
-				open++
-			case s.now().Sub(time.Unix(rec.Closed, 0)) > ReportKeep:
-				stale = append(stale, append([]byte(nil), k...))
-			}
-			return nil
-		}); err != nil {
+		if err := s.dropHandledReports(tx); err != nil {
 			return err
 		}
-		for _, k := range stale {
-			if err := b.Delete(k); err != nil {
-				return err
+		// Of each person at most MaxOpenFrom count, so what one sent before
+		// there was that limit keeps no one else out either.
+		open, from := 0, map[string]int{}
+		eachReport(tx, func(rec reportRecord) {
+			if rec.Closed != 0 {
+				return
 			}
+			if from[rec.From]++; from[rec.From] <= MaxOpenFrom {
+				open++
+			}
+		})
+		if from[r.From] >= MaxOpenFrom {
+			return ErrOwnReports
 		}
 		if open >= MaxOpenReports {
 			return ErrFull
@@ -84,26 +104,20 @@ func (s *Store) AddReport(r Report) (Report, error) {
 	return r, err
 }
 
-// Reports lists reports, open ones first, newest first within each.
-func (s *Store) Reports() ([]Report, error) {
-	var out []Report
-	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketReports).ForEach(func(_, v []byte) error {
-			var rec reportRecord
-			if err := jsonUnmarshal(v, &rec); err != nil {
-				return err
-			}
+// Reports lists reports, open ones first, newest first within each, and says
+// how many records are damaged and left out. A note that does not open costs
+// only the note.
+func (s *Store) Reports() (out []Report, damaged int, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		damaged = eachReport(tx, func(rec reportRecord) {
 			r := rec.Report
 			if len(rec.Note) > 0 {
 				note, err := s.open("report/"+r.ID, rec.Note)
-				if err != nil {
-					return err
-				}
-				r.Note = string(note)
+				r.Note, r.NoteLost = string(note), err != nil
 			}
 			out = append(out, r)
-			return nil
 		})
+		return nil
 	})
 	sort.Slice(out, func(i, j int) bool {
 		if (out[i].Closed == 0) != (out[j].Closed == 0) {
@@ -111,39 +125,71 @@ func (s *Store) Reports() ([]Report, error) {
 		}
 		return out[i].At > out[j].At
 	})
-	return out, err
+	return out, damaged, err
 }
 
-// CloseReport marks a report handled by admin.
-func (s *Store) CloseReport(id, admin string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
-		rec, err := get[reportRecord](tx, bucketReports, id)
-		if err != nil {
-			return err
-		}
-		if rec.Closed != 0 {
-			return ErrRefused
-		}
-		rec.Closed, rec.ClosedBy = s.now().Unix(), admin
-		return put(tx, bucketReports, id, rec)
+// OpenReports counts the reports no admin has handled yet. It opens no note.
+func (s *Store) OpenReports() (int, error) {
+	n := 0
+	err := s.db.View(func(tx *bolt.Tx) error {
+		eachReport(tx, func(rec reportRecord) {
+			if rec.Closed == 0 {
+				n++
+			}
+		})
+		return nil
 	})
+	return n, err
 }
 
-// dropHandledReports deletes reports handled more than ReportKeep ago, so
-// they go even when no new report arrives. A record that does not read is
-// left for AddReport to refuse, as before.
-func (s *Store) dropHandledReports(tx *bolt.Tx) error {
-	b := tx.Bucket(bucketReports)
-	var stale [][]byte
-	_ = b.ForEach(func(k, v []byte) error {
-		var rec reportRecord
-		if jsonUnmarshal(v, &rec) == nil && rec.Closed != 0 && s.now().Sub(time.Unix(rec.Closed, 0)) > ReportKeep {
-			stale = append(stale, append([]byte(nil), k...))
+// CloseReports marks reports handled by admin, those of ids still open, and
+// returns how many it marked. When none was open it says why: ErrRefused when
+// one was handled before, ErrNotFound when there is none of them.
+func (s *Store) CloseReports(ids []string, admin string) (int, error) {
+	n := 0
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		none := ErrNotFound
+		for _, id := range ids {
+			rec, err := get[reportRecord](tx, bucketReports, id)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if rec.Closed != 0 {
+				none = ErrRefused
+				continue
+			}
+			rec.Closed, rec.ClosedBy = s.now().Unix(), admin
+			if err := put(tx, bucketReports, id, rec); err != nil {
+				return err
+			}
+			n++
+		}
+		if n == 0 {
+			return none
 		}
 		return nil
 	})
-	for _, k := range stale {
-		if err := b.Delete(k); err != nil {
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// dropHandledReports deletes reports handled more than ReportKeep ago: when a
+// new one comes, and with the sweep, so they go even when none does. A
+// damaged record stays, as no one can tell what it was.
+func (s *Store) dropHandledReports(tx *bolt.Tx) error {
+	var stale []string
+	eachReport(tx, func(rec reportRecord) {
+		if rec.Closed != 0 && s.now().Sub(time.Unix(rec.Closed, 0)) > ReportKeep {
+			stale = append(stale, rec.ID)
+		}
+	})
+	for _, id := range stale {
+		if err := tx.Bucket(bucketReports).Delete([]byte(id)); err != nil {
 			return err
 		}
 	}
