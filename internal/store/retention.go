@@ -47,16 +47,29 @@ func retentionIn(tx *bolt.Tx) Retention {
 	return r
 }
 
-// SetRetention records the organization's choice.
-func (s *Store) SetRetention(r Retention) error {
+// SetRetention records the organization's choice, and reports whether it
+// changed. was is the choice the admin saw: when another holds by now,
+// nothing changes (ErrStale), so a shorter time, which deletes messages for
+// good, is never set over a choice that the admin did not see.
+func (s *Store) SetRetention(was, r Retention) (bool, error) {
 	if !r.Valid() {
-		return ErrRefused
+		return false, ErrRefused
 	}
 	b, err := json.Marshal(r)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketMeta).Put(retentionKey, b)
+	changed := false
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		switch retentionIn(tx) {
+		case r:
+			return nil
+		case was:
+			changed = true
+			return tx.Bucket(bucketMeta).Put(retentionKey, b)
+		default:
+			return ErrStale
+		}
 	})
+	return changed && err == nil, err
 }

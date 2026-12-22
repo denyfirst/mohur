@@ -70,7 +70,7 @@ func TestADeclinedOwnerIsRefusedUntilWeConnectToIt(t *testing.T) {
 	a1, a2 := l.start("a1.evil.test"), l.start("a2.evil.test")
 
 	asks(t, a1, alpha, http.StatusOK)
-	alpha.adminCall("partners/remove", map[string]any{"domain": a1.domain}, nil, http.StatusOK)
+	alpha.adminCall("partners/remove", map[string]any{"domain": a1.domain, "state": store.Incoming}, nil, http.StatusOK)
 	if _, err := alpha.st.Connection(a1.domain); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("the declined request stayed: %v", err)
 	}

@@ -542,7 +542,7 @@ func TestRemovingADevice(t *testing.T) {
 	// After aylin leaves, each removed device still hears its own words and
 	// deletes what it holds; the device she left with hears that she left,
 	// and keeps her conversations, as the organization chose.
-	alpha.adminCall("people/remove", map[string]any{"username": "aylin"}, nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "aylin", "erase": false}, nil, 200)
 	for _, d := range []*device{laptop, desk, spare} {
 		if status, a := d.signInAnswer(); status != 410 || !a.Erase || !strings.HasPrefix(a.Error, "This computer was removed") {
 			t.Fatalf("device %d after aylin left: %d %+v", d.id, status, a)

@@ -725,9 +725,16 @@ func (s *Server) peopleInvite(w http.ResponseWriter, r *http.Request, admin stri
 		// Renew is the Created of the invited person whose invite is
 		// renewed; without it, the invite is for someone new.
 		Renew int64 `json:"renew"`
+		// Was are the partners the page showed for a person whose invite is
+		// renewed with a partner list.
+		Was []string `json:"was"`
 	}
-	if readJSON(r, 64<<10, &in) != nil {
+	if readJSON(r, 128<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
+	if in.Renew != 0 && in.Partners != nil && in.Was == nil {
+		fail(w, http.StatusBadRequest, oldPage)
 		return
 	}
 	user := strings.ToLower(strings.TrimSpace(in.Username))
@@ -738,7 +745,7 @@ func (s *Server) peopleInvite(w http.ResponseWriter, r *http.Request, admin stri
 	}
 	partners, ok := s.knownPartners(in.Partners)
 	if !ok {
-		fail(w, http.StatusBadRequest, "Choose partners from your Partners page.")
+		stale(w, http.StatusBadRequest, "Choose partners from your Partners page.")
 		return
 	}
 	// Without a partner list, a renewed invite keeps the person's partners.
@@ -752,7 +759,7 @@ func (s *Server) peopleInvite(w http.ResponseWriter, r *http.Request, admin stri
 	var changed []string
 	var err error
 	if in.Renew != 0 {
-		code, p, changed, err = s.st.RenewInvite(user, name, in.Renew, partners)
+		code, p, changed, err = s.st.RenewInvite(user, name, in.Renew, in.Was, partners)
 	} else {
 		code, p, changed, err = s.st.NewInvite(user, name, partners)
 	}
@@ -774,7 +781,10 @@ func (s *Server) peopleInvite(w http.ResponseWriter, r *http.Request, admin stri
 		fail(w, http.StatusConflict, "This invite was withdrawn or made again meanwhile. Look at the People page again.")
 		return
 	case errors.Is(err, store.ErrPartners):
-		fail(w, http.StatusBadRequest, "Choose partners from your Partners page. No invite was made.")
+		stale(w, http.StatusBadRequest, "Choose partners from your Partners page. No invite was made.")
+		return
+	case errors.Is(err, store.ErrStale):
+		stale(w, http.StatusConflict, "The partners "+p.Name+" can write with were changed on another page meanwhile, so no invite was made.")
 		return
 	case errors.Is(err, store.ErrNoNumbers) && in.Renew != 0:
 		fail(w, http.StatusConflict, noNumbers(p.Name))
@@ -821,32 +831,44 @@ func (s *Server) partnersChanged(domains []string) {
 	}
 }
 
-// peoplePartners sets which partners one person may write with.
+// peoplePartners sets which partners one person may write with, over those
+// the page showed (was) and no others.
 func (s *Server) peoplePartners(w http.ResponseWriter, r *http.Request, admin string) {
 	var in struct {
 		Username string   `json:"username"`
+		Was      []string `json:"was"`
 		Partners []string `json:"partners"`
 	}
-	if readJSON(r, 64<<10, &in) != nil || !proto.Username(in.Username) {
+	if readJSON(r, 128<<10, &in) != nil || !proto.Username(in.Username) {
 		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
+	if in.Was == nil {
+		fail(w, http.StatusBadRequest, oldPage)
 		return
 	}
 	partners, ok := s.knownPartners(in.Partners)
 	if !ok {
-		fail(w, http.StatusBadRequest, "Choose partners from your Partners page.")
+		stale(w, http.StatusBadRequest, "Choose partners from your Partners page.")
 		return
 	}
-	changed, err := s.st.SetPartners(in.Username, partners)
+	changed, err := s.st.SetPartners(in.Username, in.Was, partners)
 	if errors.Is(err, store.ErrNotFound) {
-		fail(w, http.StatusNotFound, "That person is not in your organization.")
+		stale(w, http.StatusNotFound, "That person is not in your organization.")
+		return
+	}
+	if errors.Is(err, store.ErrStale) {
+		stale(w, http.StatusConflict, "This person's partners were changed on another page meanwhile, so nothing was saved.")
 		return
 	}
 	if err != nil {
-		fail(w, http.StatusBadRequest, "Choose partners from your Partners page.")
+		stale(w, http.StatusBadRequest, "Choose partners from your Partners page.")
 		return
 	}
-	s.partnersChanged(changed)
-	s.log.Info("person's partners changed", "admin", admin, "person", in.Username, "partners", len(partners))
+	if len(changed) != 0 {
+		s.partnersChanged(changed)
+		s.log.Info("person's partners changed", "admin", admin, "person", in.Username, "partners", len(partners))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"partners": partners})
 }
 
@@ -877,6 +899,9 @@ func (s *Server) peopleRemove(w http.ResponseWriter, r *http.Request, admin stri
 		// Withdraw says the admin saw an invite never used: someone who
 		// joined meanwhile is then not removed.
 		Withdraw bool `json:"withdraw"`
+		// Erase is what the page said becomes of the person's
+		// conversations.
+		Erase *bool `json:"erase"`
 	}
 	if readJSON(r, 4<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "That person could not be removed.")
@@ -898,7 +923,15 @@ func (s *Server) peopleRemove(w http.ResponseWriter, r *http.Request, admin stri
 		writeJSON(w, http.StatusOK, map[string]any{"left": false})
 		return
 	}
-	d, left, err := s.st.Remove(in.Username, admin)
+	if in.Erase == nil {
+		fail(w, http.StatusBadRequest, oldPage)
+		return
+	}
+	d, left, err := s.st.Remove(in.Username, admin, *in.Erase)
+	if errors.Is(err, store.ErrStale) {
+		stale(w, http.StatusConflict, "Whether a removed person's conversations are deleted was changed on another page meanwhile, so no one was removed. Press Remove again to see what holds now.")
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusBadRequest, "That person could not be removed.")
 		return
@@ -1222,22 +1255,45 @@ func (s *Server) partnersAccept(w http.ResponseWriter, r *http.Request, admin st
 }
 
 func (s *Server) partnersRemove(w http.ResponseWriter, r *http.Request, admin string) {
-	d, ok := s.partnerDomain(w, r)
-	if !ok {
+	var in struct {
+		Domain string `json:"domain"`
+		// State is how the page showed the partner: what is declined,
+		// cancelled or disconnected is that, never what it became meanwhile.
+		State string `json:"state"`
+	}
+	if readJSON(r, 4<<10, &in) != nil {
+		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
-	c, err := s.st.Connection(d)
+	d, err := proto.Domain(in.Domain)
 	if err != nil {
-		fail(w, http.StatusNotFound, "There is no connection with this organization.")
+		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
+	if in.State == "" {
+		fail(w, http.StatusBadRequest, oldPage)
+		return
+	}
+	var c store.Connection
+	if in.State == store.Incoming {
+		c, err = s.st.Decline(d)
+	} else {
+		c, err = s.st.DisconnectIf(d, func(c store.Connection) bool { return c.State == in.State })
+	}
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		stale(w, http.StatusNotFound, "There is no connection with "+d+" any more.")
+		return
+	case errors.Is(err, store.ErrStale):
+		stale(w, http.StatusConflict, "The connection with "+c.Name+" changed meanwhile, so it was left as it is. Its row shows how it stands now.")
+		return
+	case err != nil:
+		fail(w, http.StatusInternalServerError, "The connection could not be removed.")
 		return
 	}
 	// Declining a request keeps its owner from asking again for a while, and
 	// tells the asker, so it waits for nothing.
 	if c.State == store.Incoming {
-		if err := s.st.Decline(d); err != nil {
-			fail(w, http.StatusInternalServerError, "The request could not be declined.")
-			return
-		}
 		s.changed()
 		note := ""
 		if !s.tell(r.Context(), c, store.OweDisconnect) {
@@ -1249,10 +1305,6 @@ func (s *Server) partnersRemove(w http.ResponseWriter, r *http.Request, admin st
 	}
 	// Removed here first, which forgets what we owed the partner; then it is
 	// told, now or later.
-	if err := s.st.Disconnect(d); err != nil {
-		fail(w, http.StatusInternalServerError, "The connection could not be removed.")
-		return
-	}
 	s.retryDone(d)
 	s.readAgain(d)
 	s.changed()
@@ -1262,7 +1314,7 @@ func (s *Server) partnersRemove(w http.ResponseWriter, r *http.Request, admin st
 		c.Server = c.NewServer
 	}
 	note := ""
-	if c.State != store.Incoming && !s.tell(r.Context(), c, store.OweDisconnect) {
+	if !s.tell(r.Context(), c, store.OweDisconnect) {
 		note = notReached(d)
 	}
 	s.log.Info("connection removed", "admin", admin, "partner", d)
@@ -1339,16 +1391,38 @@ func (s *Server) keyBack(c store.Connection) {
 	s.log.Info("partner shows its earlier key again; connection goes on", "partner", c.Domain, "state", c.State)
 }
 
+// partnerAccess answers who here may write with one partner, for the dialog
+// that changes it, without asking the partner anything.
+func (s *Server) partnerAccess(w http.ResponseWriter, r *http.Request, _ string) {
+	d, err := proto.Domain(r.URL.Query().Get("domain"))
+	if err != nil {
+		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
+	c, err := s.st.Connection(d)
+	if err != nil {
+		fail(w, http.StatusNotFound, "There is no connection with "+d+" any more.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"domain": c.Domain, "name": c.Name, "people": append([]string{}, c.People...)})
+}
+
 // partnersAccess sets who here may write with a partner: only the chosen
-// people, or no one. The partner then sees only them, and our server refuses
-// anything to or from anyone else here.
+// people, or no one, over the list the page showed (was) and no other. The
+// partner then sees only them, and our server refuses anything to or from
+// anyone else here.
 func (s *Server) partnersAccess(w http.ResponseWriter, r *http.Request, admin string) {
 	var in struct {
 		Domain string   `json:"domain"`
+		Was    []string `json:"was"`
 		People []string `json:"people"`
 	}
-	if readJSON(r, 256<<10, &in) != nil || len(in.People) > store.MaxChosen {
+	if readJSON(r, 1<<20, &in) != nil || len(in.People) > store.MaxChosen {
 		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
+	if in.Was == nil {
+		fail(w, http.StatusBadRequest, oldPage)
 		return
 	}
 	d, err := proto.Domain(in.Domain)
@@ -1362,18 +1436,26 @@ func (s *Server) partnersAccess(w http.ResponseWriter, r *http.Request, admin st
 			return
 		}
 	}
-	c, err := s.st.SetAccess(d, in.People)
-	if errors.Is(err, store.ErrNotFound) {
-		fail(w, http.StatusNotFound, "There is no connection with this organization.")
+	c, changed, err := s.st.SetAccess(d, in.Was, in.People)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		stale(w, http.StatusNotFound, "There is no connection with "+d+" any more.")
+		return
+	case errors.Is(err, store.ErrStale):
+		stale(w, http.StatusConflict, "Who can write with "+c.Name+" was changed on another page meanwhile, so nothing was saved.")
+		return
+	case errors.Is(err, store.ErrRefused):
+		stale(w, http.StatusBadRequest, "Choose people from your organization.")
+		return
+	case err != nil:
+		fail(w, http.StatusInternalServerError, "The choice could not be saved.")
 		return
 	}
-	if err != nil {
-		fail(w, http.StatusBadRequest, "Choose people from your organization.")
-		return
+	if changed {
+		s.changed()
+		s.tellPartners(c.Domain)
+		s.log.Info("partner access changed", "admin", admin, "partner", c.Domain, "people", len(c.People))
 	}
-	s.changed()
-	s.tellPartners(c.Domain)
-	s.log.Info("partner access changed", "admin", admin, "partner", c.Domain, "people", len(c.People))
 	writeJSON(w, http.StatusOK, map[string]any{"people": append([]string{}, c.People...)})
 }
 

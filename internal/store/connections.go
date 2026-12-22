@@ -57,42 +57,68 @@ func (c Connection) Allows(username string) bool {
 // MaxChosen bounds the people chosen for one partner.
 const MaxChosen = 10000
 
+// asSet returns the names in list once each, in order.
+func asSet(list []string) []string {
+	out := append([]string{}, list...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// replaces reports whether the list want takes the place of now. It does not
+// when the two are the same, and is refused (ErrStale) when now is not the
+// list was, on which want was decided.
+func replaces(now, was, want []string) (bool, error) {
+	now = asSet(now)
+	if slices.Equal(now, asSet(want)) {
+		return false, nil
+	}
+	if !slices.Equal(now, asSet(was)) {
+		return false, ErrStale
+	}
+	return true, nil
+}
+
 // SetAccess sets who here may write with a partner: the chosen people, who
-// must be people of this organization. An empty list means no one.
-func (s *Store) SetAccess(domain string, people []string) (Connection, error) {
+// must be people of this organization. An empty list means no one. was is
+// the list the admin chose on; when another holds by now, nothing changes
+// (ErrStale). It reports whether the list changed.
+func (s *Store) SetAccess(domain string, was, people []string) (Connection, bool, error) {
 	if len(people) > MaxChosen {
-		return Connection{}, ErrRefused
+		return Connection{}, false, ErrRefused
 	}
 	var c Connection
+	changed := false
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		var err error
 		if c, err = get[Connection](tx, bucketConnections, domain); err != nil {
 			return err
 		}
-		list := []string{}
-		for _, u := range people {
+		if changed, err = replaces(c.People, was, people); err != nil || !changed {
+			return err
+		}
+		c.People = asSet(people)
+		for _, u := range c.People {
 			if tx.Bucket(bucketPeople).Get([]byte(u)) == nil {
 				return ErrRefused
 			}
-			if !slices.Contains(list, u) {
-				list = append(list, u)
-			}
 		}
-		slices.Sort(list)
-		c.People = list
 		return put(tx, bucketConnections, domain, c)
 	})
-	return c, err
+	return c, changed && err == nil, err
 }
 
 // SetPartners sets which partners one person here may write with: they are
 // added to the chosen people of each partner named and taken off every other.
 // It returns the domains whose lists changed. Unknown people or partners
-// change nothing.
-func (s *Store) SetPartners(username string, domains []string) ([]string, error) {
+// change nothing, and neither does a choice made on other partners (was)
+// than the person has by now (ErrStale).
+func (s *Store) SetPartners(username string, was, domains []string) ([]string, error) {
 	var changed []string
 	err := s.db.Update(func(tx *bolt.Tx) error {
-		var err error
+		err := partnersStill(tx, username, was, domains)
+		if err != nil {
+			return err
+		}
 		changed, err = setPartners(tx, username, domains)
 		return err
 	})
@@ -100,6 +126,27 @@ func (s *Store) SetPartners(username string, domains []string) ([]string, error)
 		return nil, err
 	}
 	return changed, nil
+}
+
+// partnersStill refuses (ErrStale) a choice of partners for a person that
+// was made on others than they have by now, unless it comes to the same.
+func partnersStill(tx *bolt.Tx, username string, was, domains []string) error {
+	var now []string
+	err := tx.Bucket(bucketConnections).ForEach(func(_, v []byte) error {
+		var c Connection
+		if err := json.Unmarshal(v, &c); err != nil {
+			return err
+		}
+		if c.Allows(username) {
+			now = append(now, c.Domain)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	_, err = replaces(now, was, domains)
+	return err
 }
 
 func setPartners(tx *bolt.Tx, username string, domains []string) ([]string, error) {
@@ -443,16 +490,29 @@ func (s *Store) change(domain string, f func(*Connection) error) (Connection, er
 	return c, err
 }
 
-// Disconnect removes a partner, its cached directory, any mail waiting for
-// it with that mail's files, and what we owed it, and keeps its keys
-// (EndedKeys).
+// Disconnect removes a partner in any state, as when it ended the connection
+// itself.
 func (s *Store) Disconnect(domain string) error {
+	_, err := s.DisconnectIf(domain, func(Connection) bool { return true })
+	return err
+}
+
+// DisconnectIf removes a partner, its cached directory, any mail waiting for
+// it with that mail's files, and what we owed it, and keeps its keys
+// (EndedKeys). It does so only while the partner is still what the change was
+// decided on, and otherwise changes nothing (ErrStale). It returns the
+// partner as it was.
+func (s *Store) DisconnectIf(domain string, still func(Connection) bool) (Connection, error) {
+	var c Connection
 	var freed []string
 	now := s.now().Unix()
 	err := s.db.Update(func(tx *bolt.Tx) error {
-		c, err := get[Connection](tx, bucketConnections, domain)
-		if err != nil {
+		var err error
+		if c, err = get[Connection](tx, bucketConnections, domain); err != nil {
 			return err
+		}
+		if !still(c) {
+			return ErrStale
 		}
 		if err := keepEnded(tx, c, now); err != nil {
 			return err
@@ -467,7 +527,7 @@ func (s *Store) Disconnect(domain string) error {
 	if err == nil {
 		s.removeBlobFiles(freed)
 	}
-	return err
+	return c, err
 }
 
 type directoryEntry struct {

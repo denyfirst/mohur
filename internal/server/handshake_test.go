@@ -26,7 +26,13 @@ type adminAnswer struct {
 func (o *org) partners(path, domain string, want int) adminAnswer {
 	o.lab.t.Helper()
 	var a adminAnswer
-	o.adminCall(path, map[string]any{"domain": domain}, &a, want)
+	in := map[string]any{"domain": domain}
+	if path == "partners/remove" {
+		// The page showed the partner as it is.
+		c, _ := o.st.Connection(domain)
+		in["state"] = c.State
+	}
+	o.adminCall(path, in, &a, want)
 	return a
 }
 

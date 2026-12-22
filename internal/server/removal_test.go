@@ -159,7 +159,7 @@ func TestADeviceAnotherRemovedHoldsItsConversations(t *testing.T) {
 	}
 
 	// Once the person left, the names of their devices are gone.
-	alpha.adminCall("people/remove", map[string]any{"username": "aylin"}, nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "aylin", "erase": false}, nil, 200)
 	if status, a := aylin.signInAnswer(); status != 410 || a.Held == nil || !strings.Contains(a.Held.Text, ", from another of your computers. ") {
 		t.Fatalf("after its person left: %d %+v", status, a.Held)
 	}

@@ -181,6 +181,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/api/partners/accept", s.admin(s.partnersAccept))
 	mux.HandleFunc("POST /admin/api/partners/remove", s.admin(s.partnersRemove))
 	mux.HandleFunc("POST /admin/api/partners/trust", s.admin(s.partnersTrust))
+	mux.HandleFunc("GET /admin/api/partners/access", s.admin(s.partnerAccess))
 	mux.HandleFunc("POST /admin/api/partners/access", s.admin(s.partnersAccess))
 	mux.HandleFunc("GET /admin/api/reports", s.admin(s.reportsList))
 	mux.HandleFunc("POST /admin/api/reports/close", s.admin(s.reportsClose))
@@ -566,7 +567,14 @@ type Problem struct {
 	// Again means the step needs its code entered again: the page asks for
 	// it and keeps the rest (C121).
 	Again bool `json:"again,omitempty"`
+	// Stale means the change was decided on something that changed
+	// meanwhile: the page reads it again and shows it before it asks anew.
+	Stale bool `json:"stale,omitempty"`
 }
+
+// oldPage answers a page that does not say what it showed, as one opened
+// before this server was updated.
+const oldPage = "This page is from before an update of Mohur. Load it again, then choose once more."
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -576,6 +584,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func fail(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, Problem{Error: msg})
+}
+
+// stale refuses a change decided on something that changed meanwhile.
+func stale(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, Problem{Error: msg, Stale: true})
 }
 
 // failAgain refuses a step of setup or a reset that has to start again from

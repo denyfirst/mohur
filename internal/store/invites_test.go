@@ -65,14 +65,14 @@ func TestARenewalNamesTheRecordItRenews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := s.RenewInvite("aylin", "Aylin Mammadova", p.Created+1, nil); !errors.Is(err, ErrNotFound) {
+	if _, _, _, err := s.RenewInvite("aylin", "Aylin Mammadova", p.Created+1, nil, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a renewal of another record: %v", err)
 	}
-	if _, _, _, err := s.RenewInvite("nobody", "Nobody", p.Created, nil); !errors.Is(err, ErrNotFound) {
+	if _, _, _, err := s.RenewInvite("nobody", "Nobody", p.Created, nil, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a renewal of no one: %v", err)
 	}
 	at = at.Add(time.Hour)
-	code, renewed, _, err := s.RenewInvite("aylin", "Aylin Mammadova", p.Created, nil)
+	code, renewed, _, err := s.RenewInvite("aylin", "Aylin Mammadova", p.Created, nil, nil)
 	if err != nil || code == "" || renewed.Name != "Aylin Mammadova" || renewed.Created != p.Created || renewed.InviteExpires != at.Add(InviteLifetime).Unix() {
 		t.Fatalf("renewed %+v, %v", renewed, err)
 	}
@@ -82,7 +82,7 @@ func TestARenewalNamesTheRecordItRenews(t *testing.T) {
 	if _, _, err := redeemWith(s, code, "identity-1", "auth-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := s.RenewInvite("aylin", "Aylin Mammadova", p.Created, nil); !errors.Is(err, ErrRefused) {
+	if _, _, _, err := s.RenewInvite("aylin", "Aylin Mammadova", p.Created, nil, nil); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a renewal for someone active: %v", err)
 	}
 
@@ -90,10 +90,10 @@ func TestARenewalNamesTheRecordItRenews(t *testing.T) {
 	if _, _, err := s.ResetDevice("aylin"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := s.RenewInvite("aylin", "Aylin Huseynova", p.Created, nil); !errors.Is(err, ErrNameKept) {
+	if _, _, _, err := s.RenewInvite("aylin", "Aylin Huseynova", p.Created, nil, nil); !errors.Is(err, ErrNameKept) {
 		t.Fatalf("a renewal renamed someone who had a device: %v", err)
 	}
-	if _, kept, _, err := s.RenewInvite("aylin", "Aylin Mammadova", p.Created, nil); err != nil || kept.Name != "Aylin Mammadova" {
+	if _, kept, _, err := s.RenewInvite("aylin", "Aylin Mammadova", p.Created, nil, nil); err != nil || kept.Name != "Aylin Mammadova" {
 		t.Fatalf("a renewal with the same name: %+v, %v", kept, err)
 	}
 }
@@ -122,13 +122,13 @@ func TestAnInviteAndItsPartnersAreOneChange(t *testing.T) {
 	if err != nil || !slices.Equal(changed, []string{"beta.e2e.test"}) {
 		t.Fatalf("changed %v, %v", changed, err)
 	}
-	if _, _, changed, err := s.RenewInvite("rauf", "Rauf", p.Created, nil); err != nil || len(changed) != 0 {
+	if _, _, changed, err := s.RenewInvite("rauf", "Rauf", p.Created, nil, nil); err != nil || len(changed) != 0 {
 		t.Fatalf("a renewal without partners changed %v, %v", changed, err)
 	}
 	if c, _ := s.Connection("beta.e2e.test"); !slices.Contains(c.People, "rauf") {
 		t.Fatalf("a renewal without partners dropped them: %v", c.People)
 	}
-	if _, _, _, err := s.RenewInvite("rauf", "Rauf", p.Created, []string{"omega.e2e.test"}); !errors.Is(err, ErrPartners) {
+	if _, _, _, err := s.RenewInvite("rauf", "Rauf", p.Created, []string{"beta.e2e.test"}, []string{"omega.e2e.test"}); !errors.Is(err, ErrPartners) {
 		t.Fatalf("a renewal with an unknown partner: %v", err)
 	}
 	if got := invites(t, s); len(got) != 1 || got[0].Username != "rauf" {

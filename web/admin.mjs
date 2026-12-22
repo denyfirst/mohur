@@ -29,6 +29,7 @@ async function api(path, body) {
     if (!res.ok) {
       const e = new Error(data.error || 'Something went wrong. Try again.');
       e.again = data.again === true;
+      e.stale = data.stale === true;
       e.status = res.status;
       throw e;
     }
@@ -502,20 +503,24 @@ function drawRetention(r) {
   $('ret-copies').textContent = `The newest ${r.copies}, one a day. What is deleted stays in them for up to ${r.copies} days.`;
 }
 
-async function saveRetention(next, said) {
+// saveRetention saves next over the choice the admin saw. When another holds
+// by now, nothing is saved and the page shows that one, so a question about a
+// shorter time is always asked against what holds (C65).
+async function saveRetention(was, next, said) {
   try {
-    drawRetention(await api('retention', next));
+    drawRetention(await api('retention', { ...next, was: { days: was.days, eraseOnRemoval: was.eraseOnRemoval } }));
     notice($('page-server'), said, 'good');
   } catch (e) {
-    drawRetention(retention);
-    notice($('page-server'), e.message, 'bad');
+    drawRetention(e.stale ? await api('retention').catch(() => retention) : retention);
+    notice($('page-server'), e.message, e.stale ? 'warn' : 'bad');
   }
 }
 
 // chooseDays asks before anything is deleted: a shorter time deletes older
 // messages from every computer.
 async function chooseDays(days) {
-  const shorter = days !== 0 && (retention.days === 0 || days < retention.days);
+  const was = retention;
+  const shorter = days !== 0 && (was.days === 0 || days < was.days);
   if (shorter) {
     const words = days === 365 ? 'a year' : `${days} days`;
     const yes = await confirmAction(`Keep messages for ${words}?`, `Each of your people's apps deletes messages older than ${words} the next time it connects. This cannot be undone.`, `Keep ${words}`, [
@@ -525,7 +530,7 @@ async function chooseDays(days) {
     ]);
     if (!yes) { drawRetention(retention); return; }
   }
-  await saveRetention({ days, eraseOnRemoval: retention.eraseOnRemoval },
+  await saveRetention(was, { days, eraseOnRemoval: was.eraseOnRemoval },
     days === 0 ? 'Apps now keep messages with no limit.' : `Apps now keep messages for ${days === 365 ? 'a year' : days + ' days'}.`);
 }
 
@@ -606,6 +611,24 @@ function pickList(ul, name, items, checked, empty) {
 }
 
 const picked = (ul) => [...ul.querySelectorAll('input:checked')].map((b) => b.value);
+
+// pickAgain draws a list that others changed while its dialog was open, from
+// was to now: as it is now, with what the admin ticked or cleared on top.
+// Nothing was saved; the dialog says what others changed, and the admin looks
+// again (C58).
+function pickAgain(d, ul, name, items, was, now, button) {
+  const ticked = picked(ul);
+  const names = Object.fromEntries([...ul.querySelectorAll('input')].map((b) => [b.value, b.nextElementSibling.textContent]));
+  for (const [value, label] of items) names[value] = label;
+  const own = (v) => ticked.includes(v) !== was.includes(v);
+  pickList(ul, name, items, items.map(([v]) => v).filter((v) => (own(v) ? ticked : now).includes(v)), '');
+  const off = was.filter((v) => !now.includes(v));
+  const gone = ticked.filter((v) => !off.includes(v) && !items.some(([value]) => value === v));
+  const said = (list, one, more) => (list.length ? [`${listWords(list.map((v) => names[v] || v))} ${list.length === 1 ? one : more}`] : []);
+  const changes = [...said(off, 'was taken off', 'were taken off'), ...said(gone, 'is not there any more', 'are not there any more'),
+    ...said(now.filter((v) => !was.includes(v)), 'was added', 'were added')];
+  notice(d, `This changed on another page while you had it open${changes.length ? ': ' + changes.join(', and ') : ''}. Nothing was saved yet. Look again, then press ${button}.`, 'warn');
+}
 const partnerItems = (choices) => choices.map((c) => [c.domain, c.name, choiceWords[c.state] || c.domain]);
 
 let partnerChoices = [];
@@ -658,11 +681,34 @@ function deviceLines(p, oldestApp) {
     el('span', { class: 'device-facts' }, `removed on ${shortDay(g.at)} from ${g.by}${g.byGone ? ', which was removed since' : `. If ${p.name} did not do that, ${g.by} may be stolen: choose New device.`}`)))));
 }
 
+// personNow reads a person on the list again, and the partners there are, so
+// a dialog starts from how things are now, however long the page was open.
+async function personNow(p) {
+  const [list, choices] = await Promise.all([api('people'), api('partners/choices')]);
+  partnerChoices = choices;
+  const now = list.find((x) => x.username === p.username && x.created === p.created);
+  if (!now) throw new Error(`${p.name} is not on this list any more.`);
+  now.devices ||= [];
+  return now;
+}
+
+// onPeople runs what a button of a person's row does. When it cannot, the
+// page shows the list as it is now and says why; when the session ended, the
+// sign-in page has said so.
+async function onPeople(act) {
+  try {
+    await act();
+  } catch (e) {
+    if (e.status === 401) return;
+    await people().catch(() => {});
+    notice($('page-people'), e.message, e.stale ? 'warn' : 'bad');
+  }
+}
+
 async function people() {
   $('people-title').textContent = 'People in ' + state.org.name;
-  const [list, choices, upd, left, kept] = await Promise.all([api('people'), api('partners/choices'), api('updates'), api('people/left'), api('retention')]);
+  const [list, choices, upd, left] = await Promise.all([api('people'), api('partners/choices'), api('updates'), api('people/left')]);
   partnerChoices = choices;
-  retention = kept;
   const ul = $('people-list');
   ul.replaceChildren();
   $('people-empty').hidden = list.length > 0;
@@ -678,13 +724,13 @@ async function people() {
       // No invite at all: a restore stopped every invite in its copy.
       const label = !p.inviteExpires ? 'No invite' : p.inviteExpires * 1000 < Date.now() ? 'Invite expired' : 'Invited';
       side.append(pill(label, label === 'Invited' ? 'none' : 'warn'));
-      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => openInvite(p) }, 'New invite'));
+      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => onPeople(async () => openInvite(await personNow(p))) }, 'New invite'));
     }
-    side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => removePerson(p) }, p.known ? 'Remove' : 'Withdraw'));
+    side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => onPeople(() => removePerson(p)) }, p.known ? 'Remove' : 'Withdraw'));
     const sub = p.state === 'active' ? `${p.address} · joined ${when(p.joined)}`
       : p.inviteExpires ? `${p.address} · invite works until ${when(p.inviteExpires)}` : `${p.address} · needs a new invite`;
     const writes = el('span', { class: 'access-line' }, writesWith(p));
-    if (choices.length) writes.append(el('button', { type: 'button', class: 'link-button', onclick: () => openPerson(p) }, 'Change partners'));
+    if (choices.length) writes.append(el('button', { type: 'button', class: 'link-button', onclick: () => onPeople(async () => openPerson(await personNow(p))) }, 'Change partners'));
     ul.append(el('li', { class: 'row' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(p.name)),
       el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), writes), side,
       p.state === 'active' && p.devices.length ? deviceLines(p, upd.oldestApp) : null));
@@ -788,12 +834,15 @@ async function removeDevice(p, d) {
 
 // removePerson takes someone out in one step. Someone who joined leaves for
 // good, and those who wrote with them are told; an invite that was never
-// used is simply withdrawn.
-async function removePerson(p) {
+// used is simply withdrawn. The question says what becomes of the
+// conversations by the choice that holds now, and the server removes no one
+// when that changed before the answer.
+async function removePerson(row) {
+  const [p, kept] = await Promise.all([personNow(row), api('retention')]);
   const first = p.name.split(/\s+/)[0];
   const asked = p.known
     ? confirmAction(`Remove ${p.name}?`, `${first} leaves ${state.org.name} on Mohur. This cannot be undone.`, `Remove ${first}`, [
-      retention.eraseOnRemoval
+      kept.eraseOnRemoval
         ? `${first}'s app is signed out at once, says it was removed and stops. It deletes their conversations the next time it connects, as you chose.`
         : `${first}'s app is signed out at once, says it was removed and stops. Their conversations stay on their computer.`,
       `Messages and files waiting for ${first} are deleted.`,
@@ -802,16 +851,11 @@ async function removePerson(p) {
     ])
     : confirmAction(`Withdraw ${p.name}'s invite?`, `The invite stops working. ${first} never joined, so nothing else changes, and the user name ${p.username} is free again.`, 'Withdraw invite');
   if (!await asked) return;
-  try {
-    // A withdrawal says so: someone who joined meanwhile is then not
-    // removed, and the page says why.
-    const res = await api('people/remove', { username: p.username, withdraw: !p.known });
-    await people();
-    notice($('page-people'), res.left ? `${p.name} was removed. Everyone who wrote with ${first} sees that ${first} left.` : `${p.name}'s invite was withdrawn.`);
-  } catch (e) {
-    notice($('page-people'), e.message, 'bad');
-    await people().catch(() => {});
-  }
+  // A withdrawal says so: someone who joined meanwhile is then not removed,
+  // and the page says why.
+  const res = await api('people/remove', { username: p.username, withdraw: !p.known, erase: kept.eraseOnRemoval });
+  await people();
+  notice($('page-people'), res.left ? `${p.name} was removed. Everyone who wrote with ${first} sees that ${first} left.` : `${p.name}'s invite was withdrawn.`);
 }
 
 // ── Reports ──────────────────────────────────────────────────────────────
@@ -935,6 +979,17 @@ function accessWords(p, names) {
   return listWords(p.people.map((u) => names[u] || u));
 }
 
+// onPartners runs what a button of a partner's row does, as onPeople does.
+async function onPartners(act) {
+  try {
+    await act();
+  } catch (e) {
+    if (e.status === 401) return;
+    await partners().catch(() => {});
+    notice($('page-partners'), e.message, e.stale ? 'warn' : 'bad');
+  }
+}
+
 async function partners() {
   const [list, ppl] = await Promise.all([api('partners'), api('people')]);
   const names = Object.fromEntries(ppl.map((x) => [x.username, x.name]));
@@ -959,19 +1014,19 @@ async function partners() {
     if (version.length || clock || longHeld(p)) li.dataset.attention = '';
     if (p.state === 'incoming') {
       li.dataset.attention = '';
-      side.append(el('button', { type: 'button', class: 'small', onclick: () => accept(p) }, 'Accept'));
-      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => removePartner(p, 'Decline') }, 'Decline'));
+      side.append(el('button', { type: 'button', class: 'small', onclick: () => onPartners(() => accept(p)) }, 'Accept'));
+      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => onPartners(() => removePartner(p, 'Decline')) }, 'Decline'));
     } else if (p.state === 'key-changed') {
       li.dataset.attention = '';
       side.append(el('button', { type: 'button', class: 'small', onclick: () => trust(p) }, 'Review'));
-      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => removePartner(p, 'Remove') }, 'Remove'));
+      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => onPartners(() => removePartner(p, 'Remove')) }, 'Remove'));
     } else {
-      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => removePartner(p, p.state === 'outgoing' ? 'Cancel request' : 'Disconnect') }, p.state === 'outgoing' ? 'Cancel' : 'Disconnect'));
+      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => onPartners(() => removePartner(p, p.state === 'outgoing' ? 'Cancel request' : 'Disconnect')) }, p.state === 'outgoing' ? 'Cancel' : 'Disconnect'));
     }
     const sub = p.state === 'incoming' ? `${p.domain} · verified by its domain · asked ${when(p.updated)}`
       : `${p.domain}${theirsWords(p)} · since ${when(p.created)}${p.unsent ? ' · not reached yet, Mohur keeps trying' : ''}`;
     const access = p.state === 'incoming' ? null : el('span', { class: 'access-line', 'data-kind': p.people.length ? 'some' : 'none' }, 'Who can write:', el('strong', {}, accessWords(p, names)),
-      el('button', { type: 'button', class: 'link-button', onclick: () => openAccess(p, ppl) }, p.people.length ? 'Change' : 'Choose people'));
+      el('button', { type: 'button', class: 'link-button', onclick: () => onPartners(() => openAccess(p)) }, p.people.length ? 'Change' : 'Choose people'));
     const details = p.securityCode ? el('details', {}, el('summary', {}, 'Security code'),
       el('p', { class: 'help' }, 'Both admins see the same code. You do not need to compare it, but you can, on a call, for extra certainty.'),
       el('p', { class: 'code-groups' }, p.securityCode)) : null;
@@ -983,12 +1038,10 @@ async function partners() {
 }
 
 async function accept(p) {
-  try {
-    const res = await api('partners/accept', { domain: p.domain });
-    notice($('page-partners'), res.note ? `Connected with ${p.name} here. ${res.note}` : `Connected with ${p.name}.`);
-    await partners();
-    openAccess({ ...p, state: 'connected', people: [] }, await api('people'), true);
-  } catch (e) { notice($('page-partners'), e.message, 'bad'); }
+  const res = await api('partners/accept', { domain: p.domain });
+  notice($('page-partners'), res.note ? `Connected with ${p.name} here. ${res.note}` : `Connected with ${p.name}.`);
+  await partners();
+  await openAccess(p, true);
 }
 
 async function trust(p) {
@@ -1014,23 +1067,30 @@ async function removePartner(p, verb) {
     ? `${p.owner || p.domain} cannot ask to connect again for 30 days. You can still connect to ${p.name} yourself.`
     : 'People in the two organizations can no longer write to each other. You can connect again later.';
   if (!await confirmAction(`${verb}: ${p.name}?`, text, verb)) return;
-  try {
-    const res = await api('partners/remove', { domain: p.domain });
-    if (res.note) notice($('page-partners'), res.note);
-    await partners();
-  } catch (e) { notice($('page-partners'), e.message, 'bad'); }
+  // The server ends only what the page showed: a request another admin
+  // accepted meanwhile is a connection, and stays one.
+  const res = await api('partners/remove', { domain: p.domain, state: p.state });
+  if (res.note) notice($('page-partners'), res.note);
+  await partners();
 }
 
+// accessFor is the partner whose dialog is open, with the people chosen for
+// it when the page last read them.
 let accessFor = null;
-// openAccess asks who here can write with a partner. Right after a connection
-// is made, it says that no one can yet, and Later leaves it so.
-function openAccess(p, ppl, fresh) {
-  accessFor = p;
+const readAccess = (domain) => Promise.all([api('partners/access?domain=' + encodeURIComponent(domain)), api('people')]);
+const accessItems = (ppl) => ppl.map((x) => [x.username, x.name, x.address]);
+
+// openAccess asks who here can write with a partner, starting from who can
+// now: an invite may have chosen some before the connection was made (C5).
+// Right after that, it says so when no one can yet, and Later leaves it so.
+async function openAccess(p, fresh) {
+  const [now, ppl] = await readAccess(p.domain);
+  accessFor = now;
   const d = $('access-dialog');
-  $('access-title').textContent = `Who at ${state.org.name} can write with ${p.name}?`;
-  $('access-hint').textContent = (fresh ? `No one can yet. ` : '') +
-    `Only the people you tick see ${p.name}'s people and can write to them; ${p.name} sees only them. People you invite later are added only when you tick them.`;
-  pickList($('access-people'), 'people', ppl.map((x) => [x.username, x.name, x.address]), p.people || [], 'No one here yet. Invite people on the People page.');
+  $('access-title').textContent = `Who at ${state.org.name} can write with ${now.name}?`;
+  $('access-hint').textContent = (fresh && !now.people.length ? 'No one can yet. ' : '') +
+    `Only the people you tick see ${now.name}'s people and can write to them; ${now.name} sees only them. People you invite later are added only when you tick them.`;
+  pickList($('access-people'), 'people', accessItems(ppl), now.people, 'No one here yet. Invite people on the People page.');
   $('access-all').hidden = ppl.length < 2;
   $('access-cancel').textContent = fresh ? 'Later' : 'Cancel';
   notice(d, '');
@@ -1378,16 +1438,32 @@ function wire() {
     u.value = first.normalize('NFKD').toLowerCase().replace(/ə/g, 'e').replace(/ı/g, 'i').replace(/[^a-z0-9]/g, '');
   });
   $('invite-user').addEventListener('input', () => { $('invite-user').dataset.touched = '1'; });
+  // lookAgain follows a save that others' changes made stale: again shows how
+  // things are now. When that cannot be read, or there is nothing to show any
+  // more, the dialog closes and the page says why.
+  const lookAgain = async (d, onPage, again) => {
+    await onPage(async () => {
+      try { await again(); } catch (e) { d.close(); throw e; }
+    });
+  };
   $('invite-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = { name: $('invite-name').value, username: $('invite-user').value, partners: picked($('invite-partners')) };
-    if (renewFor) f.renew = renewFor.created;
+    if (renewFor) Object.assign(f, { renew: renewFor.created, was: renewFor.partnerDomains });
     try {
       const res = await api('people/invite', f);
       showInvite(f.name, res);
       delete $('invite-user').dataset.touched;
       await people().catch(() => {});
-    } catch (e) { notice($('invite-dialog'), e.message, 'bad'); }
+    } catch (e) {
+      if (!e.stale) { notice($('invite-dialog'), e.message, 'bad'); return; }
+      await lookAgain($('invite-dialog'), onPeople, async () => {
+        const was = renewFor ? renewFor.partnerDomains : [];
+        if (renewFor) renewFor = await personNow(renewFor);
+        else partnerChoices = await api('partners/choices');
+        pickAgain($('invite-dialog'), $('invite-partners'), 'partners', partnerItems(partnerChoices), was, renewFor ? renewFor.partnerDomains : [], 'Make invite');
+      });
+    }
   });
 
   $('access-all').addEventListener('click', () => {
@@ -1397,21 +1473,36 @@ function wire() {
     ev.preventDefault();
     const people = picked($('access-people'));
     try {
-      await api('partners/access', { domain: accessFor.domain, people });
+      await api('partners/access', { domain: accessFor.domain, was: accessFor.people, people });
       $('access-dialog').close();
       notice($('page-partners'), people.length ? `Saved. ${people.length === 1 ? 'One person' : people.length + ' people'} here can write with ${accessFor.name}.`
         : `Saved. No one at ${state.org.name} can write with ${accessFor.name}.`);
       await partners();
-    } catch (e) { notice($('access-dialog'), e.message, 'bad'); }
+    } catch (e) {
+      if (!e.stale) { notice($('access-dialog'), e.message, 'bad'); return; }
+      await lookAgain($('access-dialog'), onPartners, async () => {
+        const was = accessFor.people;
+        const [now, ppl] = await readAccess(accessFor.domain);
+        accessFor = now;
+        pickAgain($('access-dialog'), $('access-people'), 'people', accessItems(ppl), was, now.people, 'Save');
+      });
+    }
   });
   $('person-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     try {
-      await api('people/partners', { username: personFor.username, partners: picked($('person-partners')) });
+      await api('people/partners', { username: personFor.username, was: personFor.partnerDomains, partners: picked($('person-partners')) });
       $('person-dialog').close();
       notice($('page-people'), `Saved ${personFor.name}'s partners.`);
       await people();
-    } catch (e) { notice($('person-dialog'), e.message, 'bad'); }
+    } catch (e) {
+      if (!e.stale) { notice($('person-dialog'), e.message, 'bad'); return; }
+      await lookAgain($('person-dialog'), onPeople, async () => {
+        const was = personFor.partnerDomains;
+        personFor = await personNow(personFor);
+        pickAgain($('person-dialog'), $('person-partners'), 'partners', partnerItems(partnerChoices), was, personFor.partnerDomains, 'Save');
+      });
+    }
   });
 
   $('connect-open').addEventListener('click', openConnect);
@@ -1438,7 +1529,7 @@ function wire() {
       $('connect-dialog').close();
       notice($('page-partners'), res.note || (res.state === 'connected' ? `Connected with ${found.name}.` : `Request sent. ${found.name}'s admin will see it on their Partners page.`));
       await partners();
-      openAccess({ domain: found.domain, name: found.name, people: [] }, await api('people'), true);
+      await onPartners(() => openAccess(found, true));
     } catch (e) { notice($('connect-dialog'), e.message, 'bad'); }
   });
 
@@ -1452,7 +1543,7 @@ function wire() {
   });
   $('ret-erase').addEventListener('change', (ev) => {
     const on = ev.target.checked;
-    saveRetention({ days: retention.days, eraseOnRemoval: on }, on
+    saveRetention(retention, { days: retention.days, eraseOnRemoval: on }, on
       ? 'From now on, when you remove someone, their app deletes their conversations the next time it connects.'
       : "From now on, a removed person's app keeps their conversations.");
   });

@@ -200,7 +200,7 @@ func TestRemovingAPausedPartnerTellsItsNewServer(t *testing.T) {
 	rebuilt := l.start(beta.domain)
 	rebuilt.adminCall("partners/connect", map[string]any{"domain": alpha.domain}, nil, 200)
 	pausedFor(t, alpha, beta.domain)
-	alpha.adminCall("partners/remove", map[string]any{"domain": beta.domain}, nil, 200)
+	alpha.adminCall("partners/remove", map[string]any{"domain": beta.domain, "state": store.KeyChanged}, nil, 200)
 	if stateAt(alpha, beta.domain) != "none" || stateAt(rebuilt, alpha.domain) != "none" {
 		t.Fatalf("after the removal: alpha %s, rebuilt %s", stateAt(alpha, beta.domain), stateAt(rebuilt, alpha.domain))
 	}

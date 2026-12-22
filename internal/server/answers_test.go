@@ -50,9 +50,9 @@ func TestARemovedDeviceHearsItWithAnOldApp(t *testing.T) {
 	aylin.remove(lost.id, 200)
 	alpha.adminCall("people/devices/remove", map[string]any{"username": "aylin", "device": spare.id}, nil, 200)
 	alpha.adminCall("people/reset", map[string]any{"username": "rauf"}, nil, 200)
-	alpha.adminCall("people/remove", map[string]any{"username": "leyla"}, nil, 200)
-	alpha.adminCall("retention", map[string]any{"days": 0, "eraseOnRemoval": true}, nil, 200)
-	alpha.adminCall("people/remove", map[string]any{"username": "murad"}, nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "leyla", "erase": false}, nil, 200)
+	alpha.adminCall("retention", chosen(0, true, 0, false), nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "murad", "erase": true}, nil, 200)
 	alpha.srv.setOldestApp("3.15.0")
 
 	for _, app := range []string{"0.1.4", "0.1.6", "0.2.0", "3.14.16", "3.15.0"} {
@@ -105,7 +105,7 @@ func TestAnOldAppLearnsOnlyOfItsOwnRemoval(t *testing.T) {
 	rauf := alpha.join(alpha.invite("rauf", "Rauf"), 200)
 	leyla := alpha.join(alpha.invite("leyla", "Leyla"), 200)
 	alpha.adminCall("people/reset", map[string]any{"username": "rauf"}, nil, 200)
-	alpha.adminCall("people/remove", map[string]any{"username": "leyla"}, nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "leyla", "erase": false}, nil, 200)
 	alpha.srv.setOldestApp("3.15.0")
 	nobody, number := *aylin, *aylin
 	nobody.address = "murad@alpha.e2e.test"
@@ -362,7 +362,7 @@ func TestABrokenRecordIsNotAnAnswerAboutTheDevice(t *testing.T) {
 	if _, err := st.ApproveLink("aylin", 1, link.ID, func(c *proto.DeviceCert) { c.Sig = "signed" }); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.Remove("leyla", "admin"); err != nil {
+	if _, _, err := st.Remove("leyla", "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	var h http.Handler

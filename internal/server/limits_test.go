@@ -282,7 +282,7 @@ func TestEverySignInThatProvesNoKeyHearsTheSame(t *testing.T) {
 	rauf := alpha.join(alpha.invite("rauf", "Rauf"), 200)
 	leyla := alpha.join(alpha.invite("leyla", "Leyla"), 200)
 	alpha.adminCall("people/reset", map[string]any{"username": "rauf"}, nil, 200)
-	alpha.adminCall("people/remove", map[string]any{"username": "leyla"}, nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "leyla", "erase": false}, nil, 200)
 
 	stranger := func(d *device) *device {
 		c := *d

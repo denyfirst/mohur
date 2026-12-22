@@ -142,15 +142,15 @@ func TestSomeoneWhoLeavesIsShownAsLeftOnlyToThoseWhoKnewThem(t *testing.T) {
 	var res struct {
 		Left bool `json:"left"`
 	}
-	alpha.adminCall("people/remove", map[string]any{"username": "aylin"}, &res, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "aylin", "erase": false}, &res, 200)
 	if !res.Left {
 		t.Fatal("removing someone who joined was not recorded as leaving")
 	}
-	alpha.adminCall("people/remove", map[string]any{"username": "nigar"}, &res, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "nigar", "erase": false}, &res, 200)
 	if res.Left {
 		t.Fatal("withdrawing an invite was recorded as leaving")
 	}
-	alpha.adminCall("people/remove", map[string]any{"username": "nobody"}, nil, 400)
+	alpha.adminCall("people/remove", map[string]any{"username": "nobody", "erase": false}, nil, 400)
 
 	// Her device is told, once it proves its key; nothing else learns it.
 	if code, _ := aylin.raw("GET", "/api/v1/contacts", nil); code != 401 {
@@ -272,7 +272,7 @@ func TestDeparturesAreShownForNinetyDays(t *testing.T) {
 	at := time.Now().Truncate(time.Second)
 	for i, u := range []string{"aylin", "nigar", "samir"} {
 		alpha.st.SetClock(func() time.Time { return at.Add(time.Duration(i) * time.Minute) })
-		if _, _, err := alpha.st.Remove(u, "admin"); err != nil {
+		if _, _, err := alpha.st.Remove(u, "admin", false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -343,7 +343,7 @@ func TestDeparturesAreSignedOnceUntilOneIsRecorded(t *testing.T) {
 	at := time.Now().Truncate(time.Second)
 	alpha.st.SetClock(func() time.Time { return at })
 	alpha.srv.SetClock(func() time.Time { return at })
-	if _, _, err := alpha.st.Remove("aylin", "admin"); err != nil {
+	if _, _, err := alpha.st.Remove("aylin", "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	signed := countSigned(t)
@@ -378,7 +378,7 @@ func TestDeparturesAreSignedOnceUntilOneIsRecorded(t *testing.T) {
 
 	// One more recorded: built again, at once.
 	alpha.st.SetClock(func() time.Time { return at.Add(time.Minute) })
-	if _, _, err := alpha.st.Remove("nigar", "admin"); err != nil {
+	if _, _, err := alpha.st.Remove("nigar", "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := names(""); !slices.Equal(got, []string{"Nigar", "Aylin"}) {
@@ -401,7 +401,7 @@ func TestDeparturesAreSignedOnceUntilOneIsRecorded(t *testing.T) {
 	}
 	// Built when both were past, then the clock put back: both are back.
 	alpha.st.SetClock(func() time.Time { return at.Add(LeftShown + 2*time.Minute) })
-	if _, _, err := alpha.st.Remove("samir", "admin"); err != nil {
+	if _, _, err := alpha.st.Remove("samir", "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := names(""); !slices.Equal(got, []string{"Samir"}) {
@@ -450,7 +450,7 @@ func TestDeparturesReadByManyWhilePeopleLeave(t *testing.T) {
 		})
 	}
 	for i := range leaving {
-		if _, _, err := alpha.st.Remove("p"+strconv.Itoa(i), "admin"); err != nil {
+		if _, _, err := alpha.st.Remove("p"+strconv.Itoa(i), "admin", false); err != nil {
 			t.Fatal(err)
 		}
 		if got := len(alpha.srv.departuresFor("")); got != i+1 {

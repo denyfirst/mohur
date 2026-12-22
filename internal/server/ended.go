@@ -82,11 +82,9 @@ func endedThere(err error) bool {
 // endHere ends our side of a connection the partner no longer has, as its
 // notice would have, while it is still the connection the request went for.
 func (s *Server) endHere(c store.Connection) {
-	now, err := s.st.Connection(c.Domain)
-	if err != nil || now.State != store.Connected || now.Created != c.Created || now.Key != c.Key {
-		return
-	}
-	if err := s.st.Disconnect(c.Domain); err != nil {
+	if _, err := s.st.DisconnectIf(c.Domain, func(now store.Connection) bool {
+		return now.State == store.Connected && now.Created == c.Created && now.Key == c.Key
+	}); err != nil {
 		return
 	}
 	s.retryDone(c.Domain)

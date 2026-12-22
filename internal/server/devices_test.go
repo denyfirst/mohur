@@ -262,7 +262,7 @@ func TestDevicesTakeOnlyWhatIsTheirs(t *testing.T) {
 		d.signIn(410)
 	}
 	// Leaving tells each device, with the key it had.
-	alpha.adminCall("people/remove", map[string]any{"username": "murad"}, nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "murad", "erase": false}, nil, 200)
 	for _, d := range []*device{murad, muradLaptop} {
 		d.call("GET", "/api/v1/contacts", nil, nil, 401)
 		d.signIn(410)

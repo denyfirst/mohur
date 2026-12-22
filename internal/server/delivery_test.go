@@ -252,7 +252,7 @@ func TestARefusalGoesNoFurtherThanItsMessage(t *testing.T) {
 	toKamran, toNigar := randomB64(64, 0), randomB64(64, 0)
 	aylin.say(kamran, toKamran, 200)
 	aylin.say(nigar, toNigar, 200)
-	if _, err := beta.st.SetAccess("alpha.e2e.test", []string{"nigar"}); err != nil {
+	if _, _, err := beta.st.SetAccess("alpha.e2e.test", []string{"kamran", "nigar"}, []string{"nigar"}); err != nil {
 		t.Fatal(err)
 	}
 	beta.gate.Store(gateOpen)
@@ -283,7 +283,7 @@ func TestHeldMailStopsAsSoonAsItsSenderMayNoLonger(t *testing.T) {
 	var once atomic.Bool
 	f := func(p string) {
 		if p == "/fed/v1/deliver" && once.CompareAndSwap(false, true) {
-			if _, err := alpha.st.SetAccess(heldPartner, nil); err != nil {
+			if _, _, err := alpha.st.SetAccess(heldPartner, []string{"aylin"}, nil); err != nil {
 				panic(err)
 			}
 		}
@@ -419,7 +419,7 @@ func TestAPartnersWaitGoesWithIt(t *testing.T) {
 	if !waits(heldPartner) {
 		t.Fatal("no wait")
 	}
-	alpha.adminCall("partners/remove", map[string]any{"domain": heldPartner}, nil, 200)
+	alpha.adminCall("partners/remove", map[string]any{"domain": heldPartner, "state": store.Connected}, nil, 200)
 	if waits(heldPartner) {
 		t.Fatal("the wait outlived the partner")
 	}

@@ -33,7 +33,7 @@ func connectedWith(t *testing.T, s *Store, domain, state string, people ...strin
 	if _, err := s.Asked(proto.OrgDoc{Domain: domain, Name: domain, Server: "mohur." + domain, Key: "k"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetAccess(domain, people); err != nil {
+	if _, _, err := s.SetAccess(domain, nil, people); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.change(domain, func(c *Connection) error { c.State = state; return nil }); err != nil {
@@ -59,7 +59,7 @@ func TestRemovingSomeoneWhoJoinedKeepsTheirDepartureForGood(t *testing.T) {
 	connectedWith(t, s, "delta.e2e.test", Outgoing, "aylin")
 	connectedWith(t, s, "omega.e2e.test", Connected, "murad")
 
-	d, left, err := s.Remove("aylin", "admin")
+	d, left, err := s.Remove("aylin", "admin", false)
 	if err != nil || !left {
 		t.Fatalf("removed: %v, left %v", err, left)
 	}
@@ -83,12 +83,12 @@ func TestRemovingSomeoneWhoJoinedKeepsTheirDepartureForGood(t *testing.T) {
 	if _, _, err := s.Invite("aylin", "Another Aylin"); !errors.Is(err, ErrLeft) {
 		t.Fatalf("the user name was given again: %v", err)
 	}
-	if _, _, err := s.Remove("aylin", "admin"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := s.Remove("aylin", "admin", false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("removed twice: %v", err)
 	}
 
 	// Only invited: no record, and the name is free.
-	if _, left, err := s.Remove("nigar", "admin"); err != nil || left {
+	if _, left, err := s.Remove("nigar", "admin", false); err != nil || left {
 		t.Fatalf("an invite withdrawn: left %v, %v", left, err)
 	}
 	if _, err := s.Departure("nigar"); !errors.Is(err, ErrNotFound) {
@@ -104,7 +104,7 @@ func TestRemovingSomeoneWhoJoinedKeepsTheirDepartureForGood(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SetClock(func() time.Time { return at.Add(time.Hour) })
-	d, left, err = s.Remove("murad", "rash")
+	d, left, err = s.Remove("murad", "rash", false)
 	if err != nil || !left || d.Name != "Murad" || len(d.Devices) != 1 || d.Devices[0].ID != 1 || d.Devices[0].Removed != at.Unix() || d.By != "rash" ||
 		!slices.Equal(d.Partners, []string{"beta.e2e.test", "omega.e2e.test"}) {
 		t.Fatalf("after a reset: %+v, left %v, %v", d, left, err)
@@ -113,7 +113,7 @@ func TestRemovingSomeoneWhoJoinedKeepsTheirDepartureForGood(t *testing.T) {
 	if err != nil || len(all) != 2 || all[0].Username != "murad" || all[1].Username != "aylin" {
 		t.Fatalf("departures %+v, %v", all, err)
 	}
-	if _, _, err := s.Remove("nobody", "admin"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := s.Remove("nobody", "admin", false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("removed no one: %v", err)
 	}
 }
@@ -136,7 +136,7 @@ func TestRemovingSomeoneDropsOnlyTheFilesWaitingForThem(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := s.Remove("aylin", "admin"); err != nil {
+	if _, _, err := s.Remove("aylin", "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	for id, ft := range files {

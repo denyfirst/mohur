@@ -122,6 +122,10 @@ person also takes them off every chosen list, so nothing is inherited by a later
 person with the same user name; a user name that someone joined with is never
 given again (see Leaving).
 
+The dialog that asks starts from who is chosen now, also right after Connect
+or Accept, since an invite may have chosen someone before. What two admins
+choose at once is never mixed (see Admin access).
+
 Apps learn about changes at once. Each mail check carries a directory version;
 it changes when people join or leave, a partner connects, disconnects or
 changes its key, or an admin changes who may write. A change wakes every
@@ -1247,6 +1251,20 @@ setup or a reset is done, and on signing out, the page empties itself of
 the codes entered, the new password, the key and the recovery codes. A
 server name typed with letters beyond ASCII is kept as DNS has it, and the
 app reads an invite's or a link code's domain the same way.
+
+Two admins may work at once, and a page may stay open for days. So a change
+that rests on what the page showed says what that was: the people chosen for
+a partner, the partners of a person or an invite, both retention choices, how
+a partner stood when it was declined, cancelled or disconnected, and what the
+page said becomes of a removed person's conversations. The server compares it
+with what holds, in the transaction that makes the change, and changes nothing
+when it differs. The page then shows how things are, with the admin's own
+ticks kept and what others changed said by name, and the admin decides again.
+So someone taken off a partner is never put back by an older page, a shorter
+time for messages is always asked about against the time that holds, and
+declining a request never ends a connection another admin just accepted. A
+choice that already holds is no change, and tells no one. A page that does not
+say what it showed is from before an update, and is told to load again.
 
 ## Out of scope for the first version
 

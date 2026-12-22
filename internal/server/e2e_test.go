@@ -623,8 +623,8 @@ func TestTwoOrganizationsExchangeMessagesAndFiles(t *testing.T) {
 	connect(t, alpha, beta)
 	// Until each side chooses its people, still nothing crosses.
 	aylin.call("GET", "/api/v1/keys?address=kamran@beta.e2e.test", nil, nil, 403)
-	alpha.adminCall("partners/access", map[string]any{"domain": "beta.e2e.test", "people": []string{"aylin"}}, nil, 200)
-	beta.adminCall("partners/access", map[string]any{"domain": "alpha.e2e.test", "people": []string{"kamran"}}, nil, 200)
+	alpha.adminCall("partners/access", map[string]any{"domain": "beta.e2e.test", "was": []string{}, "people": []string{"aylin"}}, nil, 200)
+	beta.adminCall("partners/access", map[string]any{"domain": "alpha.e2e.test", "was": []string{}, "people": []string{"kamran"}}, nil, 200)
 
 	var contacts struct {
 		People []proto.Person `json:"people"`
@@ -692,7 +692,7 @@ func TestInvitesWorkOnceAndRemovedPeopleLoseAccess(t *testing.T) {
 	alpha.join("beta.e2e.test/"+strings.SplitN(alpha.invite("other", "Other"), "/", 2)[1], 400)
 
 	aylin.call("GET", "/api/v1/contacts", nil, nil, 200)
-	alpha.adminCall("people/remove", map[string]any{"username": "aylin"}, nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "aylin", "erase": false}, nil, 200)
 	aylin.call("GET", "/api/v1/contacts", nil, nil, 401)
 	// Her device is told it was removed; see left_test.go.
 	aylin.signIn(410)
@@ -757,8 +757,8 @@ func TestFederationRefusesStrangersReplaysAndForgeries(t *testing.T) {
 	aylin := alpha.join(alpha.invite("aylin", "Aylin"), 200)
 	kamran := beta.join(beta.invite("kamran", "Kamran"), 200)
 	connect(t, alpha, beta)
-	alpha.adminCall("partners/access", map[string]any{"domain": "beta.e2e.test", "people": []string{"aylin"}}, nil, 200)
-	beta.adminCall("partners/access", map[string]any{"domain": "alpha.e2e.test", "people": []string{"kamran"}}, nil, 200)
+	alpha.adminCall("partners/access", map[string]any{"domain": "beta.e2e.test", "was": []string{}, "people": []string{"aylin"}}, nil, 200)
+	beta.adminCall("partners/access", map[string]any{"domain": "alpha.e2e.test", "was": []string{}, "people": []string{"kamran"}}, nil, 200)
 
 	// A sending server says when it took the message, as every Mohur server does.
 	env := proto.Envelope{ID: randomID(), From: aylin.address, FromDevice: aylin.id, FromCert: aylin.cert, To: kamran.address, ToDevice: kamran.id, Type: 2, Body: randomB64(64, 0),
@@ -932,6 +932,6 @@ func TestStaleRequestIsNotConnectedWithAnotherKey(t *testing.T) {
 		t.Fatalf("stale request became %s", c.State)
 	}
 	// Declining clears it; asking again works with the new key.
-	alpha.adminCall("partners/remove", map[string]any{"domain": "beta.e2e.test"}, nil, 200)
+	alpha.adminCall("partners/remove", map[string]any{"domain": "beta.e2e.test", "state": store.Incoming}, nil, 200)
 	alpha.adminCall("partners/connect", map[string]any{"domain": "beta.e2e.test"}, &res, 200)
 }

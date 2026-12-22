@@ -47,22 +47,26 @@ func Owner(domain string) string {
 }
 
 // Decline refuses a waiting request, and its owner cannot ask again for
-// DeclinedKeep unless our admin connects to one of its domains first.
-func (s *Store) Decline(domain string) error {
+// DeclinedKeep unless our admin connects to one of its domains first. What
+// is no waiting request by now, as after another admin accepted it, stays
+// (ErrStale). It returns the request as it was.
+func (s *Store) Decline(domain string) (Connection, error) {
+	var c Connection
 	now := s.now()
-	return s.db.Update(func(tx *bolt.Tx) error {
-		c, err := get[Connection](tx, bucketConnections, domain)
-		if err != nil {
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		var err error
+		if c, err = get[Connection](tx, bucketConnections, domain); err != nil {
 			return err
 		}
 		if c.State != Incoming {
-			return ErrRefused
+			return ErrStale
 		}
 		if err := put(tx, bucketDeclined, Owner(domain), now.Add(DeclinedKeep).Unix()); err != nil {
 			return err
 		}
 		return tx.Bucket(bucketConnections).Delete([]byte(domain))
 	})
+	return c, err
 }
 
 // Declined reports until when owner's requests are refused, or 0.

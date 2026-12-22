@@ -27,6 +27,11 @@ func (d *device) retentionOf() int {
 	return *res.Retention
 }
 
+// chosen is a retention choice as a page sends it, over the one it showed.
+func chosen(days int, erase bool, wasDays int, wasErase bool) map[string]any {
+	return map[string]any{"days": days, "eraseOnRemoval": erase, "was": map[string]any{"days": wasDays, "eraseOnRemoval": wasErase}}
+}
+
 // An admin chooses how long the organization's apps keep messages, and
 // whether a removed person's app deletes them. Only the offered choices are
 // taken, only from an admin, and only the organization's own apps hear them.
@@ -52,7 +57,7 @@ func TestRetentionIsChosenByAdminsAndReachesOnlyTheirApps(t *testing.T) {
 	// A choice reaches the organization's apps at once, and no one else's.
 	var before inboxAnswer
 	aylin.call("GET", "/api/v1/inbox", nil, &before, 200)
-	alpha.adminCall("retention", map[string]any{"days": 30, "eraseOnRemoval": true}, &view, 200)
+	alpha.adminCall("retention", chosen(30, true, 0, false), &view, 200)
 	if view.Days != 30 || !view.EraseOnRemoval {
 		t.Fatalf("after the choice: %+v", view)
 	}
@@ -68,12 +73,18 @@ func TestRetentionIsChosenByAdminsAndReachesOnlyTheirApps(t *testing.T) {
 		t.Fatalf("a partner's app follows Alpha's choice: %d days", got)
 	}
 
-	// Anything but both choices, as offered, is refused and changes nothing.
+	// Anything but both choices, as offered, over both the page showed, is
+	// refused and changes nothing.
+	const seen = `"was":{"days":30,"eraseOnRemoval":true}`
 	for _, in := range []string{
-		`{"days":3,"eraseOnRemoval":false}`, `{"days":-30,"eraseOnRemoval":false}`, `{"days":366,"eraseOnRemoval":false}`,
-		`{"days":30}`, `{"eraseOnRemoval":true}`, `{}`, `{"days":"30","eraseOnRemoval":true}`, `{"days":30.5,"eraseOnRemoval":true}`,
-		`{"days":30,"eraseOnRemoval":"yes"}`, `{"days":30,"eraseOnRemoval":true,"everyone":true}`, `{"days":7,"eraseOnRemoval":false} {}`,
-		`[30,true]`, `{"days":null,"eraseOnRemoval":true}`,
+		`{"days":3,"eraseOnRemoval":false,` + seen + `}`, `{"days":-30,"eraseOnRemoval":false,` + seen + `}`, `{"days":366,"eraseOnRemoval":false,` + seen + `}`,
+		`{"days":7,` + seen + `}`, `{"eraseOnRemoval":false,` + seen + `}`, `{` + seen + `}`, `{}`, `{"days":"7","eraseOnRemoval":true,` + seen + `}`,
+		`{"days":7.5,"eraseOnRemoval":true,` + seen + `}`, `{"days":7,"eraseOnRemoval":"yes",` + seen + `}`,
+		`{"days":7,"eraseOnRemoval":true,"everyone":true,` + seen + `}`, `{"days":7,"eraseOnRemoval":false,` + seen + `} {}`,
+		`[30,true]`, `{"days":null,"eraseOnRemoval":true,` + seen + `}`,
+		`{"days":7,"eraseOnRemoval":true}`, `{"days":7,"eraseOnRemoval":true,"was":null}`, `{"days":7,"eraseOnRemoval":true,"was":{}}`,
+		`{"days":7,"eraseOnRemoval":true,"was":{"days":30}}`, `{"days":7,"eraseOnRemoval":true,"was":{"eraseOnRemoval":true}}`,
+		`{"days":7,"eraseOnRemoval":true,"was":{"days":30,"eraseOnRemoval":true,"was":{}}}`,
 	} {
 		req, _ := http.NewRequest("POST", alpha.url("/admin/api/retention"), strings.NewReader(in))
 		req.Header.Set("X-Mohur", "1")
@@ -82,7 +93,7 @@ func TestRetentionIsChosenByAdminsAndReachesOnlyTheirApps(t *testing.T) {
 		alpha.do(req, nil, 400)
 	}
 	// Other sites, signed-out browsers and apps cannot choose.
-	choice := []byte(`{"days":7,"eraseOnRemoval":false}`)
+	choice := []byte(`{"days":7,"eraseOnRemoval":false,` + seen + `}`)
 	req, _ := http.NewRequest("POST", alpha.url("/admin/api/retention"), bytes.NewReader(choice))
 	req.Header.Set("X-Mohur", "1")
 	req.Header.Set("Origin", "https://evil.e2e.test")
@@ -100,7 +111,7 @@ func TestRetentionIsChosenByAdminsAndReachesOnlyTheirApps(t *testing.T) {
 	if resp.StatusCode != 401 {
 		t.Fatalf("signed out: %d", resp.StatusCode)
 	}
-	if code, _ := aylin.raw("POST", "/admin/api/retention", map[string]any{"days": 7, "eraseOnRemoval": false}); code != 401 && code != 403 {
+	if code, _ := aylin.raw("POST", "/admin/api/retention", chosen(7, false, 30, true)); code != 401 && code != 403 {
 		t.Fatalf("an app chose: %d", code)
 	}
 	// Nor can they read it.
@@ -123,7 +134,7 @@ func TestRetentionIsChosenByAdminsAndReachesOnlyTheirApps(t *testing.T) {
 
 	// A removed app is told to delete what it holds only when Alpha chose so,
 	// and only once it proves its key.
-	alpha.adminCall("people/remove", map[string]any{"username": "nigar"}, nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "nigar", "erase": true}, nil, 200)
 	forged := *nigar
 	_, forged.auth, _ = ed25519.GenerateKey(rand.Reader)
 	if code, a := forged.signInAnswer(); code != 401 || a.Erase {
@@ -134,8 +145,8 @@ func TestRetentionIsChosenByAdminsAndReachesOnlyTheirApps(t *testing.T) {
 		!strings.HasSuffix(a.Error, "and, as Alpha LLC chose, it deleted your conversations from this computer.") {
 		t.Fatalf("with erase chosen, the removed app heard %d %+v", code, a)
 	}
-	alpha.adminCall("retention", map[string]any{"days": 30, "eraseOnRemoval": false}, &view, 200)
-	alpha.adminCall("people/remove", map[string]any{"username": "murad"}, nil, 200)
+	alpha.adminCall("retention", chosen(30, false, 30, true), &view, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "murad", "erase": false}, nil, 200)
 	code, a = murad.signInAnswer()
 	if code != 410 || a.Erase || !strings.HasSuffix(a.Error, "Your conversations stay on this computer.") {
 		t.Fatalf("without erase, the removed app heard %d %+v", code, a)
@@ -145,7 +156,7 @@ func TestRetentionIsChosenByAdminsAndReachesOnlyTheirApps(t *testing.T) {
 	if code, a := nigar.signInAnswer(); code != 410 || !a.Erase {
 		t.Fatalf("turning erase off spared someone removed while it was on: %d %+v", code, a)
 	}
-	alpha.adminCall("retention", map[string]any{"days": 30, "eraseOnRemoval": true}, &view, 200)
+	alpha.adminCall("retention", chosen(30, true, 30, false), &view, 200)
 	if code, a := murad.signInAnswer(); code != 410 || a.Erase {
 		t.Fatalf("turning erase on reached someone removed before: %d %+v", code, a)
 	}

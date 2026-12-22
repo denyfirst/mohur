@@ -142,6 +142,14 @@
   refused; a removed person's access is not inherited by a new one with the
   same user name; a waiting app is woken by a new partner, and a partner's new
   person reaches another organization's app without the one-minute wait.
+  Two admins at once are tested, in the store, over the admin calls and on the
+  pages in a real browser: access, a person's partners, a renewed invite,
+  retention, a removal and the end of a connection decided on an older page
+  are refused and change, announce and tell nothing; of twelve retention
+  choices made on the same page one is saved; accepting and declining a
+  request at once leaves both organizations agreeing; a choice that holds
+  already wakes no app; a page that does not say what it showed is told to
+  load again.
   Refresh reads partners afresh at most six times a minute per person, and
   never on any value but `fresh=1`.
   Mail for a partner that is cut off, busy, unable to store it now or
