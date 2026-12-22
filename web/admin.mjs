@@ -5,6 +5,11 @@ const $ = (id) => document.getElementById(id);
 let state = {};
 let setupCode = '';
 let resetCode = '';
+// wanted is the page to open after signing in: the one asked for without a
+// session, or the one open when the session ended (C117).
+let wanted = '/';
+// asking counts the calls under way.
+let asking = 0;
 
 async function api(path, body) {
   const init = { method: body === undefined ? 'GET' : 'POST', headers: { 'X-Mohur': '1' }, credentials: 'same-origin' };
@@ -12,16 +17,20 @@ async function api(path, body) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
+  asking++;
   document.body.dataset.busy = '';
   try {
-    const res = await fetch('/admin/api/' + path, init);
+    const res = await fetch('/admin/api/' + path, init).catch(() => {
+      throw new Error(body === undefined ? 'The server did not answer. Try again.'
+        : 'The server did not answer, so this may have been done or not. Load the page again to see how things are.');
+    });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && path !== 'signin') {
       // The session ended: nothing stays open over the pages, and the
       // sign-in page says why.
       for (const d of document.querySelectorAll('dialog[open]')) d.close();
       await load();
-      const e = new Error(data.error || 'Sign in again.');
+      const e = new Error((data.error || 'Sign in again.') + (body === undefined ? '' : ' What you pressed last was not done.'));
       notice($('signin'), e.message, 'bad');
       e.status = res.status;
       throw e;
@@ -35,8 +44,109 @@ async function api(path, body) {
     }
     return data;
   } finally {
-    delete document.body.dataset.busy;
+    if (--asking === 0) delete document.body.dataset.busy;
   }
+}
+
+// ── One press, one action ────────────────────────────────────────────────
+
+// running holds what is under way, by the place it was started from: a form, a
+// button, or a row of a page. Until it ends, the same place starts nothing
+// more, so nothing is sent twice (C116).
+const running = new Map();
+
+// once runs act unless something of the same place still runs. act is given a
+// function that says whether its place still waits for the answer: no longer
+// once its dialog closed, or what it asked about was changed.
+async function once(place, act) {
+  if (running.has(place)) return;
+  const run = {};
+  running.set(place, run);
+  mark(place, true);
+  try {
+    await act(() => running.get(place) === run);
+  } finally {
+    if (running.get(place) === run) letGo(place);
+  }
+}
+
+// letGo has place wait for nothing any more, so it can start anew.
+function letGo(place) {
+  running.delete(place);
+  mark(place, false);
+}
+
+// showDialog opens a dialog, whose form then waits for nothing pressed when it
+// was open before. The browser tells of a closed dialog a moment later, which
+// can be after it is open again for someone else.
+function showDialog(d) {
+  if (d.open) return;
+  for (const f of d.querySelectorAll('form')) letGo(f);
+  d.showModal();
+}
+
+// mark shows on a form's button, or the button itself, that it is at work. It
+// is not disabled, which would take the keyboard's place on the page away.
+function mark(place, on) {
+  if (!(place instanceof Element)) return;
+  const b = place.matches('form') ? place.querySelector('[type=submit]') : place;
+  if (on) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled');
+}
+
+// onForm runs act at each submit of a form, once at a time.
+function onForm(id, act) {
+  $(id).addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    once($(id), act);
+  });
+}
+
+// onButton runs act at each press of a button, once at a time.
+function onButton(id, act) {
+  $(id).addEventListener('click', () => once($(id), act));
+}
+
+const waitWords = 'One moment: what you pressed before is still being done.';
+
+// onRow makes the click of a button in a row of a page: act runs with what
+// was said before cleared, one thing at a time for each row.
+function onRow(page, row, act) {
+  return async (ev) => {
+    const section = $('page-' + page);
+    const place = page + ' ' + row;
+    if (running.has(place)) {
+      notice(section, waitWords, 'warn');
+      return;
+    }
+    const li = ev.currentTarget.closest('li');
+    notice(section, '');
+    li.dataset.running = '';
+    await once(place, () => tryOn(page, act));
+    delete li.dataset.running;
+    if (section.querySelector('[data-notice]').textContent === waitWords) notice(section, '');
+  };
+}
+
+// tryOn runs act on a page with a list. When it cannot, the page shows the
+// list as it is now and says why; when the session ended, the sign-in page has
+// said so.
+async function tryOn(page, act) {
+  try {
+    await act();
+  } catch (e) {
+    if (e.status === 401) return;
+    await { people, partners, reports }[page]().catch(() => {});
+    notice($('page-' + page), e.message, e.stale ? 'warn' : 'bad');
+  }
+}
+
+// newest is for what reads a list and then draws it: the function it gives
+// says whether no reading of the same list began since, so an older answer
+// that comes late never replaces a newer one.
+const readings = {};
+function newest(list) {
+  const n = readings[list] = (readings[list] || 0) + 1;
+  return () => readings[list] === n;
 }
 
 function notice(scope, text, kind) {
@@ -187,12 +297,21 @@ function forgetAccountKey() {
   $('app-seed').textContent = '';
 }
 
-function when(unix) {
-  return new Date(unix * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+// inYear gives the year to say with a date: none for this one.
+function inYear(d) {
+  return d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' };
 }
 
-function day(unix) {
-  return new Date(unix * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+// when says a date and time, such as 3 Dec, 14:05.
+function when(unix) {
+  const d = new Date(unix * 1000);
+  return d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...inYear(d) });
+}
+
+// shortDay says a date, such as 3 Dec.
+function shortDay(unix) {
+  const d = new Date(unix * 1000);
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...inYear(d) });
 }
 
 // showCodes lists recovery codes one to an element, in groups of four, so
@@ -233,6 +352,7 @@ async function load() {
     return;
   }
   if (!state.admin) {
+    if (pages[location.pathname]) wanted = location.pathname;
     if (location.pathname === '/reset') {
       showOnly('reset');
       if (!$('reset-code').hidden) $('reset-code-input').focus();
@@ -253,15 +373,43 @@ async function load() {
   $('rail-admin-mono').textContent = initials(state.admin).slice(0, 1);
   // Password managers fill the Account page's forms for this name.
   for (const f of document.querySelectorAll('[data-admin-name]')) f.defaultValue = state.admin;
+  badges();
+  await route();
+}
+
+// badges shows on the rail, and under every page's heading, what waits for
+// the admin.
+function badges() {
   $('rail-domain-warn').hidden = Boolean(state.org && state.org.dnsChecked);
+  requests(state.waitingPartners || 0);
   openReports(state.openReports || 0);
   showUpdate(state.newerRelease || '');
   showAccountAlerts();
-  await route();
+}
+
+// refresh reads again what waits for the admin: at every page opened, each
+// minute while the window is looked at, and when it is looked at again (C118).
+// The lists stay as they are, so no row moves under the pointer. A session
+// that ended shows at the next thing pressed.
+async function refresh() {
+  if (!state.admin || document.hidden) return;
+  const now = await api('state').catch(() => null);
+  if (!now || !state.admin || now.admin !== state.admin) return;
+  state = now;
+  badges();
+}
+
+// openMenu opens or closes the rail's menu on a narrow window, and its
+// button says which (C127).
+function openMenu(open) {
+  document.querySelector('.rail').toggleAttribute('data-open', open);
+  document.querySelector('.menu-toggle').setAttribute('aria-expanded', String(open));
 }
 
 async function route() {
   const page = pages[location.pathname] || 'overview';
+  // What a page said the last time it was open is over (C117).
+  notice($('page-' + page), '');
   for (const p of Object.values(pages)) $('page-' + p).hidden = p !== page;
   for (const a of document.querySelectorAll('.rail [data-page]')) {
     if (a.dataset.page === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
@@ -271,7 +419,7 @@ async function route() {
   const alerts = $('account-alerts');
   $('page-' + page).querySelector('header').after(alerts);
   alerts.hidden = page === 'account';
-  document.querySelector('.rail').removeAttribute('data-open');
+  openMenu(false);
   document.title = (page === 'overview' ? 'Overview' : page[0].toUpperCase() + page.slice(1)) + ' · Mohur';
   try {
     if (page === 'overview') await overview();
@@ -329,7 +477,6 @@ function account() {
   const fails = state.codeFails || 0;
   const left = state.recoveryLeft || 0;
   const used = Boolean(state.recoveryUsed);
-  notice($('page-account'), '');
   $('acct-title').textContent = state.admin;
   $('acct-password').toggleAttribute('data-attention', fails > 0);
   $('acct-password-note').hidden = !fails;
@@ -377,7 +524,7 @@ function proveItIsYou() {
       resolve(d.returnValue === 'yes');
     };
     d.returnValue = '';
-    d.showModal();
+    showDialog(d);
     $('proof-password').focus();
   });
 }
@@ -392,7 +539,7 @@ async function newAuthenticator(why) {
     showKey('app', res);
     clearCode($('app-totp'));
     notice(d, why || '', why ? 'warn' : undefined);
-    if (!d.open) d.showModal();
+    showDialog(d);
     $('app-totp').focus();
   } catch (e) {
     if (d.open) notice(d, e.message, 'bad'); else notice($('page-account'), e.message, 'bad');
@@ -407,7 +554,7 @@ async function showNewCodes(codes, done, ended) {
   notice($('page-account'), done + others, 'good');
   if (!codes) return;
   showCodes($('codes-list'), codes);
-  $('codes-dialog').showModal();
+  showDialog($('codes-dialog'));
 }
 
 // ── This server: version and updates ────────────────────────────────────
@@ -488,7 +635,7 @@ function drawRetention(r) {
   retention = r;
   const group = $('ret-days');
   group.replaceChildren(...r.choices.map((d) => el('label', {},
-    el('input', { type: 'radio', name: 'ret-days', value: String(d), class: 'visually-hidden', onchange: () => chooseDays(d) }), el('span', {}, keptFor(d)))));
+    el('input', { type: 'radio', name: 'ret-days', value: String(d), class: 'visually-hidden', onchange: () => once('retention', () => chooseDays(d)) }), el('span', {}, keptFor(d)))));
   for (const input of group.querySelectorAll('input')) input.checked = Number(input.value) === r.days;
   $('ret-days-hint').textContent = r.days === 0
     ? 'Apps keep messages until Mohur is removed from the computer.'
@@ -499,7 +646,9 @@ function drawRetention(r) {
     : 'Their app says they were removed and stops, and their conversations stay on their computer.';
   $('ret-queue').textContent = `${r.queueDays} days on this server, encrypted, then dropped.`;
   $('ret-reports').textContent = `${r.reportDays} days after they are handled.`;
-  $('ret-left').textContent = `User name, name and day, for good, so the name is never given again. Those who wrote with them are told for ${r.leftDays} days.`;
+  $('ret-left').textContent = 'User name, name and day, which admin removed them, the partners they could write with, whether their app was to delete their conversations, and the number and public sign-in key of each of their devices: '
+    + `for good, so that the name is never given again and each device can be told. Those who wrote with them are told for ${r.leftDays} days.`;
+  $('ret-devices').textContent = `Number, public sign-in key and day, so that the device can be told: the newest ${r.removed} of each person. If another of the person's devices removed it, which one, and until the person leaves, both names.`;
   $('ret-copies').textContent = `The newest ${r.copies}, one a day. What is deleted stays in them for up to ${r.copies} days.`;
 }
 
@@ -548,7 +697,9 @@ async function overview() {
   $('ov-verified').textContent = o.dnsChecked ? 'Verified' : 'Not verified yet';
   $('ov-verified').dataset.kind = o.dnsChecked ? 'good' : 'warn';
   $('ov-server').textContent = 'https://' + o.server;
+  const mine = newest('overview');
   const [ppl, prt] = await Promise.all([api('people'), api('partners')]);
+  if (!mine()) return;
   const active = ppl.filter((p) => p.state === 'active').length;
   const invited = ppl.length - active;
   const connected = prt.filter((p) => p.state === 'connected').length;
@@ -563,7 +714,6 @@ async function overview() {
   const done = [Boolean(o.dnsChecked), active > 0, connected > 0].filter(Boolean).length;
   $('ov-steps').dataset.done = String(done);
   $('ov-progress').textContent = done === 3 ? 'All done' : `${done} of 3 done`;
-  requests(prt);
 }
 
 function step(id, done, text) {
@@ -574,8 +724,8 @@ function step(id, done, text) {
   p.dataset.kind = done ? 'good' : 'none';
 }
 
-function requests(prt) {
-  const n = prt.filter((p) => p.state === 'incoming' || p.state === 'key-changed').length;
+// requests shows on the rail how many partners wait for the admin.
+function requests(n) {
   $('rail-requests').hidden = n === 0;
   $('rail-requests').textContent = n;
 }
@@ -653,13 +803,6 @@ function seenWords(seen) {
   return 'last signed in ' + d.toLocaleDateString(undefined, { timeZone: 'UTC', day: 'numeric', month: 'short', ...year });
 }
 
-// shortDay says a date such as 3 Dec, with the year when it is not this one.
-function shortDay(unix) {
-  const d = new Date(unix * 1000);
-  const year = d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' };
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...year });
-}
-
 // deviceLines lists a person's devices: which device added each and when,
 // the app on it and the day it last signed in, and Remove on any but the
 // last. Below them are devices that another of the person's removed lately,
@@ -674,7 +817,7 @@ function deviceLines(p, oldestApp) {
     const seen = seenWords(d.seen);
     if (seen) facts.append(' · ' + seen);
     const remove = p.devices.length > 1
-      ? el('button', { type: 'button', class: 'link-button', 'aria-label': `Remove ${d.label} from ${p.name}'s devices`, onclick: () => removeDevice(p, d) }, 'Remove')
+      ? el('button', { type: 'button', class: 'link-button', 'aria-label': `Remove ${d.label} from ${p.name}'s devices`, onclick: onRow('people', p.username, () => removeDevice(p, d)) }, 'Remove')
       : null;
     return el('li', {}, glyph('i-device'), el('span', { class: 'device-who' }, el('strong', {}, d.label), facts), remove);
   }), ...(p.removed || []).map((g) => el('li', { class: 'device-removed' }, glyph('i-device'), el('span', { class: 'device-who' }, el('strong', {}, g.label),
@@ -692,51 +835,44 @@ async function personNow(p) {
   return now;
 }
 
-// onPeople runs what a button of a person's row does. When it cannot, the
-// page shows the list as it is now and says why; when the session ended, the
-// sign-in page has said so.
-async function onPeople(act) {
-  try {
-    await act();
-  } catch (e) {
-    if (e.status === 401) return;
-    await people().catch(() => {});
-    notice($('page-people'), e.message, e.stale ? 'warn' : 'bad');
-  }
-}
-
 async function people() {
   $('people-title').textContent = 'People in ' + state.org.name;
+  const mine = newest('people');
   const [list, choices, upd, left] = await Promise.all([api('people'), api('partners/choices'), api('updates'), api('people/left')]);
+  if (!mine()) return;
   partnerChoices = choices;
   const ul = $('people-list');
   ul.replaceChildren();
   $('people-empty').hidden = list.length > 0;
   for (const p of list) {
     p.devices ||= [];
+    const does = (act) => onRow('people', p.username, act);
     const side = el('div', { class: 'row-side' });
     if (p.state === 'active') {
       // An app older than this server allows was last seen before an upgrade.
       if (p.devices.some((d) => d.app && appOlder(d.app, upd.oldestApp))) side.append(pill('App out of date', 'warn'));
       else side.append(pill('Joined', 'good'));
-      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => resetDevice(p) }, 'New device'));
+      side.append(el('button', { type: 'button', class: 'secondary small', onclick: does(() => resetDevice(p)) }, 'New device'));
     } else {
       // No invite at all: a restore stopped every invite in its copy.
-      const label = !p.inviteExpires ? 'No invite' : p.inviteExpires * 1000 < Date.now() ? 'Invite expired' : 'Invited';
+      const label = !p.inviteExpires ? 'No invite' : ranOut(p) ? 'Invite expired' : 'Invited';
       side.append(pill(label, label === 'Invited' ? 'none' : 'warn'));
-      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => onPeople(async () => openInvite(await personNow(p))) }, 'New invite'));
+      side.append(el('button', { type: 'button', class: 'secondary small', onclick: does(async () => openInvite(await personNow(p))) }, 'New invite'));
     }
-    side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => onPeople(() => removePerson(p)) }, p.known ? 'Remove' : 'Withdraw'));
-    const sub = p.state === 'active' ? `${p.address} · joined ${when(p.joined)}`
-      : p.inviteExpires ? `${p.address} · invite works until ${when(p.inviteExpires)}` : `${p.address} · needs a new invite`;
+    side.append(el('button', { type: 'button', class: 'secondary small', onclick: does(() => removePerson(p)) }, p.known ? 'Remove' : 'Withdraw'));
+    // Each device's line says when it joined.
+    const sub = p.address + ' · ' + (p.state === 'active' ? `added ${shortDay(p.created)}` : !p.inviteExpires ? 'needs a new invite'
+      : ranOut(p) ? `invite expired on ${when(p.inviteExpires)}` : `invite works until ${when(p.inviteExpires)}`);
     const writes = el('span', { class: 'access-line' }, writesWith(p));
-    if (choices.length) writes.append(el('button', { type: 'button', class: 'link-button', onclick: () => onPeople(async () => openPerson(await personNow(p))) }, 'Change partners'));
+    if (choices.length) writes.append(el('button', { type: 'button', class: 'link-button', onclick: does(async () => openPerson(await personNow(p))) }, 'Change partners'));
     ul.append(el('li', { class: 'row' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(p.name)),
       el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), writes), side,
       p.state === 'active' && p.devices.length ? deviceLines(p, upd.oldestApp) : null));
   }
   drawLeft(left);
 }
+
+const ranOut = (p) => p.inviteExpires * 1000 < Date.now();
 
 // drawLeft lists the people who left, the most recent first.
 function drawLeft(left) {
@@ -762,7 +898,7 @@ function openPerson(p) {
   $('person-title').textContent = `Partners ${p.name} can write with`;
   pickList($('person-partners'), 'partners', partnerItems(partnerChoices), p.partnerDomains || [], 'No partners yet.');
   notice(d, '');
-  d.showModal();
+  showDialog(d);
 }
 
 // renewFor is the invited person whose invite the dialog renews, or null
@@ -791,7 +927,7 @@ function openInvite(person) {
   }
   pickList($('invite-partners'), 'partners', partnerItems(partnerChoices), person ? person.partnerDomains || [] : [], '');
   $('invite-partners-box').hidden = partnerChoices.length === 0;
-  d.showModal();
+  showDialog(d);
   (person ? $('invite-form').querySelector('[type=submit]') : $('invite-name')).focus();
 }
 
@@ -802,22 +938,28 @@ function showInvite(name, res) {
   $('invite-code').textContent = res.invite;
 }
 
-async function resetDevice(p) {
+// resetDevice stops all of a person's devices and shows an invite for a new
+// one, both in one change on the server.
+async function resetDevice(row) {
+  const p = await personNow(row);
   const first = p.name.split(/\s+/)[0];
   const n = p.devices.length;
+  if (!n) throw new Error(`${p.name} has no device now, so there is nothing to reset. Choose New invite to make another invite.`);
   const stop = n > 1 ? `All ${n} of ${first}'s devices stop` : `${first}'s device stops`;
   if (!await confirmAction(`New device for ${p.name}?`, `${stop} working at once, and you get a new invite for ${first}. Use this when ${first} has lost every device; a computer is added from one they still have. Everyone who writes with ${first} sees that their devices changed.`, 'Reset devices')) return;
-  try {
-    const res = await api('people/reset', { username: p.username });
-    // The code is shown first, so a list that fails to load cannot hide it.
-    openInvite();
-    showInvite(p.name, res);
-    await people().catch(() => {});
-  } catch (e) { notice($('page-people'), e.message, 'bad'); }
+  const res = await api('people/reset', { username: p.username });
+  // The code is shown first, so a list that fails to load cannot hide it.
+  openInvite();
+  showInvite(p.name, res);
+  await people().catch(() => {});
 }
 
 // removeDevice takes one device away from a person who has others.
-async function removeDevice(p, d) {
+async function removeDevice(row, line) {
+  const p = await personNow(row);
+  const d = p.devices.find((x) => x.id === line.id);
+  if (!d) throw new Error(`${line.label} is not one of ${p.name}'s devices any more.`);
+  if (p.devices.length === 1) throw new Error(`${d.label} is ${p.name}'s only device now. Remove ${p.name}, or choose New device.`);
   const first = p.name.split(/\s+/)[0];
   const rest = p.devices.length - 1;
   if (!await confirmAction(`Remove ${d.label}?`, `${first} keeps using Mohur on ${rest === 1 ? 'their other device' : `their other ${rest} devices`}.`, 'Remove device', [
@@ -825,11 +967,9 @@ async function removeDevice(p, d) {
     `Messages waiting for it are deleted. ${first}'s other ${rest === 1 ? 'device keeps' : 'devices keep'} everything.`,
     'Colleagues and partners stop sending to it. They are not told.',
   ])) return;
-  try {
-    await api('people/devices/remove', { username: p.username, device: d.id });
-    await people();
-    notice($('page-people'), `${d.label} was removed from ${p.name}'s devices.`);
-  } catch (e) { notice($('page-people'), e.message, 'bad'); }
+  await api('people/devices/remove', { username: p.username, device: d.id });
+  await people();
+  notice($('page-people'), `${d.label} was removed from ${p.name}'s devices.`);
 }
 
 // removePerson takes someone out in one step. Someone who joined leaves for
@@ -866,7 +1006,9 @@ function openReports(n) {
 }
 
 async function reports() {
+  const mine = newest('reports');
   const list = await api('reports');
+  if (!mine()) return;
   openReports(list.filter((r) => !r.closed).length);
   const ul = $('report-list');
   ul.replaceChildren();
@@ -888,7 +1030,7 @@ async function reports() {
     } else {
       side.append(pill('Open', 'warn'));
       side.append(el('a', { class: 'button secondary small', href: r.aboutHere ? '/people' : '/partners', 'data-link': '' }, r.aboutHere ? 'People' : 'Partners'));
-      side.append(el('button', { type: 'button', class: 'small', onclick: () => closeReport(r) }, 'Mark handled'));
+      side.append(el('button', { type: 'button', class: 'small', onclick: onRow('reports', r.id, () => closeReport(r)) }, 'Mark handled'));
     }
     const li = el('li', { class: 'row' }, el('span', { class: 'avatar flag', 'aria-hidden': 'true' }), main, side);
     if (r.closed) li.dataset.closed = ''; else li.dataset.attention = '';
@@ -897,11 +1039,9 @@ async function reports() {
 }
 
 async function closeReport(r) {
-  try {
-    await api('reports/close', { id: r.id });
-    await reports();
-    notice($('page-reports'), 'Marked handled.');
-  } catch (e) { notice($('page-reports'), e.message, 'bad'); }
+  await api('reports/close', { id: r.id });
+  await reports();
+  notice($('page-reports'), 'Marked handled.');
 }
 
 const stateWords = {
@@ -911,10 +1051,22 @@ const stateWords = {
   'key-changed': ['Key changed', 'bad'],
 };
 
+// theirsWords says how many of a partner's people ours see. A list from
+// before the partner stopped answering is said to be that (C59).
 function theirsWords(p) {
-  if (p.state !== 'connected' || p.theirs === undefined) return '';
+  if (p.state !== 'connected') return '';
+  if (p.theirs === undefined) return ' · its list of people is not read yet';
+  if (p.theirsOld) return ` · you saw ${p.theirs || 'none'} of their people when it last answered`;
   if (p.theirs === 0) return ' · you see none of their people yet';
   return ` · you see ${p.theirs} of their people`;
+}
+
+// sinceWords says since when a partner stands as it does. One connected before
+// that was kept says when it was asked (C122).
+function sinceWords(p) {
+  if (p.state === 'key-changed') return 'paused until you review its new key';
+  if (p.state === 'connected' && p.since) return `connected since ${shortDay(p.since)}`;
+  return `asked ${shortDay(p.since || p.created)}`;
 }
 
 // versionLine says that a partner runs another Mohur than this one, as its
@@ -971,7 +1123,7 @@ function heldLine(p) {
   if (!p.heldSince || Date.now() / 1000 - p.heldSince < 10 * 60) return null;
   return el('span', { class: 'must-update', 'data-kind': 'quiet' }, glyph('i-wait'),
     el('span', {}, el('strong', {}, `Messages for ${p.name} wait here since ${when(p.heldSince)}.`),
-      ` Any it has not taken within 30 days are deleted, the first on ${day(p.heldSince + 30 * 86400)}.`));
+      ` Any it has not taken within 30 days are deleted, the first on ${shortDay(p.heldSince + 30 * 86400)}.`));
 }
 
 function accessWords(p, names) {
@@ -979,21 +1131,12 @@ function accessWords(p, names) {
   return listWords(p.people.map((u) => names[u] || u));
 }
 
-// onPartners runs what a button of a partner's row does, as onPeople does.
-async function onPartners(act) {
-  try {
-    await act();
-  } catch (e) {
-    if (e.status === 401) return;
-    await partners().catch(() => {});
-    notice($('page-partners'), e.message, e.stale ? 'warn' : 'bad');
-  }
-}
-
 async function partners() {
+  const mine = newest('partners');
   const [list, ppl] = await Promise.all([api('partners'), api('people')]);
+  if (!mine()) return;
   const names = Object.fromEntries(ppl.map((x) => [x.username, x.name]));
-  requests(list);
+  requests(list.filter((p) => p.state === 'incoming' || p.state === 'key-changed').length);
   const ul = $('partner-list');
   ul.replaceChildren();
   $('partner-empty').hidden = list.length > 0;
@@ -1005,6 +1148,7 @@ async function partners() {
   const rank = (p) => (p.state === 'connected' && (p.version || p.clock || longHeld(p)) ? 2 : order[p.state]);
   list.sort((a, b) => rank(a) - rank(b) || a.domain.localeCompare(b.domain));
   for (const [i, p] of list.entries()) {
+    const does = (act) => onRow('partners', p.domain, act);
     const version = versionLine(p, i);
     const clock = clockLine(p);
     const words = Math.abs(p.clock || 0) > 300 ? ['Clock differs', 'warn'] : { older: ['Must update', 'warn'], newer: ['Update this server', 'warn'] }[p.version];
@@ -1014,19 +1158,19 @@ async function partners() {
     if (version.length || clock || longHeld(p)) li.dataset.attention = '';
     if (p.state === 'incoming') {
       li.dataset.attention = '';
-      side.append(el('button', { type: 'button', class: 'small', onclick: () => onPartners(() => accept(p)) }, 'Accept'));
-      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => onPartners(() => removePartner(p, 'Decline')) }, 'Decline'));
+      side.append(el('button', { type: 'button', class: 'small', onclick: does(() => accept(p)) }, 'Accept'));
+      side.append(el('button', { type: 'button', class: 'secondary small', onclick: does(() => removePartner(p, 'Decline')) }, 'Decline'));
     } else if (p.state === 'key-changed') {
       li.dataset.attention = '';
-      side.append(el('button', { type: 'button', class: 'small', onclick: () => trust(p) }, 'Review'));
-      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => onPartners(() => removePartner(p, 'Remove')) }, 'Remove'));
+      side.append(el('button', { type: 'button', class: 'small', onclick: does(() => trust(p)) }, 'Review'));
+      side.append(el('button', { type: 'button', class: 'secondary small', onclick: does(() => removePartner(p, 'Remove')) }, 'Remove'));
     } else {
-      side.append(el('button', { type: 'button', class: 'secondary small', onclick: () => onPartners(() => removePartner(p, p.state === 'outgoing' ? 'Cancel request' : 'Disconnect')) }, p.state === 'outgoing' ? 'Cancel' : 'Disconnect'));
+      side.append(el('button', { type: 'button', class: 'secondary small', onclick: does(() => removePartner(p, p.state === 'outgoing' ? 'Cancel request' : 'Disconnect')) }, p.state === 'outgoing' ? 'Cancel' : 'Disconnect'));
     }
-    const sub = p.state === 'incoming' ? `${p.domain} · verified by its domain · asked ${when(p.updated)}`
-      : `${p.domain}${theirsWords(p)} · since ${when(p.created)}${p.unsent ? ' · not reached yet, Mohur keeps trying' : ''}`;
+    const sub = p.state === 'incoming' ? `${p.domain} · verified by its domain · ${sinceWords(p)}`
+      : `${p.domain}${theirsWords(p)} · ${sinceWords(p)}${p.unsent ? ' · not reached yet, Mohur keeps trying' : ''}`;
     const access = p.state === 'incoming' ? null : el('span', { class: 'access-line', 'data-kind': p.people.length ? 'some' : 'none' }, 'Who can write:', el('strong', {}, accessWords(p, names)),
-      el('button', { type: 'button', class: 'link-button', onclick: () => onPartners(() => openAccess(p)) }, p.people.length ? 'Change' : 'Choose people'));
+      el('button', { type: 'button', class: 'link-button', onclick: does(() => openAccess(p)) }, p.people.length ? 'Change' : 'Choose people'));
     const details = p.securityCode ? el('details', {}, el('summary', {}, 'Security code'),
       el('p', { class: 'help' }, 'Both admins see the same code. You do not need to compare it, but you can, on a call, for extra certainty.'),
       el('p', { class: 'code-groups' }, p.securityCode)) : null;
@@ -1049,24 +1193,32 @@ async function trust(p) {
     `${p.domain} now shows a different organization key. Its domain record and certificate both confirm the new one. Accept it only if ${p.name} told you they moved or rebuilt their Mohur server. Accepting asks them to connect again. New security code: ${p.newCode}`, 'Accept new key');
   if (!ok) return;
   const name = p.newName || p.name;
-  try {
-    const res = await api('partners/trust', { domain: p.domain, key: p.newKey });
-    await partners();
-    notice($('page-partners'), res.note || (res.state === 'connected'
-      ? `New key accepted. Connected with ${name} again.`
-      : `New key accepted. ${name} is asked to connect again; you are connected once its admin accepts.`));
-  } catch (e) {
-    notice($('page-partners'), e.message, 'bad');
-    // A key that changed again shows on the list, to review.
-    await partners().catch(() => {});
-  }
+  // A key that changed again shows on the list, to review.
+  const res = await api('partners/trust', { domain: p.domain, key: p.newKey });
+  await partners();
+  notice($('page-partners'), res.note || (res.state === 'connected'
+    ? `New key accepted. Connected with ${name} again.`
+    : `New key accepted. ${name} is asked to connect again; you are connected once its admin accepts.`));
+}
+
+// endWords is the question before a partner is declined, cancelled, removed or
+// disconnected: what that does, and what goes with it (C123).
+function endWords(p) {
+  const goes = [
+    `Messages and files that still wait here for ${p.name} are deleted.`,
+    `Who here can write with ${p.name} is forgotten. If you connect again, you choose them again.`,
+    "Conversations stay on everyone's computers.",
+  ];
+  return {
+    incoming: [`${p.owner || p.domain} cannot ask to connect again for 30 days. You can still connect to ${p.name} yourself.`, []],
+    outgoing: [`Your request to ${p.name} is taken back. You can ask again later.`, goes.slice(0, 2)],
+    'key-changed': [`The connection with ${p.name} ends, and its new key is not accepted. Connecting again later takes both admins.`, goes],
+  }[p.state] || [`People at ${state.org.name} and ${p.name} can no longer write to each other. Connecting again later takes both admins.`, goes];
 }
 
 async function removePartner(p, verb) {
-  const text = p.state === 'incoming'
-    ? `${p.owner || p.domain} cannot ask to connect again for 30 days. You can still connect to ${p.name} yourself.`
-    : 'People in the two organizations can no longer write to each other. You can connect again later.';
-  if (!await confirmAction(`${verb}: ${p.name}?`, text, verb)) return;
+  const [text, goes] = endWords(p);
+  if (!await confirmAction(`${verb}: ${p.name}?`, text, verb, goes)) return;
   // The server ends only what the page showed: a request another admin
   // accepted meanwhile is a connection, and stays one.
   const res = await api('partners/remove', { domain: p.domain, state: p.state });
@@ -1094,7 +1246,7 @@ async function openAccess(p, fresh) {
   $('access-all').hidden = ppl.length < 2;
   $('access-cancel').textContent = fresh ? 'Later' : 'Cancel';
   notice(d, '');
-  d.showModal();
+  showDialog(d);
 }
 
 let found = null;
@@ -1104,7 +1256,7 @@ function openConnect() {
   $('connect-found').hidden = true;
   $('connect-submit').textContent = 'Check';
   notice($('connect-dialog'), '');
-  $('connect-dialog').showModal();
+  showDialog($('connect-dialog'));
   $('connect-domain').focus();
 }
 
@@ -1141,18 +1293,32 @@ function confirmAction(title, text, yes, items = []) {
     d.onclose = () => resolve(d.returnValue === 'yes');
     d.returnValue = '';
     $('confirm-yes').value = 'yes';
-    d.showModal();
+    showDialog(d);
   });
 }
 
 // ── Wiring ───────────────────────────────────────────────────────────────
 
 function wire() {
+  // The second click of a double click does nothing: by then the page may
+  // show another button at the same place, such as Done over an invite that no
+  // one has copied yet (C116).
+  document.addEventListener('click', (ev) => {
+    if (ev.detail < 2 || !ev.target.closest('button')) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+  }, true);
+  // A form whose dialog closed waits for no answer.
+  for (const f of document.querySelectorAll('dialog form')) {
+    const d = f.closest('dialog');
+    d.addEventListener('close', () => { if (!d.open) letGo(f); });
+  }
   document.addEventListener('click', (ev) => {
     const a = ev.target.closest('a[data-link]');
     if (a && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey) {
       ev.preventDefault();
       if (location.pathname !== a.getAttribute('href')) history.pushState(null, '', a.getAttribute('href'));
+      refresh();
       route();
       return;
     }
@@ -1178,17 +1344,17 @@ function wire() {
     }
     if (ev.target.closest('[data-close]')) ev.target.closest('dialog').close();
   });
-  window.addEventListener('popstate', () => (state.admin ? route() : load()));
-
-  document.querySelector('.menu-toggle').addEventListener('click', (ev) => {
-    const rail = document.querySelector('.rail');
-    const open = !rail.hasAttribute('data-open');
-    if (open) rail.setAttribute('data-open', ''); else rail.removeAttribute('data-open');
-    ev.currentTarget.setAttribute('aria-expanded', String(open));
+  window.addEventListener('popstate', () => {
+    if (!state.admin) { load(); return; }
+    refresh();
+    route();
   });
+  setInterval(refresh, 60000);
+  document.addEventListener('visibilitychange', refresh);
 
-  $('setup-code-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
+  document.querySelector('.menu-toggle').addEventListener('click', () => openMenu(!document.querySelector('.rail').hasAttribute('data-open')));
+
+  onForm('setup-code-form', async () => {
     try {
       setupCode = $('setup-code-input').value.trim();
       const res = await api('setup/start', { code: setupCode });
@@ -1211,9 +1377,8 @@ function wire() {
     if (!$('setup-server').dataset.touched) $('setup-server').value = typed ? server : '';
   });
   $('setup-server').addEventListener('input', () => { $('setup-server').dataset.touched = '1'; });
-  $('setup-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const f = Object.fromEntries(new FormData(ev.target));
+  onForm('setup-form', async () => {
+    const f = Object.fromEntries(new FormData($('setup-form')));
     try {
       const res = await api('setup/finish', { ...f, code: setupCode });
       $('setup-details').hidden = true;
@@ -1262,8 +1427,7 @@ function wire() {
     $('signin-code').disabled = n !== 2;
     codeMode(signin, 'phone');
   };
-  signin.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
+  onForm('signin-form', async () => {
     if (signin.dataset.step !== '2') {
       notice($('signin'), '');
       $('signin-who').textContent = $('signin-user').value.trim();
@@ -1276,7 +1440,8 @@ function wire() {
       signin.reset();
       signinStep(1);
       notice($('signin'), '');
-      history.replaceState(null, '', '/');
+      history.replaceState(null, '', wanted);
+      wanted = '/';
       await load();
     } catch (e) {
       notice($('signin'), e.message, 'bad');
@@ -1299,8 +1464,7 @@ function wire() {
       load();
     });
   }
-  $('reset-code-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
+  onForm('reset-code-form', async () => {
     try {
       resetCode = $('reset-code-input').value.trim();
       const res = await api('reset/start', { code: resetCode });
@@ -1312,9 +1476,8 @@ function wire() {
       $('reset-password').focus();
     } catch (e) { notice($('reset'), e.message, 'bad'); }
   });
-  $('reset-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const f = Object.fromEntries(new FormData(ev.target));
+  onForm('reset-form', async () => {
+    const f = Object.fromEntries(new FormData($('reset-form')));
     try {
       const res = await api('reset/finish', { ...f, code: resetCode });
       $('reset-details').hidden = true;
@@ -1354,20 +1517,22 @@ function wire() {
     forgetSecrets();
     signin.reset();
     signinStep(1);
+    // Whoever signs in next starts at the overview, with nothing said before.
+    history.replaceState(null, '', '/');
     await load();
+    notice($('signin'), '');
   });
 
   // Account: each change goes to the server as it is; fresh() asks for the
   // password and a code first when the server wants them. What a dialog
   // showed or had typed in it goes when it closes.
-  $('proof-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
+  onForm('proof-form', async (mine) => {
     const d = $('proof-dialog');
     try {
       await api('account/confirm', { password: $('proof-password').value, code: $('proof-code').value.trim() });
-      d.close('yes');
+      if (mine()) d.close('yes');
     } catch (e) {
-      if (e.status === 401) return; // the session ended; the sign-in page says why
+      if (!mine()) return; // it was cancelled, or the session ended and the sign-in page says why
       notice(d, e.message, 'bad');
       clearCode($('proof-code'));
       // After a wrong password, the next six digits would send it again.
@@ -1382,11 +1547,10 @@ function wire() {
 
   $('acct-password-open').addEventListener('click', () => {
     notice($('password-dialog'), '');
-    $('password-dialog').showModal();
+    showDialog($('password-dialog'));
     $('password-new').focus();
   });
-  $('password-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
+  onForm('password-form', async () => {
     const d = $('password-dialog');
     if ($('password-new').value !== $('password-again').value) {
       notice(d, 'The two passwords differ. Type the new one again.', 'bad');
@@ -1402,9 +1566,8 @@ function wire() {
     } catch (e) { notice(d, e.message, 'bad'); }
   });
 
-  $('acct-app-open').addEventListener('click', () => newAuthenticator());
-  $('app-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
+  onButton('acct-app-open', () => newAuthenticator());
+  onForm('app-form', async () => {
     const d = $('app-dialog');
     try {
       const res = await fresh('account/authenticator/finish', { totp: $('app-totp').value.trim() });
@@ -1422,7 +1585,8 @@ function wire() {
     }
   });
 
-  $('acct-codes-open').addEventListener('click', async () => {
+  onButton('acct-codes-open', async () => {
+    notice($('page-account'), '');
     if (!(await confirmAction('Make new recovery codes?', 'The codes you have now stop working, used or not, and every other computer signed in as you is signed out.', 'Make new codes'))) return;
     try {
       const res = await fresh('account/recovery', {});
@@ -1441,23 +1605,32 @@ function wire() {
   // lookAgain follows a save that others' changes made stale: again shows how
   // things are now. When that cannot be read, or there is nothing to show any
   // more, the dialog closes and the page says why.
-  const lookAgain = async (d, onPage, again) => {
-    await onPage(async () => {
+  const lookAgain = async (d, page, again) => {
+    await tryOn(page, async () => {
       try { await again(); } catch (e) { d.close(); throw e; }
     });
   };
-  $('invite-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
+  // failed says why a form's change was not made: in its dialog, or, when that
+  // closed before the answer, on its page.
+  const failed = async (mine, d, page, e) => {
+    if (mine()) notice(d, e.message, 'bad'); else await tryOn(page, async () => { throw e; });
+  };
+  onForm('invite-form', async (mine) => {
+    notice($('invite-dialog'), '');
     const f = { name: $('invite-name').value, username: $('invite-user').value, partners: picked($('invite-partners')) };
     if (renewFor) Object.assign(f, { renew: renewFor.created, was: renewFor.partnerDomains });
     try {
       const res = await api('people/invite', f);
-      showInvite(f.name, res);
-      delete $('invite-user').dataset.touched;
+      const seen = mine();
+      if (seen) {
+        showInvite(f.name, res);
+        delete $('invite-user').dataset.touched;
+      }
       await people().catch(() => {});
+      if (!seen) notice($('page-people'), `The invite for ${f.name} was made, but its window was closed before it could be shown. Choose New invite on their row to get one to send.`, 'warn');
     } catch (e) {
-      if (!e.stale) { notice($('invite-dialog'), e.message, 'bad'); return; }
-      await lookAgain($('invite-dialog'), onPeople, async () => {
+      if (!e.stale || !mine()) { await failed(mine, $('invite-dialog'), 'people', e); return; }
+      await lookAgain($('invite-dialog'), 'people', async () => {
         const was = renewFor ? renewFor.partnerDomains : [];
         if (renewFor) renewFor = await personNow(renewFor);
         else partnerChoices = await api('partners/choices');
@@ -1469,18 +1642,19 @@ function wire() {
   $('access-all').addEventListener('click', () => {
     for (const b of $('access-people').querySelectorAll('input')) b.checked = true;
   });
-  $('access-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
+  onForm('access-form', async (mine) => {
+    notice($('access-dialog'), '');
     const people = picked($('access-people'));
+    const p = accessFor;
     try {
-      await api('partners/access', { domain: accessFor.domain, was: accessFor.people, people });
-      $('access-dialog').close();
-      notice($('page-partners'), people.length ? `Saved. ${people.length === 1 ? 'One person' : people.length + ' people'} here can write with ${accessFor.name}.`
-        : `Saved. No one at ${state.org.name} can write with ${accessFor.name}.`);
+      await api('partners/access', { domain: p.domain, was: p.people, people });
+      if (mine()) $('access-dialog').close();
+      notice($('page-partners'), people.length ? `Saved. ${people.length === 1 ? 'One person' : people.length + ' people'} here can write with ${p.name}.`
+        : `Saved. No one at ${state.org.name} can write with ${p.name}.`);
       await partners();
     } catch (e) {
-      if (!e.stale) { notice($('access-dialog'), e.message, 'bad'); return; }
-      await lookAgain($('access-dialog'), onPartners, async () => {
+      if (!e.stale || !mine()) { await failed(mine, $('access-dialog'), 'partners', e); return; }
+      await lookAgain($('access-dialog'), 'partners', async () => {
         const was = accessFor.people;
         const [now, ppl] = await readAccess(accessFor.domain);
         accessFor = now;
@@ -1488,16 +1662,17 @@ function wire() {
       });
     }
   });
-  $('person-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
+  onForm('person-form', async (mine) => {
+    notice($('person-dialog'), '');
+    const p = personFor;
     try {
-      await api('people/partners', { username: personFor.username, was: personFor.partnerDomains, partners: picked($('person-partners')) });
-      $('person-dialog').close();
-      notice($('page-people'), `Saved ${personFor.name}'s partners.`);
+      await api('people/partners', { username: p.username, was: p.partnerDomains, partners: picked($('person-partners')) });
+      if (mine()) $('person-dialog').close();
+      notice($('page-people'), `Saved ${p.name}'s partners.`);
       await people();
     } catch (e) {
-      if (!e.stale) { notice($('person-dialog'), e.message, 'bad'); return; }
-      await lookAgain($('person-dialog'), onPeople, async () => {
+      if (!e.stale || !mine()) { await failed(mine, $('person-dialog'), 'people', e); return; }
+      await lookAgain($('person-dialog'), 'people', async () => {
         const was = personFor.partnerDomains;
         personFor = await personNow(personFor);
         pickAgain($('person-dialog'), $('person-partners'), 'partners', partnerItems(partnerChoices), was, personFor.partnerDomains, 'Save');
@@ -1506,18 +1681,22 @@ function wire() {
   });
 
   $('connect-open').addEventListener('click', openConnect);
+  // Another domain typed waits for no answer about the one before.
   $('connect-domain').addEventListener('input', () => {
+    letGo($('connect-form'));
+    notice($('connect-dialog'), '');
     found = null;
     $('connect-found').hidden = true;
     $('connect-submit').textContent = 'Check';
   });
-  $('connect-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const d = $('connect-domain').value;
+  onForm('connect-form', async (mine) => {
+    const org = found;
     try {
-      if (!found) {
+      if (!org) {
         notice($('connect-dialog'), 'Checking the domain record and certificate…');
-        found = await api('partners/preview', { domain: d });
+        const seen = await api('partners/preview', { domain: $('connect-domain').value });
+        if (!mine()) return;
+        found = seen;
         $('connect-name').textContent = found.name;
         $('connect-where').textContent = `${found.domain} · ${found.server}`;
         $('connect-found').hidden = false;
@@ -1525,15 +1704,20 @@ function wire() {
         notice($('connect-dialog'), '');
         return;
       }
-      const res = await api('partners/connect', { domain: found.domain });
-      $('connect-dialog').close();
-      notice($('page-partners'), res.note || (res.state === 'connected' ? `Connected with ${found.name}.` : `Request sent. ${found.name}'s admin will see it on their Partners page.`));
+      notice($('connect-dialog'), '');
+      const res = await api('partners/connect', { domain: org.domain });
+      const open = mine();
+      if (open) $('connect-dialog').close();
+      notice($('page-partners'), res.note || (res.state === 'connected' ? `Connected with ${org.name}.` : `Request sent. ${org.name}'s admin will see it on their Partners page.`));
       await partners();
-      await onPartners(() => openAccess(found, true));
-    } catch (e) { notice($('connect-dialog'), e.message, 'bad'); }
+      if (open) await tryOn('partners', () => openAccess(org, true));
+    } catch (e) {
+      // A check that no one waits for any more is over.
+      if (org || mine()) await failed(mine, $('connect-dialog'), 'partners', e);
+    }
   });
 
-  $('upd-check').addEventListener('click', async () => {
+  onButton('upd-check', async () => {
     notice($('page-server'), 'Asking GitHub for the latest signed release list…');
     try {
       const u = await api('updates/check', {});
@@ -1543,11 +1727,11 @@ function wire() {
   });
   $('ret-erase').addEventListener('change', (ev) => {
     const on = ev.target.checked;
-    saveRetention(retention, { days: retention.days, eraseOnRemoval: on }, on
+    once('retention', () => saveRetention(retention, { days: retention.days, eraseOnRemoval: on }, on
       ? 'From now on, when you remove someone, their app deletes their conversations the next time it connects.'
-      : "From now on, a removed person's app keeps their conversations.");
+      : "From now on, a removed person's app keeps their conversations."));
   });
-  $('upd-daily').addEventListener('change', async (ev) => {
+  $('upd-daily').addEventListener('change', (ev) => once('daily check', async () => {
     const on = ev.target.checked;
     try {
       const u = await api('updates/daily', { daily: on });
@@ -1557,15 +1741,15 @@ function wire() {
       ev.target.checked = !on;
       notice($('page-server'), e.message, 'bad');
     }
-  });
-  $('dom-check').addEventListener('click', async () => {
+  }));
+  onButton('dom-check', async () => {
     notice($('page-domain'), 'Checking, as a partner would…');
     try {
       const res = await api('domain/check', {});
-      state = await api('state');
-      domain();
       // A check DNS gave no answer to changes nothing, the mark included.
-      $('rail-domain-warn').hidden = Boolean(state.org && state.org.dnsChecked);
+      state = await api('state');
+      badges();
+      domain();
       notice($('page-domain'), res.ok ? 'Verified. Partners can find you now.' : res.problem, res.ok ? '' : res.unsure ? 'warn' : 'bad');
     } catch (e) { notice($('page-domain'), e.message, 'bad'); }
   });

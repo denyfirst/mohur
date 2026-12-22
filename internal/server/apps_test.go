@@ -48,8 +48,8 @@ func (o *org) app(username string) string {
 	var people []personView
 	o.adminCall("people", nil, &people, 200)
 	for _, p := range people {
-		if p.Username == username {
-			return p.App
+		if p.Username == username && len(p.Devices) > 0 {
+			return p.Devices[0].App
 		}
 	}
 	return "missing"

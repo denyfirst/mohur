@@ -16,11 +16,13 @@ type retentionView struct {
 	Choices []int `json:"choices"`
 	// QueueDays is how long messages and files wait for someone to collect
 	// them; ReportDays how long a handled report stays; LeftDays how long
-	// those who wrote with someone are told that they left; Copies how many
-	// daily copies of the database are kept.
+	// those who wrote with someone are told that they left; Removed how many
+	// of one person's removed devices are remembered; Copies how many daily
+	// copies of the database are kept.
 	QueueDays  int `json:"queueDays"`
 	ReportDays int `json:"reportDays"`
 	LeftDays   int `json:"leftDays"`
+	Removed    int `json:"removed"`
 	Copies     int `json:"copies"`
 }
 
@@ -28,7 +30,7 @@ func (s *Server) retentionView() retentionView {
 	const day = 24 * 60 * 60
 	return retentionView{Retention: s.st.Retention(), Choices: store.RetentionDays,
 		QueueDays: int(proto.QueueLifetime.Seconds()) / day, ReportDays: int(store.ReportKeep.Seconds()) / day,
-		LeftDays: int(LeftShown.Seconds()) / day, Copies: backups.Keep}
+		LeftDays: int(LeftShown.Seconds()) / day, Removed: store.MaxRemoved, Copies: backups.Keep}
 }
 
 func (s *Server) retentionState(w http.ResponseWriter, _ *http.Request, _ string) {

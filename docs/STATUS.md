@@ -150,6 +150,13 @@
   request at once leaves both organizations agreeing; a choice that holds
   already wakes no app; a page that does not say what it showed is told to
   load again.
+  How the admin pages behave is tested in a real browser, with answers held
+  back: every button pressed twice sends once; a double click leaves a new
+  invite on the page; a late answer never shows in a dialog opened since;
+  errors go when they are over; and signing in again goes back to the page.
+  The server's tests cover what waits for the admin, the count of a partner's
+  people without those who left, since when a partner is connected through
+  every step a connection can take, and a second New device.
   Refresh reads partners afresh at most six times a minute per person, and
   never on any value but `fresh=1`.
   Mail for a partner that is cut off, busy, unable to store it now or
