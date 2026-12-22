@@ -42,7 +42,10 @@ function Test-Push($statement, [string]$why, [string]$stop) {
 }
 
 $saved = @{}
-foreach ($k in 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_DIR', 'GIT_WORK_TREE') { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $null) }
+# Set-Item takes a variable away when it gets no value.
+# [Environment]::SetEnvironmentVariable would leave an empty one behind in a
+# newer PowerShell, and git takes an empty GIT_WORK_TREE for a setting.
+foreach ($k in 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_DIR', 'GIT_WORK_TREE') { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $null }
 New-Item -ItemType Directory $tmp | Out-Null
 Push-Location $tmp
 try {
@@ -81,7 +84,7 @@ try {
   Test-Push $release 'and nothing is pushed where the tag was not made' "$($release.Tag) $another"
 } finally {
   Pop-Location
-  foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+  foreach ($k in $saved.Keys) { Set-Item "Env:$k" $saved[$k] }
   Remove-Item -Recurse -Force $tmp
 }
 if ($failed) { throw "A statement that pushes a tag did the wrong thing in $failed case(s)." }

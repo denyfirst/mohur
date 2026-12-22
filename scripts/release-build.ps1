@@ -56,7 +56,7 @@ try {
   $line = Select-String -Path go.mod -Pattern '^go (\d+\.\d+\.\d+)\s*$' -CaseSensitive | Select-Object -First 1
   if (-not $line) { throw 'go.mod names no exact Go version.' }
   $go = 'go' + $line.Matches[0].Groups[1].Value
-  foreach ($k in $vars) { [Environment]::SetEnvironmentVariable($k, $null) }
+  foreach ($k in $vars) { Set-Item "Env:$k" $null }
   $env:GOENV = 'off'
   $env:GOTOOLCHAIN = $go
   $env:GOWORK = 'off'
@@ -93,6 +93,8 @@ try {
   Write-Host ''
   Write-Host "Built with $go from $(git rev-parse HEAD) in $out."
 } finally {
-  foreach ($k in $vars) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+  # One that was not there goes: [Environment]::SetEnvironmentVariable would
+  # leave it behind, empty, in a newer PowerShell.
+  foreach ($k in $vars) { Set-Item "Env:$k" $saved[$k] }
   Pop-Location
 }

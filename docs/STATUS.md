@@ -754,7 +754,7 @@
   So were 20 checks of the newest release a server knows and of whose list
   it reads, 5 of what the Server page says of it, 18 of who signed a tag or a
   pull request, 16 of what a build waits for, 4 of the publish block, and 3
-  more of what `release.ps1` asks before it signs. So were 21 checks of what
+  more of what `release.ps1` asks before it signs. So were 22 checks of what
   a build takes from its machine and says in `BUILD`, 11 more of what
   `release.ps1` signs, 6 of the release check, 9 of the install lines, 8 of
   the statements that push a tag, and 17 of what a release is signed for.

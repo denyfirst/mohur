@@ -13,19 +13,24 @@ $out = Join-Path $root '.work/release/v0.0.0'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mohur-build-test-' + [guid]::NewGuid())
 $failed = 0
 function Write-Lf([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text) }
+# The shell's variables, an empty one among them.
+function Get-Shell { $all = [Environment]::GetEnvironmentVariables(); return @($all.Keys | Sort-Object | ForEach-Object { "$_=$($all[$_])" }) }
 # Builds with the settings given, keeps the result in $tmp/$name, and returns
-# '' or why the build failed.
+# '' or why the build failed. The build has to leave the shell as it was.
 function Invoke-Build([string]$name, [hashtable]$set, [string]$workflow = '') {
   $saved = @{}
-  foreach ($k in $set.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $set[$k]) }
+  foreach ($k in $set.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $set[$k] }
+  $before = Get-Shell
   $more = @{}; if ($workflow) { $more.Workflow = $workflow }
   try {
     & (Join-Path $PSScriptRoot 'release-build.ps1') -Version v0.0.0 -DryRun @more *> "$tmp/log"
-    foreach ($k in $set.Keys) { if ([Environment]::GetEnvironmentVariable($k) -cne $set[$k]) { return "it left $k as $([Environment]::GetEnvironmentVariable($k))" } }
+    $left = @(Compare-Object $before (Get-Shell) -CaseSensitive | Where-Object { $_.SideIndicator -eq '=>' } | ForEach-Object { $_.InputObject })
+    $gone = @(Compare-Object $before (Get-Shell) -CaseSensitive | Where-Object { $_.SideIndicator -eq '<=' } | ForEach-Object { $_.InputObject })
+    if ($left.Count -or $gone.Count) { return "it left the shell with $($left -join ', ') and without $($gone -join ', ')" }
     Copy-Item -Recurse $out "$tmp/$name"
     return ''
   } catch { return "$_ $((Get-Content "$tmp/log" -Tail 3 -ErrorAction SilentlyContinue) -join ' ')" } finally {
-    foreach ($k in $set.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    foreach ($k in $set.Keys) { Set-Item "Env:$k" $saved[$k] }
     if (Test-Path $out) { Remove-Item -Recurse -Force $out }
   }
 }
