@@ -84,7 +84,7 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 
 - About you: your user name and display name, which your admin gives you, and for each of your devices: its name, when it was added and from which of your devices, the version of the Mohur app on it, the day it last signed in (the date in UTC, not the time), its public keys and its certificate. For each device removed from your account, up to the newest 100: its number, its public sign-in key and when it was removed, so that it can be told; and, when another of your devices removed it, which one, and both names until you leave.
 - Encrypted messages and files waiting for you, with their sender, recipient, time and size.
-- The reports you send, until 90 days after your admin handled them.
+- The reports you send, and those others here send about you, until 90 days after your admin handled them, also when you have left by then.
 - The partners your admin connected, and those of their people you may write to.
 - How long your organization's apps keep messages, and whether a removed person's app deletes them, as your admin chose.
 - A log of events, such as a device joining, a person being removed or a report arriving, with user names. It holds no message content and not who writes with whom. It holds the IP address of someone who connects in two cases only: where an admin sets up the server, signs in or changes their own sign-in, or someone tries to, and where the server turns connections away because one network, or all together, hold too many. Your organization decides how long the log is kept.

@@ -199,10 +199,18 @@
   answer or is refused. Every test that runs a server checks its log for
   that.
   Reports reach only the reporter's own admin; the partner hears nothing.
-  Malformed addresses, reports about oneself, unknown reasons, long notes,
-  control characters, a sixth report in a minute and cross-site admin calls
-  are refused. A note is sealed at rest and does not open if it is moved to
-  another report. Open reports are capped, and handled ones are pruned.
+  Malformed addresses, reports about oneself, about no one here, about
+  someone who has not joined and about anyone at an organization that is not
+  connected or that the person may not write with, unknown reasons, long
+  notes, a sixth report in a minute, also from another address, and cross-site
+  admin calls are refused. A note is sealed at rest and does not open if it is
+  moved to another report. What a person may paste into a note is fuzzed: no
+  control character and none that reorders text reaches the admin. Open
+  reports are capped, for each person and in all, also with a pile from before
+  there was a cap for each; all of one person's are handled at once without
+  one that came since; handled ones are pruned; and damaged records keep no
+  other report from being sent, listed or counted. The Reports page is tested
+  in a real browser with reports from real apps.
   The admin reset is tested the same way: a code from the instance key lets the
   admin set a new password and authenticator once, within the hour; expired,
   altered, malformed, foreign, reused and cross-site attempts are refused, as
