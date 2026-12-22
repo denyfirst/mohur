@@ -47,7 +47,7 @@ func TestRetentionIsChosenByAdminsAndReachesOnlyTheirApps(t *testing.T) {
 	var view retentionView
 	alpha.adminCall("retention", nil, &view, 200)
 	if view.Days != 0 || view.EraseOnRemoval || !slices.Equal(view.Choices, store.RetentionDays) ||
-		view.QueueDays != 30 || view.ReportDays != 90 || view.LeftDays != 90 || view.Copies != backups.Keep {
+		view.QueueDays != 30 || view.ReportDays != 90 || view.LeftDays != 90 || view.Removed != store.MaxRemoved || view.Copies != backups.Keep {
 		t.Fatalf("before any choice: %+v", view)
 	}
 	if got := aylin.retentionOf(); got != 0 {

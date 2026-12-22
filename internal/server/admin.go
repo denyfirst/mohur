@@ -156,6 +156,7 @@ func (s *Server) adminState(w http.ResponseWriter, r *http.Request) {
 		out["look"] = s.st.AdminLook(user)
 		out["recoveryLeft"] = s.st.RecoveryLeft(user)
 		out["openReports"] = s.openReports()
+		out["waitingPartners"] = s.waitingPartners()
 		if v := s.newerRelease(); v != "" {
 			out["newerRelease"] = v
 		}
@@ -165,6 +166,19 @@ func (s *Server) adminState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// waitingPartners counts the partners that wait for our admin: requests, and
+// connections and requests paused by a changed key (C118).
+func (s *Server) waitingPartners() int {
+	conns, _ := s.st.Connections()
+	n := 0
+	for _, c := range conns {
+		if c.State == store.Incoming || c.State == store.KeyChanged {
+			n++
+		}
+	}
+	return n
 }
 
 func qrRows(text string) []string {
@@ -612,10 +626,6 @@ type personView struct {
 	// Created tells this person's record from one made later under the same
 	// user name; a renewed invite names it.
 	Created int64 `json:"created"`
-	// Device, Joined and App are the person's first device.
-	Device string `json:"device,omitempty"`
-	Joined int64  `json:"joined,omitempty"`
-	App    string `json:"app,omitempty"`
 	// Devices are all of the person's devices, oldest first.
 	Devices []deviceView `json:"devices"`
 	// Removed are devices another of the person's devices removed lately, the
@@ -688,10 +698,7 @@ func (s *Server) peopleList(w http.ResponseWriter, _ *http.Request, _ string) {
 	for _, p := range people {
 		v := personView{Username: p.Username, Address: p.Username + "@" + o.Domain, Name: p.Name, State: p.State, InviteExpires: p.InviteExpires,
 			Created: p.Created, Known: p.NextDevice > 1, Devices: []deviceView{}, Removed: removedLately(p, s.now()), Partners: []string{}, PartnerDomains: []string{}}
-		for i, d := range p.Devices {
-			if i == 0 {
-				v.Device, v.Joined, v.App = d.Label, d.Joined, d.App
-			}
+		for _, d := range p.Devices {
 			v.Devices = append(v.Devices, deviceView{ID: d.ID, Label: d.Label, Joined: d.Joined, App: d.App, AddedBy: d.AddedBy, Seen: d.Seen})
 		}
 		for _, c := range conns {
@@ -965,8 +972,15 @@ func (s *Server) peopleReset(w http.ResponseWriter, r *http.Request, admin strin
 		fail(w, http.StatusConflict, noNumbers(p.Name))
 		return
 	}
-	if err != nil {
-		fail(w, http.StatusBadRequest, "That device could not be reset.")
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		stale(w, http.StatusNotFound, "That person is not on the list any more.")
+		return
+	case errors.Is(err, store.ErrRefused):
+		stale(w, http.StatusConflict, p.Name+" has no device now, so there is nothing to reset. Choose New invite to make another invite.")
+		return
+	case err != nil:
+		fail(w, http.StatusInternalServerError, "The devices could not be reset, so they still work.")
 		return
 	}
 	s.changed()
@@ -976,20 +990,24 @@ func (s *Server) peopleReset(w http.ResponseWriter, r *http.Request, admin strin
 }
 
 type partnerView struct {
-	Domain       string `json:"domain"`
-	Name         string `json:"name"`
-	Server       string `json:"server"`
-	State        string `json:"state"`
-	Created      int64  `json:"created"`
-	Updated      int64  `json:"updated"`
+	Domain  string `json:"domain"`
+	Name    string `json:"name"`
+	Server  string `json:"server"`
+	State   string `json:"state"`
+	Created int64  `json:"created"`
+	// Since is store.Connection's: when it was connected or asked; none for
+	// one that stands as it did before that was kept.
+	Since        int64  `json:"since,omitempty"`
 	SecurityCode string `json:"securityCode,omitempty"`
 	NewKey       string `json:"newKey,omitempty"`
 	NewName      string `json:"newName,omitempty"`
 	NewCode      string `json:"newCode,omitempty"`
 	// People are who here may write with the partner; Theirs is how many of
-	// the partner's people our people see.
-	People []string `json:"people"`
-	Theirs *int     `json:"theirs,omitempty"`
+	// the partner's people our people see, and none until its list was read.
+	// TheirsOld says the list is from before the partner stopped answering.
+	People    []string `json:"people"`
+	Theirs    *int     `json:"theirs,omitempty"`
+	TheirsOld bool     `json:"theirsOld,omitempty"`
 	// Version is store.VersionOlder when the partner must update Mohur, with
 	// UpdateWords for our admin to pass on, as its own pages do not say so;
 	// store.VersionNewer when this server must. Mail waits meanwhile.
@@ -1012,6 +1030,24 @@ type partnerView struct {
 	Unsent bool `json:"unsent,omitempty"`
 }
 
+// theirPeople counts the people of partner c that ours see, without those who
+// left (C59). It is nil when their list was never read, and old when the
+// partner no longer answers with a newer one.
+func (s *Server) theirPeople(ctx context.Context, c store.Connection) (n *int, old bool) {
+	s.partnerPeople(ctx, c, false)
+	people, fetched, err := s.st.Directory(c.Domain)
+	if err != nil || fetched.Unix() == 0 && len(people) == 0 {
+		return nil, false
+	}
+	here := 0
+	for _, p := range people {
+		if p.Left == nil {
+			here++
+		}
+	}
+	return &here, s.now().Sub(fetched) >= dirFresh
+}
+
 func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) {
 	o, _, _ := s.org()
 	conns, err := s.st.Connections()
@@ -1022,7 +1058,7 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 	sort.Slice(conns, func(i, j int) bool { return conns[i].Domain < conns[j].Domain })
 	// Count each connected partner's people at once; one that cannot be
 	// reached shows its last known count.
-	theirs := make([]*int, len(conns))
+	theirs, old := make([]*int, len(conns)), make([]bool, len(conns))
 	var wg sync.WaitGroup
 	for i, c := range conns {
 		if c.State != store.Connected {
@@ -1033,8 +1069,7 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			defer cancel()
-			n := len(s.partnerPeople(ctx, c, false))
-			theirs[i] = &n
+			theirs[i], old[i] = s.theirPeople(ctx, c)
 		}()
 	}
 	wg.Wait()
@@ -1046,8 +1081,8 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 	}
 	out := make([]partnerView, 0, len(conns))
 	for i, c := range conns {
-		v := partnerView{Domain: c.Domain, Name: c.Name, Server: c.Server, State: c.State, Created: c.Created, Updated: c.Updated,
-			People: append([]string{}, c.People...), Theirs: theirs[i], Version: c.Version}
+		v := partnerView{Domain: c.Domain, Name: c.Name, Server: c.Server, State: c.State, Created: c.Created, Since: c.Since,
+			People: append([]string{}, c.People...), Theirs: theirs[i], TheirsOld: old[i], Version: c.Version}
 		if c.Version == store.VersionOlder {
 			v.UpdateWords = s.updateWords()
 		}

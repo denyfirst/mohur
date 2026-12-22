@@ -1,6 +1,6 @@
 # Mohur privacy
 
-Last changed 21 December 2026.
+Last changed 22 December 2026.
 
 Mohur lets people at organizations that each run their own server write to each other, end to end encrypted. It is two programs: the Mohur app for Windows, and the Mohur server, `mohurd`, which each organization runs for itself. denyfirst writes both and publishes them as free software under the AGPL-3.0. denyfirst runs no Mohur server for you.
 
@@ -82,13 +82,13 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 
 ## What your organization's server keeps
 
-- About you: your user name and display name, which your admin gives you, and for each of your devices: its name, when it was added and from which of your devices, the version of the Mohur app on it, the day it last signed in (the date in UTC, not the time), its public keys and its certificate. For each device removed from your account: its number, its public sign-in key and when it was removed, so that it can be told; and, when another of your devices removed it, which one, and both names until you leave.
+- About you: your user name and display name, which your admin gives you, and for each of your devices: its name, when it was added and from which of your devices, the version of the Mohur app on it, the day it last signed in (the date in UTC, not the time), its public keys and its certificate. For each device removed from your account, up to the newest 100: its number, its public sign-in key and when it was removed, so that it can be told; and, when another of your devices removed it, which one, and both names until you leave.
 - Encrypted messages and files waiting for you, with their sender, recipient, time and size.
 - The reports you send, until 90 days after your admin handled them.
 - The partners your admin connected, and those of their people you may write to.
 - How long your organization's apps keep messages, and whether a removed person's app deletes them, as your admin chose.
 - A log of events, such as a device joining, a person being removed or a report arriving, with user names. It holds no message content and not who writes with whom. It holds the IP address of someone who connects in two cases only: where an admin sets up the server, signs in or changes their own sign-in, or someone tries to, and where the server turns connections away because one network, or all together, hold too many. Your organization decides how long the log is kept.
-- If you leave, once your admin removes you: your keys, your devices and everything waiting for you are deleted. The server keeps, for good, your user name, your display name, the day you left, which admin removed you, which partners you could write with then and whether your app was to delete your conversations, so that your user name is never given to anyone else and no one is taken for you.
+- If you leave, once your admin removes you: your devices' certificates, names and other keys, and everything waiting for you, are deleted. The server keeps, for good, your user name, your display name, the day you left, which admin removed you, which partners you could write with then and whether your app was to delete your conversations, so that your user name is never given to anyone else and no one is taken for you. It also keeps, for good, the number and public sign-in key of each device you had, and for one removed before you left, the day and which of your devices removed it, so that each of them, and nothing else, can be told.
 - A copy of its database each day, of which it keeps the newest seven. Something deleted from the server stays in those copies for up to seven days, also while no new copy can be made. When an admin puts a copy back, the database it replaces is kept with the copies, for seven days too. Encrypted files waiting to be collected are kept beside the database, not in the copies.
 - In memory only: the IP addresses of recent requests, for at most eleven minutes, to limit how often anyone may call.
 

@@ -28,6 +28,10 @@ type Connection struct {
 	State   string `json:"state"`
 	Created int64  `json:"created"`
 	Updated int64  `json:"updated"`
+	// Since is when the partner came to stand as it does: connected, or
+	// asked by either side. A changed key pauses that and does not move it.
+	// Records from before it was kept have none until the next step.
+	Since int64 `json:"since,omitempty"`
 	// NewKey, NewName and NewServer hold what the partner shows now when its
 	// key no longer matches the pinned one.
 	NewKey    string `json:"newKey,omitempty"`
@@ -46,6 +50,21 @@ type Connection struct {
 	// partner by surprise. Each side decides only for its own people; the
 	// partner never sees this list, only its result.
 	People []string `json:"people,omitempty"`
+}
+
+// become moves the connection to state. A pause for a changed key that ends in
+// the state it had is no move (C122).
+func (c *Connection) become(state string, now int64) {
+	was := c.State
+	if was == KeyChanged {
+		if was = c.Paused; was == "" {
+			was = Connected
+		}
+	}
+	if was != state {
+		c.Since = now
+	}
+	c.State = state
 }
 
 // Allows reports whether the person here with this username may write with
@@ -258,12 +277,12 @@ func (s *Store) Ask(o proto.OrgDoc) (Connection, error) {
 		existing, err := get[Connection](tx, bucketConnections, o.Domain)
 		switch {
 		case err == ErrNotFound:
-			c = Connection{Domain: o.Domain, Name: o.Name, Server: o.Server, Key: o.Key, State: Outgoing, Created: now}
+			c = Connection{Domain: o.Domain, Name: o.Name, Server: o.Server, Key: o.Key, State: Outgoing, Created: now, Since: now}
 		case err != nil:
 			return err
 		case existing.State == Incoming && existing.Key == o.Key:
 			c = existing
-			c.State = Connected
+			c.become(Connected, now)
 		case existing.State == Outgoing:
 			c = existing
 			c.Name, c.Server, c.Key = o.Name, o.Server, o.Key
@@ -302,14 +321,14 @@ func (s *Store) Asked(o proto.OrgDoc) (Connection, error) {
 			if err := roomFor(tx, Owner(o.Domain), now); err != nil {
 				return err
 			}
-			c = Connection{Domain: o.Domain, Name: o.Name, Server: o.Server, Key: o.Key, State: Incoming, Created: now}
+			c = Connection{Domain: o.Domain, Name: o.Name, Server: o.Server, Key: o.Key, State: Incoming, Created: now, Since: now}
 		case err != nil:
 			return err
 		case existing.Key != o.Key && (existing.State == Incoming || existing.State == Outgoing):
 			// The asker set up its server again before an answer: the
 			// earlier request came from, or went to, a server that is gone.
 			// Nothing was trusted yet, so the new request replaces it.
-			c = Connection{Domain: o.Domain, Name: o.Name, Server: o.Server, Key: o.Key, State: Incoming, Created: now, People: existing.People}
+			c = Connection{Domain: o.Domain, Name: o.Name, Server: o.Server, Key: o.Key, State: Incoming, Created: now, Since: now, People: existing.People}
 		case existing.Key != o.Key:
 			// A partner asks with another key: paused until our admin
 			// accepts it.
@@ -318,11 +337,12 @@ func (s *Store) Asked(o proto.OrgDoc) (Connection, error) {
 		case existing.State == KeyChanged:
 			// It asks with the key kept before the change: connected again.
 			c = existing
-			c.State, c.Name, c.Server = Connected, o.Name, o.Server
+			c.become(Connected, now)
+			c.Name, c.Server = o.Name, o.Server
 			c.NewKey, c.NewName, c.NewServer, c.Paused = "", "", "", ""
 		case existing.State == Outgoing:
 			c = existing
-			c.State = Connected
+			c.become(Connected, now)
 		case existing.State == Incoming, existing.State == Connected:
 			c = existing
 		default:
@@ -344,7 +364,7 @@ func (s *Store) Accept(domain string) (Connection, error) {
 		if c.State != Incoming {
 			return ErrRefused
 		}
-		c.State = Connected
+		c.become(Connected, s.now().Unix())
 		return nil
 	})
 }
@@ -355,7 +375,7 @@ func (s *Store) Accepted(domain string) (Connection, error) {
 		if c.State != Outgoing && c.State != Connected {
 			return ErrRefused
 		}
-		c.State = Connected
+		c.become(Connected, s.now().Unix())
 		return nil
 	})
 }
@@ -389,10 +409,11 @@ func (s *Store) KeyBack(o proto.OrgDoc) (Connection, error) {
 		if c.State != KeyChanged || c.Key != o.Key {
 			return ErrRefused
 		}
-		c.State = Connected
+		state := Connected
 		if c.Paused == Outgoing {
-			c.State = Outgoing
+			state = Outgoing
 		}
+		c.become(state, s.now().Unix())
 		c.Name, c.Server = o.Name, o.Server
 		c.NewKey, c.NewName, c.NewServer, c.Paused = "", "", "", ""
 		return nil
@@ -416,7 +437,7 @@ func (s *Store) TrustNewKey(domain, key string) (Connection, error) {
 			return ErrRefused
 		}
 		c.Key, c.Name, c.Server = c.NewKey, c.NewName, c.NewServer
-		c.NewKey, c.NewName, c.NewServer, c.Paused, c.State = "", "", "", "", Outgoing
+		c.NewKey, c.NewName, c.NewServer, c.Paused, c.State, c.Since = "", "", "", "", Outgoing, now
 		// Another key is another server: what the old one showed of its
 		// version says nothing of this one.
 		c.Version = ""

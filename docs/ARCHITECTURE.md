@@ -472,9 +472,12 @@ invite meanwhile is not removed, and the admin is told. For someone who joined:
   deleted. Files they sent before stay until they expire, so the people they
   sent them to can still save them.
 - The server keeps a departure for good: user name, display name, the day, the
-  admin who removed them, the partners that could write with them then and
-  whether their app is to delete what it holds, as chosen then. The user name
-  is never given again, so no one is taken for them.
+  admin who removed them, the partners that could write with them then,
+  whether their app is to delete what it holds, as chosen then, and the number
+  and public sign-in key of each device they had, with the day and the device
+  that removed it for one removed before. The user name is never given again,
+  so no one is taken for them, and the keys let each of those devices, and
+  nothing else, be told. The Server page and the privacy page say all of it.
 - When one of their apps next signs in with the key it had, the server answers 410 and
   says that the organization removed them and on which day. The app says so,
   stops and keeps its conversations on that computer, unless the
@@ -1265,6 +1268,34 @@ time for messages is always asked about against the time that holds, and
 declining a request never ends a connection another admin just accepted. A
 choice that already holds is no change, and tells no one. A page that does not
 say what it showed is from before an update, and is told to load again.
+
+The pages send each press once. A form, a button or a row starts nothing more
+until its answer came, and the second click of a double click never acts, as
+the page may show another button at that place by then. An answer goes only to
+what still waits for it: one that comes after its dialog closed, also when
+that is open again for someone else, or after another domain was typed, never
+shows as the answer to what is there now. If it changed something, the page
+says so, also when that was an invite whose code no one saw. An older reading
+of a list that comes late replaces no newer one. New device removes the
+devices and makes the invite in one change, so pressing it again, or on an
+older page, finds no device and leaves the first invite working.
+
+What waits for the admin shows on every page: partners that ask or whose key
+changed, open reports, a newer release, the domain record and the admin's own
+sign-in. The page reads it at each page opened, each minute while its window
+is looked at, and when it is looked at again. Lists do not change by
+themselves, so no row moves under the pointer. Reading it does not lengthen
+the session, which ends eight hours after signing in. When it ended, the
+sign-in page says that the last press was not done, and signing in goes back
+to the page that was open; signing out does not keep it.
+
+The Partners page says since when a partner is connected, or when it was
+asked, in its record from this version on. A key that changes pauses that and
+does not move it. The people it counts are those who are there, without those
+who left; when the partner stopped answering, it says that the count is from
+before. The question before a partner is declined, cancelled, removed or
+disconnected says what goes with it: messages and files that still wait here
+for it, and who was chosen to write with it.
 
 ## Out of scope for the first version
 

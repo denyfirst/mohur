@@ -195,7 +195,7 @@ func TestEveryDeviceGetsItsOwnMail(t *testing.T) {
 	alpha.adminCall("people", nil, &people, 200)
 	for _, p := range people {
 		if p.Username == "aylin" && (len(p.Devices) != 2 || p.Devices[0].ID != aylin.id || p.Devices[1].ID != laptop.id ||
-			p.Devices[0].AddedBy != 0 || p.Devices[1].AddedBy != aylin.id || p.Device != "Test laptop") {
+			p.Devices[0].AddedBy != 0 || p.Devices[1].AddedBy != aylin.id || p.Devices[0].Label != "Test laptop") {
 			t.Fatalf("People page: %+v", p)
 		}
 	}

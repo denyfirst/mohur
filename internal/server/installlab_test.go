@@ -132,10 +132,12 @@ func TestInstalledServer(t *testing.T) {
 	call("POST", "/api/v1/session", map[string]any{"address": joined.Cert.Address, "device": joined.Cert.Device, "nonce": ch.Nonce, "sig": sig}, 200, nil)
 	var people []struct {
 		Username string `json:"username"`
-		App      string `json:"app"`
+		Devices  []struct {
+			App string `json:"app"`
+		} `json:"devices"`
 	}
 	call("GET", "/admin/api/people", nil, 200, &people)
-	if len(people) != 1 || people[0].App != OldestApp {
+	if len(people) != 1 || len(people[0].Devices) != 1 || people[0].Devices[0].App != OldestApp {
 		t.Fatalf("the People page does not show the app version: %+v", people)
 	}
 
