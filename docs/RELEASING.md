@@ -1,10 +1,11 @@
 # Releasing
 
 A release is the server for Linux (`mohurd`, amd64 and arm64), its
-`install.sh`, the list of their SHA-256 hashes, and denyfirst's signature of
-that list, published on GitHub. The desktop app reaches people through the
-Microsoft Store, built from the same tag. Nothing is released without the
-maintainers' agreement.
+`install.sh`, `BUILD`, which says how they were built, the list of their
+SHA-256 hashes, and denyfirst's signature of that list, published on GitHub.
+The desktop app reaches people through the Microsoft Store, built from the same
+tag. Only a maintainer creates a release tag, runs `release.ps1` or uses the
+release key, and nothing is released without the maintainers' agreement.
 
 Two parties make a release and neither can make one alone, as in Porch:
 
@@ -17,14 +18,20 @@ Two parties make a release and neither can make one alone, as in Porch:
 - **`scripts/release.ps1`** runs on the maintainer's machine, which holds the
   key. It checks the tag again, downloads the draft and requires exactly the
   release's files with their listed hashes. It then rebuilds the tag there and
-  requires the same bytes, and only then signs `SHA256SUMS` and checks the
+  requires the same bytes, and a `BUILD` that names this tag, this commit and
+  the tag's own build script. Only then it signs `SHA256SUMS` and checks the
   signature with `.allowed_signers`.
 
 A signature says who made a release, not that its files come from the source.
 With a build that cannot sign and a signer that signs only what it rebuilt
-itself, a compromise of either alone yields nothing. After publication,
-**Reproduce** rebuilds the release once more in public and checks the
-signature as anyone would.
+itself, a compromise of GitHub alone yields no release. The maintainer's
+machine is different, and this promises nothing against it: it holds the key
+that signs commits and tags, a `gh` login that can change the repository, and
+the release key behind its passphrase. Whoever controls it while the
+passphrase is typed can release what they like; the source would be public and
+would rebuild, so it could be seen, but nothing would stop it. After
+publication, **Reproduce** rebuilds the release once more in public and checks
+the signature as anyone would.
 
 ## What a server trusts
 
@@ -46,43 +53,75 @@ would verify. So the server remembers the newest release a verified list has
 named, says on the Server page when GitHub names an older one, and never calls
 what GitHub names more than that.
 
-The release key signs denyfirst's other products too, with the same purpose,
-`file`. What tells their lists apart is the names on them: a server reads a
-list only when it names `mohurd_vX.Y.Z_linux_...`, and the install lines
-require this release's program and `install.sh` on lines of their own.
+The release key signs denyfirst's other products too, until now with the same
+purpose, `file`. What tells their lists apart is the names on them: a server
+reads a list only when it names `mohurd_vX.Y.Z_linux_...`, and the install
+lines require this release's program and `install.sh` on lines of their own.
+
+### The change to a purpose of our own
+
+Every release after v0.3.0 is signed for `mohur-release@denyfirst.dev`, so a
+list says by its signature alone which product it is for. It takes two
+releases, because servers up to v0.2.0 take only `file`:
+
+1. **v0.3.0, or a release before it, is still signed for `file`.** Its servers
+   know both, and take a release after v0.3.0 only in the new purpose.
+2. **Once v0.3.0 is out, and before the release after it,** a pull request
+   writes `mohur-release@denyfirst.dev` in place of `file` in `release.ps1`,
+   `release-verify.sh`, `.allowed_signers`, the install lines and this page. A
+   test names each place that still differs, and `release.ps1` refuses to sign
+   a release after v0.3.0 until then. That release's notes say that a server
+   older than v0.3.0 no longer sees updates and warns that the list does not
+   verify, and how to upgrade it by hand, straight to the latest: the install
+   lines without the last one, and then `sudo sh install.sh --binary=...`, as
+   [INSTALL.md](INSTALL.md) says under Updates.
 
 ## Before the first time
 
 - **The release key**, `%USERPROFILE%\.ssh\id_ed25519_denyfirst_release`, the
   one Porch's releases are signed with. Its public half is in
-  `.allowed_signers`. It is never a GitHub secret.
+  `.allowed_signers`. It is never a GitHub secret, and signs nothing but
+  `SHA256SUMS`. It has a passphrase and is never added to `ssh-agent`: any
+  program that runs as the same user could sign with a key loaded there.
 - **`gh`**, signed in as someone who can edit releases.
 - **Go** on `PATH`. The rebuild fetches the Go that `go.mod` names.
 - **A way to run the script.** Windows refuses script files by default. Run it
   in a child process, as below, instead of changing the machine's policy.
+- **The settings** at the end of this page.
 
 ## The dry run
 
 Once before the first release, and after any change to `release.ps1`,
 `release-build.ps1`, `signed.ps1`, `release-ready.ps1` or
-`build-release.yml`, on a tag that is not a release:
+`build-release.yml`, on a tag that is not a release. A `-rc` tag that was
+used stays used: the next dry run takes the next free number in every line.
 
 ```powershell
 git checkout main
 git pull
 git tag -s v0.1.0-rc1 -m "Dry run of the release procedure. Not a release."
-git push origin v0.1.0-rc1
+if ("$(git remote get-url --push origin)" -notmatch '^\S*[:/]denyfirst/mohur(\.git)?$') {
+Write-Host "STOP: this is not mohur's repository; nothing was pushed. Take the tag away here: git tag -d v0.1.0-rc1"
+} elseif ("$(git rev-parse 'v0.1.0-rc1^{commit}')" -cne "$(git rev-parse main)") {
+Write-Host 'STOP: v0.1.0-rc1 is not on the commit main is on; nothing was pushed'
+} else { git push origin v0.1.0-rc1 }
 do { Start-Sleep 5; $id = gh run list --workflow=build-release.yml --limit 1 --branch v0.1.0-rc1 --json databaseId --jq '.[].databaseId' } until ($id)
 gh run watch $id
-git checkout v0.1.0-rc1
+git worktree add --detach ..\mohur-release v0.1.0-rc1
+Set-Location ..\mohur-release
 powershell.exe -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Tag v0.1.0-rc1
-git checkout main
 ```
 
-Stop there: do not upload or publish. Delete the draft, which keeps the tag:
+After a `STOP`, end the wait for a build with Ctrl+C: there will be none.
+
+It has to end with `Signed`. Stop there: do not upload or publish. Delete the
+draft, without `--cleanup-tag`, and the folder: left there, it makes the next
+`git worktree add` fail, and the window goes into the old tag's folder.
 
 ```powershell
 gh release delete v0.1.0-rc1 --yes
+Set-Location ..\mohur
+git worktree remove ..\mohur-release
 ```
 
 Tags cannot be deleted or moved here, so the `-rc1` tag stays; that is the rule
@@ -104,15 +143,26 @@ gh pr list --state open --limit 1000 --json number,title,isCrossRepository --jq 
 git log --oneline -1              # the commit this will release
 git tag -s v0.1.0 -m "Mohur v0.1.0"
 
-# The tag has to be new and on the commit just read. Quoted, or PowerShell
-# eats {commit}.
-git rev-parse "v0.1.0^{commit}"
-git rev-parse main
-
-git push origin v0.1.0
+# Pushed only from this repository, and only on the commit just read: a pushed
+# tag stays for ever, and one meant for another product once went where the
+# window happened to be open.
+if ("$(git remote get-url --push origin)" -notmatch '^\S*[:/]denyfirst/mohur(\.git)?$') {
+Write-Host "STOP: this is not mohur's repository; nothing was pushed. Take the tag away here: git tag -d v0.1.0"
+} elseif ("$(git rev-parse 'v0.1.0^{commit}')" -cne "$(git rev-parse main)") {
+Write-Host 'STOP: v0.1.0 is not on the commit main is on; nothing was pushed'
+} else { git push origin v0.1.0 }
 do { Start-Sleep 5; $id = gh run list --workflow=build-release.yml --limit 1 --branch v0.1.0 --json databaseId --jq '.[].databaseId' } until ($id)
 gh run watch $id
 ```
+
+After a `STOP`, end the wait for a build with Ctrl+C. CI runs the statement
+that pushes the tag from this repository and from others
+(`scripts/release-push-test.ps1`). Keep the quotes around `"$(...)"` in it:
+without them a folder with no address gives PowerShell nothing to compare, and
+the push goes on.
+
+The run can wait in GitHub's queue for several minutes, with one job listed and
+no steps. That is no error: do not push the tag again, and do not cancel it.
 
 The workflow builds only a tag that a key in
 [.github/commit-signers](../.github/commit-signers) signed, as `main` has that
@@ -128,14 +178,19 @@ gh workflow run build-release.yml -f tag=v0.1.0
 
 ### Sign
 
+In a folder of its own:
+
 ```powershell
-git checkout v0.1.0
+git worktree add --detach ..\mohur-release v0.1.0
+Set-Location ..\mohur-release
 powershell.exe -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Tag v0.1.0
 ```
 
-The checkout has to be the tag with nothing changed or added. The script checks
-the tag first, as the workflow does; it fetches `main` for its keys and its
-history, and runs nothing that `main` holds.
+The checkout has to be the tag with nothing changed or added, and files that
+git ignores count too, since a build reads those as well. The folder somebody
+works in gathers them; a worktree of the tag holds the tag and nothing else.
+The script checks the tag first, as the workflow does; it fetches `main` for
+its keys and its history, and runs nothing that `main` holds.
 
 It asks for the key's passphrase only after every check has passed. It must
 end with `Good "file" signature for releases@denyfirst.dev` and `Signed`.
@@ -146,8 +201,9 @@ a signature made for another tag or run cannot be uploaded.
 
 ### Publish
 
-Write the notes to `.work\NOTES.md` first: what changed, and what an admin
-has to do, if anything. Then paste this block as one:
+In the same folder, write the notes to `.work\NOTES.md` first, in UTF-8
+without a byte-order mark: what changed, and what an admin has to do, if
+anything. Then paste this block as one:
 
 <!-- scripts/release-publish-test.ps1 runs this block as it is here. -->
 ```powershell
@@ -178,7 +234,8 @@ holds only while every `elseif` and `else` sits on the line its brace closes,
 as here: pasted into PowerShell, an `if` runs as soon as its brace closes at
 the end of a line. Porch learned each of these on a real release. Everything
 is compared, not the signature alone, because anyone who can write to the
-repository can change a draft until it is published.
+repository can change a draft until it is published. From then on GitHub
+itself keeps the release's files and tag as they are.
 
 ### Reproduce
 
@@ -194,16 +251,25 @@ To run it again: `gh workflow run reproduce.yml -f tag=v0.1.0`.
 
 ### Afterwards
 
+Remove the folder. "Permission denied" means that a window is still open in it.
+
 ```powershell
-git checkout main
+Set-Location ..\mohur
+git worktree remove ..\mohur-release
 ```
 
-1. On test servers: the install lines in [INSTALL.md](INSTALL.md), with `V`
+1. Look at the release as a stranger would, in an empty folder that is deleted
+   after: the signature and every file against the list, as
+   [INSTALL.md](INSTALL.md) checks them, `BUILD`'s tag and commit, the tag's
+   own signature, both workflow runs, and the notes on the page. If something
+   is wrong, make the next number: a published release and its tag never
+   change.
+2. On test servers: the install lines in [INSTALL.md](INSTALL.md), with `V`
    set, install it on a new server. On one that runs the release before, the
    Server page's **Check now** shows it, and `sudo mohurd upgrade` installs it
    and restarts the service. On one that runs the oldest release still in
    use, it does the same straight from there.
-2. Build the Store package from the same tag with
+3. Build the Store package from the same tag with
    [packaging/windows](../packaging/windows/README.md) and submit it in
    Partner Center. Its version is the app's, with a fourth `.0`: `0.1.0.0`
    for app `0.1.0`.
@@ -214,7 +280,8 @@ git checkout main
 |---|---|
 | Signed tag | Which commit is released, and by whom: `signed.ps1` checks it in both workflows and on the maintainer's machine |
 | `build-release.yml` | The files come from that commit, built in a log anyone can read; the commit is on `main` and passed CI there, nothing of ours waited to be merged, the tests pass and no vulnerability is known |
-| `release.ps1` | The draft holds exactly the release's files, and the maintainer's machine builds the same bytes from the tag |
+| `BUILD` | Which commit, Go, build script and workflow run made the files; the signature covers it |
+| `release.ps1` | It runs only the tag's own files, from a checkout with nothing changed, added or hidden; the draft holds exactly the release's files, and the maintainer's machine builds the same bytes from the tag |
 | The publish block | What becomes public is what `release.ps1` checked and signed |
 | The signature | The list of hashes came from the key in `.allowed_signers` |
 | Reproduce | Someone other than the maintainer rebuilds the same bytes, and the published release is signed |
@@ -223,13 +290,30 @@ No one of these is enough alone.
 
 ## Repository settings this depends on
 
-- **Merge commits only.** A rebase cannot keep a commit signature.
+- **Merge commits only,** and no auto-merge. A rebase cannot keep a commit
+  signature. A merged branch is deleted.
 - **`main` takes signed commits only,** through pull requests whose required
-  checks passed, also from administrators. GitHub's own check takes any key an
-  account has registered; `signed.ps1` in CI takes only ours.
-- **Tags cannot be deleted or moved:** the ruleset "Immutable release tags"
-  covers `refs/tags/v*`. Otherwise a signature over a tag says nothing about
-  what was released.
+  checks passed on top of the latest `main`, also from administrators; it
+  cannot be deleted or pushed over. GitHub's own check takes any key an account
+  has registered; `signed.ps1` in CI takes only ours. Required is every check
+  that runs on each pull request: "Commits signed by our keys", "Build and
+  test", "Static and vulnerability analysis", "Release build on Linux", "Same
+  release bytes on Windows", "Install on Linux", "Install on Linux arm64" and
+  "CodeQL". A new job in CI is added here and there: one that is not required
+  can fail and be merged all the same.
+- **Tags cannot be deleted or moved,** by anyone: the ruleset "Immutable
+  release tags" covers `refs/tags/v*` and has no bypass. Otherwise a signature
+  over a tag says nothing about what was released.
+- **Only administrators create release tags:** the ruleset "Only admins create
+  release tags", over the same names. On a pushed tag GitHub runs the workflow
+  file of the tag itself, so whoever can push one can bring a workflow without
+  our checks; those catch our own mistakes, and this ruleset stops others. It
+  is a ruleset of its own because a bypass applies to every rule in its
+  ruleset: together, an administrator could move a release tag too.
+- **Releases are immutable** from the moment they are published: GitHub keeps
+  their files and tag as they were. A draft can still be changed.
+- **Private vulnerability reporting is on;** [SECURITY.md](../SECURITY.md)
+  points to it.
 
 ## The app and the server together
 

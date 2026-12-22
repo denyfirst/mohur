@@ -1,8 +1,11 @@
-## Why
+## What was wrong
 
-Describe the concrete behavior and its security/correctness reason.
+Describe the concrete behaviour, and why it matters for security or
+correctness.
 
-## Evidence
+## What changes
+
+## How it was checked
 
 - Success, refusal, malformed input and relevant abuse checks:
 - Deliberate mutations and the tests that caught them:
@@ -11,4 +14,5 @@ Describe the concrete behavior and its security/correctness reason.
 
 ## Limits and recovery
 
-Describe remaining trust boundaries, compatibility effects and rollback.
+Describe remaining trust boundaries, compatibility effects, and what to do if
+the change turns out to be wrong.

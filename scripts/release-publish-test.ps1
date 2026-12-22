@@ -48,7 +48,7 @@ function global:gh {
   }
 }
 
-$files = 'SHA256SUMS', 'install.sh', 'mohurd_v0.1.0_linux_amd64', 'mohurd_v0.1.0_linux_arm64'
+$files = 'SHA256SUMS', 'BUILD', 'install.sh', 'mohurd_v0.1.0_linux_amd64', 'mohurd_v0.1.0_linux_arm64'
 $failed = 0
 function Test-Case([string]$why, [string]$stop, [scriptblock]$set) {
   Set-Location $tmp

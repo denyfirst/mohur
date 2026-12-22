@@ -196,10 +196,12 @@ jobs:
           echo "${TAG} is commit ${CHECKED}"
 
       # The tag's own script, the one CI builds with on every change and the
-      # one release.ps1 and the Reproduce workflow rebuild with.
+      # one release.ps1 and the Reproduce workflow rebuild with. With this
+      # run's number it also puts BUILD, the record of this build, on the list
+      # that is signed.
       - name: Build
         shell: pwsh
-        run: ./scripts/release-build.ps1 -Version $env:TAG
+        run: ./scripts/release-build.ps1 -Version $env:TAG -Workflow $env:GITHUB_RUN_ID
 
       - name: Stage a draft release
         env:
@@ -224,5 +226,7 @@ jobs:
           echo
           cat ".work/release/${TAG}/SHA256SUMS"
           echo
-          echo "Draft staged. The maintainer checks and signs it, from the tag's checkout:"
+          echo "Draft staged. The maintainer checks and signs it, from a folder that holds the tag alone:"
+          printf '  git worktree add --detach ../mohur-release %s\n' "${TAG}"
+          printf '  Set-Location ../mohur-release\n'
           printf '  powershell.exe -ExecutionPolicy Bypass -File .\\scripts\\release.ps1 -Tag %s\n' "${TAG}"

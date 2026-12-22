@@ -1122,28 +1122,39 @@ can change the bytes itself: the Go that `go.mod` names, no cgo, no paths, no
 build id, no `go.work` from a folder above, only the modules `go.sum` names,
 and none of the machine's own Go settings. A build of the tag on any
 machine therefore gives the same files. CI builds a release on Linux and on
-Windows on every change and requires the same bytes.
+Windows on every change, also with other settings in the way, and requires the
+same bytes. It builds only from a clean commit: a file nobody committed stops
+it, one that git was told to ignore included.
 
 Two parties make each release, as in Porch, so neither alone can.
 `build-release.yml` builds the signed tag on a GitHub runner, in a public log.
 On the maintainer's machine, which holds the key, `scripts/release.ps1` takes
 that draft only if it holds exactly the release's files with their listed
 hashes. It rebuilds the tag there and signs `SHA256SUMS` only when the bytes
-are the same. The draft is published only while it holds exactly what was
-checked and signed. When the release is published, the Reproduce workflow
-builds its tag once more and runs `scripts/release-verify.sh`, which checks
-denyfirst's signature, that the release holds exactly the listed files, and
-that they are the bytes the tag builds. The steps are in `docs/RELEASING.md`.
+are the same. `BUILD`, on the same list, says how the draft was built: the
+tag, the commit, the Go and the hash of the build script, which have to be
+those of the rebuild, and the runner's own Go folder, kind and run, which
+nothing else can check. The draft is published only while it holds exactly
+what was checked and signed. When the release is published, the Reproduce
+workflow builds its tag once more and runs `scripts/release-verify.sh`, which
+checks denyfirst's signature, that the release holds exactly the listed files,
+that they are the bytes the tag builds, and `BUILD` as `release.ps1` does. The
+tag and `main` have to trust the same release key for the same purpose. The
+steps are in `docs/RELEASING.md`.
 
 A tag is a release only when a maintainer made it. `scripts/signed.ps1` takes
 an annotated tag, signed under its own name by a key in `main`'s
 `.github/commit-signers`, on a commit of `main`. Both workflows run `main`'s
 copy of it, in a job without a token, before anything of the tag runs;
-`release.ps1` runs the tag's copy, in a checkout with nothing changed or
-added, and takes only the keys and the history from `main`. The same script
+`release.ps1` runs the tag's copy, in a checkout with nothing changed, added
+or hidden by `.gitignore`, and takes only the keys and the history from
+`main`. The same script
 checks in CI that a pull request's commits are signed by a key its base
 branch trusts. A pull request can change that check, as it can all of CI, but
-only where its review sees it.
+only where its review sees it. On a pushed tag GitHub runs the tag's own
+workflow, so these checks catch a maintainer's mistakes; that nobody else
+pushes a release tag is a setting of the repository, listed with the others
+at the end of `docs/RELEASING.md`.
 
 `build-release.yml` is four jobs, each with no more rights than it needs. One
 checks the tag. One reads GitHub (`scripts/release-ready.ps1`): CI passed on
@@ -1155,9 +1166,10 @@ compiled. No job can sign. CI on `main` is never cancelled by a later merge.
 
 The release also holds `install.sh`, on the same signed list. The lines in
 `docs/INSTALL.md` download it with the program for the server's processor,
-check the signature with the key written into them, check that the list is
-the named release's, and check both files' hashes before `install.sh` runs as
-root. If any check fails they remove the download, so nothing is installed.
+check the signature with the key written into them, check that the list names
+each of the two exactly once, as a whole line compared as text, and check both
+files' hashes before `install.sh` runs as root. If any check fails they remove
+the download, so nothing is installed.
 `install.sh` refuses a program built for another processor.
 
 The admin's Server page shows the running version. The server asks GitHub for
@@ -1178,6 +1190,18 @@ one ends with an error. A server that never saw the newer release cannot
 notice; the install lines in `docs/INSTALL.md` name the release they install.
 The release key signs denyfirst's other products as well; a list that names
 no `mohurd` for Linux is no release of Mohur, whatever its signature.
+
+A signature also says what it is for. Up to v0.3.0 every denyfirst product
+signs its list for the same purpose, `file`, and servers up to v0.2.0 take
+nothing else. After v0.3.0 Mohur's are signed for
+`mohur-release@denyfirst.dev`, which no other product's check takes and no
+other product's list carries. A server from v0.3.0 on reads each list only
+when it is signed for what its version is signed for (`updates.Namespace`), so
+a list signed for `file` never makes a release after v0.3.0. A server older
+than v0.3.0 cannot check the releases after it: it says that the list does not
+verify, and is upgraded by hand with `install.sh`, straight to the latest.
+`release.ps1` refuses to sign a release for the purpose that servers would not
+take it with, and a test holds every place that names the purpose equal.
 
 The upgrade installs the latest release, straight from any older one, and only
 when it is newer and its hash is on the verified list; it renames it into

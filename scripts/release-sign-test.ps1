@@ -4,7 +4,8 @@
 # keys sign. For the run it tags HEAD v0.0.0-rc0 in this checkout, a commit
 # beside HEAD v0.0.0-rc1, and HEAD v0.0.0-rc2 by a stranger; the tags are
 # removed again. Main is a stand-in too: a commit after HEAD that trusts the
-# throwaway key.
+# throwaway key. It needs a checkout with nothing in it that git ignores but
+# .work, as release.ps1 does: a worktree of its own.
 # It runs in Windows PowerShell and in PowerShell on Linux; CI runs it on both.
 #
 #   ./scripts/release-sign-test.ps1                    # every case
@@ -20,6 +21,7 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mohur-sign-' + [guid]::NewGuid())
 $release = Join-Path $PSScriptRoot 'release.ps1'
 $signedDir = Join-Path $root '.work/signed'
 $added = Join-Path $root 'cmd/mohurd/zz_release_sign_test.go'
+$hidden = Join-Path $root 'cmd/mohurd/zz_release_sign_test.log'
 $global:MohurMark = Join-Path $tmp 'main-ran'
 
 function Invoke-Program([scriptblock]$Run) {
@@ -48,6 +50,7 @@ function Test-Signature([string]$signers, [string]$list) {
 # `release download` copies the served directory.
 $global:MohurDraft = $null
 $global:MohurIsDraft = 'true'
+$global:MohurDuring = $null
 function global:gh {
   if ($args[0] -ne 'release') { throw "gh $args is not stood in for" }
   if (-not $global:MohurDraft) { $global:LASTEXITCODE = 1; return }
@@ -57,6 +60,7 @@ function global:gh {
     'download' {
       $dir = $args[[array]::IndexOf($args, '--dir') + 1]
       Copy-Item (Join-Path $global:MohurDraft '*') $dir -Force
+      if ($global:MohurDuring) { & $global:MohurDuring }
     }
     default { throw "gh $args is not stood in for" }
   }
@@ -64,7 +68,7 @@ function global:gh {
 
 $failed = 0
 try {
-  if (git status --porcelain --untracked-files=all) { throw 'This checkout has changes; release.ps1 signs from a clean one.' }
+  if (git status --porcelain --untracked-files=all --ignored=matching | Where-Object { $_ -cne '!! .work/' }) { throw 'This checkout has changes, or files that git ignores; release.ps1 signs from one with neither.' }
   foreach ($t in $tag, $other, $strange) {
     if (Invoke-Program { git rev-parse -q --verify "refs/tags/$t" }) { throw "There is a tag $t here already; this test makes and removes it." }
   }
@@ -109,6 +113,18 @@ try {
   $good = Join-Path $tmp 'good'
   Copy-Item -Recurse $built $good
   $amd64 = "mohurd_${tag}_linux_amd64"
+  # BUILD as the workflow leaves it, with three lines about its runner, and on
+  # the list.
+  $record = [IO.File]::ReadAllText("$good/BUILD")
+  $plain = [IO.File]::ReadAllText("$good/SHA256SUMS")
+  $runner = "goroot /home/runner/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64`nrunner Linux X64`nworkflow 4711`n"
+  function Set-Record([string]$dir, [string]$to) {
+    Write-Lf "$dir/BUILD" $to
+    Write-Lf "$dir/SHA256SUMS" ((Get-Sha "$dir/BUILD") + "  BUILD`n" + $plain)
+  }
+  Set-Record $good ($record + $runner)
+  $mine = "BUILD is not of $tag as it is built here. Different: "
+  $theirs = 'BUILD holds something other than what the workflow writes'
 
   # A fresh copy of the good draft to change.
   function New-Draft([string]$name) {
@@ -149,14 +165,40 @@ try {
         $global:MohurDraft = $d } }
     'malformed' = @{ Why = 'a list with a line that is not a hash'; Refuse = "is not what $tag builds here"
       Set = { $d = New-Draft malformed; [IO.File]::AppendAllText("$d/SHA256SUMS", "not a hash  install.sh`n"); $global:MohurDraft = $d } }
+    'unlisted'  = @{ Why = 'a BUILD that the list does not name'; Refuse = 'BUILD does not have the hash'
+      Set = { $d = New-Draft unlisted; Write-Lf "$d/SHA256SUMS" $plain; $global:MohurDraft = $d } }
+    'record'    = @{ Why = 'a draft that does not say how it was built'; Refuse = 'Missing: BUILD'
+      Set = { $d = New-Draft record; Remove-Item "$d/BUILD"; $global:MohurDraft = $d } }
+    'tag'       = @{ Why = 'a BUILD of another tag'; Refuse = "${mine}tag"
+      Set = { $d = New-Draft tag; Set-Record $d ($record.Replace("tag $tag", 'tag v0.0.1') + $runner); $global:MohurDraft = $d } }
+    'commit'    = @{ Why = 'a BUILD of another commit'; Refuse = "${mine}commit"
+      Set = { $d = New-Draft commit; Set-Record $d (($record -replace 'commit [0-9a-f]{40}', "commit $beside") + $runner); $global:MohurDraft = $d } }
+    'toolchain' = @{ Why = 'a BUILD with another Go'; Refuse = "${mine}toolchain"
+      Set = { $d = New-Draft toolchain; Set-Record $d (($record -replace 'toolchain go', 'toolchain go9') + $runner); $global:MohurDraft = $d } }
+    'script'    = @{ Why = 'a BUILD by another build script'; Refuse = "${mine}buildscript"
+      Set = { $d = New-Draft script; Set-Record $d (($record -replace 'buildscript [0-9a-f]{64}', ('buildscript ' + '0' * 64)) + $runner); $global:MohurDraft = $d } }
+    'norunner'  = @{ Why = 'a BUILD that no workflow wrote'; Refuse = $theirs
+      Set = { $d = New-Draft norunner; Set-Record $d $record; $global:MohurDraft = $d } }
+    'escape'    = @{ Why = 'a BUILD with what a terminal would act on'; Refuse = $theirs
+      Set = { $d = New-Draft escape; Set-Record $d ($record + $runner.Replace('X64', "X64$([char]27)[2K")); $global:MohurDraft = $d } }
+    'more'      = @{ Why = 'a BUILD with a second answer'; Refuse = $theirs
+      Set = { $d = New-Draft more; Set-Record $d ($record + $runner + "tag v0.0.1`n"); $global:MohurDraft = $d } }
     'published' = @{ Why = 'a release that is already published'; Refuse = 'is already published'
       Set = { $global:MohurDraft = New-Draft published; $global:MohurIsDraft = 'false' } }
+    'purpose'   = @{ Why = 'a release that servers take only when it is signed for Mohur alone'; Refuse = 'No server would take v0.3.1-rc0 signed for "file"'; Tag = 'v0.3.1-rc0'
+      Set = { $global:MohurDraft = New-Draft purpose } }
     'elsewhere' = @{ Why = 'a checkout that is not the tag'; Refuse = 'Check out the tag first'; Tag = $other
       Set = { $global:MohurDraft = New-Draft elsewhere } }
     'untrusted' = @{ Why = 'a tag that a stranger signed'; Refuse = "is not signed by a key in main's"; Tag = $strange
       Set = { $global:MohurDraft = New-Draft untrusted } }
-    'added'     = @{ Why = 'a file that nobody committed, in the source'; Refuse = 'has changes: ?? cmd/mohurd/zz_release_sign_test.go'
+    'added'     = @{ Why = 'a file that nobody committed, in the source'; Refuse = "The checkout of $tag has changes: ?? cmd/mohurd/zz_release_sign_test.go"
       Set = { Write-Lf $added "package main`n"; $global:MohurDraft = New-Draft added } }
+    'hidden'    = @{ Why = 'a file that git ignores, in the source'; Refuse = "The checkout of $tag has changes: !! cmd/mohurd/zz_release_sign_test.log"
+      Set = { Write-Lf $hidden "x`n"; $global:MohurDraft = New-Draft hidden } }
+    'late'      = @{ Why = 'a file that appears after the first look'; Refuse = 'The working tree has changes: ?? cmd/mohurd/zz_release_sign_test.go'
+      Set = { $global:MohurDraft = New-Draft late; $global:MohurDuring = { Write-Lf $added "package main`n" } } }
+    'latehid'   = @{ Why = 'and one that git ignores'; Refuse = 'The working tree has changes: !! cmd/mohurd/zz_release_sign_test.log'
+      Set = { $global:MohurDraft = New-Draft latehid; $global:MohurDuring = { Write-Lf $hidden "x`n" } } }
     'stranger'  = @{ Why = 'a signature .allowed_signers does not accept'; Refuse = 'does not verify'; Signers = $strangers
       Set = { $global:MohurDraft = New-Draft stranger } }
   }
@@ -164,12 +206,12 @@ try {
   foreach ($name in $cases.Keys) {
     if ($Only.Count -and $Only -notcontains $name) { continue }
     $c = $cases[$name]
-    $global:MohurIsDraft = 'true'
+    $global:MohurIsDraft = 'true'; $global:MohurDuring = $null
     & $c.Set
     $t = $tag; if ($c.ContainsKey('Tag')) { $t = $c.Tag }
     $with = $signers; if ($c.ContainsKey('Signers')) { $with = $c.Signers }
     $why = Invoke-Release $t $with
-    Remove-Item -Force $added -ErrorAction SilentlyContinue
+    Remove-Item -Force $added, $hidden -ErrorAction SilentlyContinue
     $left = @(Get-ChildItem $signedDir -Recurse -Filter '*.sig' -ErrorAction SilentlyContinue)
     if ($c.ContainsKey('Refuse')) {
       if (-not $why) { $wrong = 'it was signed' }
@@ -188,8 +230,8 @@ try {
   }
 } finally {
   Remove-Item function:global:gh -ErrorAction SilentlyContinue
-  Remove-Variable -Scope Global MohurDraft, MohurIsDraft, MohurMark -ErrorAction SilentlyContinue
-  Remove-Item -Force $added -ErrorAction SilentlyContinue
+  Remove-Variable -Scope Global MohurDraft, MohurIsDraft, MohurDuring, MohurMark -ErrorAction SilentlyContinue
+  Remove-Item -Force $added, $hidden -ErrorAction SilentlyContinue
   foreach ($t in $tag, $other, $strange) { Invoke-Program { git tag -d $t 2>&1 } | Out-Null }
   foreach ($p in $tmp, $signedDir, (Join-Path $root ".work/release/$tag")) {
     if (Test-Path $p) { Remove-Item -Recurse -Force $p }

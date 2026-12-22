@@ -605,18 +605,23 @@
   missing nothing from a colleague, a partner or one's own other computer,
   and spent, cancelled, replaced and foreign codes.
   Releases: CI builds the release on Linux and on Windows and requires the
-  same bytes, also with a machine's own Go settings in the way. The release
+  same bytes, on both also with a machine's own Go settings in the way: in the
+  shell, in the file `go env -w` writes, and in one `GOENV` names. The release
   check accepts a signed release
   that its tag builds and refuses one with no signature, signed by another
   key or for something other than files, with a file changed after signing,
-  with an unlisted or a missing file, or whose signed list is not what the
-  tag builds. The release holds the install script on its signed list. The
-  install lines in INSTALL.md are run as pasted against a release signed with
-  a test key: a good one reaches the install with exactly its checked files,
+  with an unlisted or a missing file, whose signed list is not what the
+  tag builds, or whose `BUILD` is missing, names another tag, commit, Go or
+  build script, or holds anything more. The release holds the install script on
+  its signed list. The install lines in INSTALL.md are run as pasted against a
+  release signed with a test key: a good one reaches the install with exactly its checked files,
   also when each download drops once and is tried again, and in the same
   folder when pasted again from inside it; a changed program or install
-  script, another key, another release's list, a list with a byte-order mark
-  in front, a list for another program with the version in its name,
+  script, another key, denyfirst's key for another purpose, another release's
+  or another product's list, a list with a byte-order mark in front or
+  carriage returns, a list that names a file twice, not at all, only inside a
+  longer name or with a space or a character too many, a list whose version
+  has other characters for its dots, an empty list,
   no signature or a missing file prints STOP, removes the download and
   installs nothing; and the key in them must be the one in `.allowed_signers`.
   The install lab runs on x86-64 and on arm64, and `install.sh` refuses a
@@ -626,10 +631,16 @@
   signature from this or an earlier run, for:
   a draft built from other source; a file changed after its list was written;
   a file too many or missing; a list line that is not a hash; a list with a
-  byte-order mark in front, which a text comparison would miss; a published
-  release; a checkout that is not the tag or holds a file nobody committed; a
+  byte-order mark in front, which a text comparison would miss; a `BUILD` that
+  is missing, not on the list, of another tag, commit, Go or build script, or
+  with a line more or a character a terminal would act on; a published
+  release; a checkout that is not the tag, or holds a file nobody committed or
+  one that git ignores, there from the start or added before the rebuild; a
   tag a stranger signed; and a signature `.allowed_signers` does not accept.
   Nothing `main` holds runs there. It runs in Windows PowerShell and on Linux.
+  It refuses to sign a release after v0.3.0 for `file`. A server reads a list
+  only when it is signed for the purpose of the release it names: `file` up to
+  v0.3.0, Mohur's own after it, never another product's.
   Release tags, in a throwaway repository with throwaway keys: taken when
   signed by a key `main` lists, under their own name, on `main`; refused with
   a name that is none (a line break or another script's digits in it), as a
@@ -644,7 +655,11 @@
   event, stops it. The publish block in RELEASING.md is run as it stands
   there, in Windows PowerShell: it publishes the signed draft, and stops when
   a file or the signature was replaced, a file was added, removed or changed
-  places, or the notes or the signature did not arrive.
+  places, or the notes or the signature did not arrive. The statements that
+  push a tag are run as they stand there too, a line at a time: they push from
+  this repository, and push nothing from another product's or a fork, to
+  another address that only a push takes, from a folder with no address, or
+  when the tag is not there or not on the commit `main` is on.
   Backups: a copy is made only after setup and then once a day, while the
   server keeps working, and a copy named after now, from a clock once ahead,
   does not stop them; it checks out only with its own instance key; it
@@ -739,7 +754,10 @@
   So were 20 checks of the newest release a server knows and of whose list
   it reads, 5 of what the Server page says of it, 18 of who signed a tag or a
   pull request, 16 of what a build waits for, 4 of the publish block, and 3
-  more of what `release.ps1` asks before it signs.
+  more of what `release.ps1` asks before it signs. So were 21 checks of what
+  a build takes from its machine and says in `BUILD`, 11 more of what
+  `release.ps1` signs, 6 of the release check, 9 of the install lines, 8 of
+  the statements that push a tag, and 17 of what a release is signed for.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
   A sabotage that no longer builds is not counted. The 5 domain-name checks
@@ -797,6 +815,8 @@
 
 ## Not yet
 
+- Releases signed for Mohur alone. The server reads them already; the first is
+  the one after v0.3.0, as `docs/RELEASING.md` says.
 - A dry run of the release procedure since tags are checked and the build is
   split into jobs. Its scripts are tested; the workflow itself runs only for a
   tag, so `docs/RELEASING.md` asks for a `-rc` tag before the next release.

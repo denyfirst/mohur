@@ -2,7 +2,8 @@
 # Checks a downloaded Mohur release against a build of its tag:
 #   1. denyfirst's release key signed SHA256SUMS;
 #   2. the release holds exactly the files on that list, with those hashes;
-#   3. the signed list is, byte for byte, the one the build wrote.
+#   3. BUILD names the tag, commit, Go and build script of that build, and the
+#      signed list is, byte for byte, BUILD's line and the list the build wrote.
 #
 #   sh scripts/release-verify.sh <release dir> <build dir> [allowed signers]
 #
@@ -23,7 +24,8 @@ refuse() {
 
 [ -f "${release}/SHA256SUMS" ] || refuse "the release has no SHA256SUMS."
 [ -f "${release}/SHA256SUMS.sig" ] || refuse "the release has no SHA256SUMS.sig."
-[ -f "${build}/SHA256SUMS" ] || refuse "${build} holds no build."
+[ -f "${build}/SHA256SUMS" ] && [ -s "${build}/BUILD" ] || refuse "${build} holds no build."
+[ -f "${release}/BUILD" ] || refuse "the release does not say how it was built: it has no BUILD."
 
 # 1. The signature, with the identity and purpose denyfirst signs releases for.
 if ! said=$(ssh-keygen -Y verify -f "${signers}" -I releases@denyfirst.dev -n file \
@@ -44,8 +46,22 @@ fi
 (cd "${release}" && sha256sum --check --strict --quiet SHA256SUMS) ||
 	refuse "a file in the release does not have its listed hash."
 
-# 3. The same bytes as the build of the tag.
-if ! cmp -s "${release}/SHA256SUMS" "${build}/SHA256SUMS"; then
+# 3. Built as the tag is built here, from the same commit by the same script,
+# and then three lines about the runner, which nothing here can check.
+ours=$(wc -l <"${build}/BUILD")
+if ! head -n "${ours}" "${release}/BUILD" | cmp -s - "${build}/BUILD"; then
+	LC_ALL=C tr -cd '\n -~' <"${release}/BUILD" | diff -u - "${build}/BUILD" >&2 || true
+	refuse "BUILD is not of this tag as it is built here."
+fi
+tail -n "+$((ours + 1))" "${release}/BUILD" | LC_ALL=C awk '
+	NR == 1 && /^goroot \/[A-Za-z0-9\/@._-]+$/ { good++ }
+	NR == 2 && /^runner Linux [A-Z0-9]+$/ { good++ }
+	NR == 3 && /^workflow [0-9]+$/ { good++ }
+	END { exit !(NR == 3 && good == 3) }' || refuse "BUILD holds something other than what the workflow writes."
+cat "${release}/BUILD"
+
+# The same bytes as the build of the tag: its list, after BUILD's own line.
+if ! { printf '%s  BUILD\n' "$(sha256sum <"${release}/BUILD" | cut -d' ' -f1)" && cat "${build}/SHA256SUMS"; } | cmp -s - "${release}/SHA256SUMS"; then
 	diff -u "${release}/SHA256SUMS" "${build}/SHA256SUMS" >&2 || true
 	refuse "the release is not what its tag builds."
 fi

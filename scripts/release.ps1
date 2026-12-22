@@ -10,13 +10,16 @@
   the release key, from a checkout of the tag:
 
     1. it requires the checkout to be the tag with nothing changed or added,
-       and the tag to be signed by a key main trusts, under its own name, on
-       main (scripts/signed.ps1). Everything it runs comes from the tag; main
-       is only read, for its keys and its history;
+       files that git ignores among them, and the tag to be signed by a key
+       main trusts, under its own name, on main (scripts/signed.ps1).
+       Everything it runs comes from the tag; main is only read, for its keys
+       and its history;
     2. it downloads the draft and requires exactly the release's files, each
        with the hash SHA256SUMS gives;
-    3. it rebuilds the tag here with scripts/release-build.ps1 and requires the
-       same SHA256SUMS, byte for byte;
+    3. it rebuilds the tag here with scripts/release-build.ps1, which looks at
+       the checkout once more, and requires the same SHA256SUMS, byte for
+       byte, and a BUILD that names this tag, this commit, this Go and the
+       tag's own build script;
     4. only then it signs SHA256SUMS, which asks for the key's passphrase, and
        checks the signature with .allowed_signers as a server would.
 
@@ -28,11 +31,13 @@
   signature the upload can find there is one this run made for this tag.
 
 .EXAMPLE
-  git checkout v0.1.0
+  git worktree add --detach ..\mohur-release v0.1.0
+  Set-Location ..\mohur-release
   powershell.exe -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Tag v0.1.0
 
-  Windows refuses to run a script file by default; the child process above may,
-  and changes nothing outside itself.
+  In a folder of its own, because the one somebody works in gathers files that
+  git ignores, and this refuses them. Windows refuses to run a script file by
+  default; the child process above may, and changes nothing outside itself.
 #>
 param(
   [Parameter(Mandatory)][ValidatePattern('(?-i)\Av[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-rc[0-9]{1,3})?\z')][string]$Tag,
@@ -46,6 +51,17 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
+# What the signature is for: a list signed for anything else is none that a
+# server or the install lines take. Fixed, not a parameter. Every server up to
+# v0.2.0 takes only "file"; those after it take a release after LastShared only
+# when it is signed for mohur-release@denyfirst.dev (internal/updates). So this
+# line, and the other places a test holds it equal to, change once LastShared
+# is out, and not before.
+$Namespace = 'file'
+$LastShared = [version]'0.3.0'
+# cmd, used below, looks for a program in the current folder before PATH, and
+# the current folder is the checkout.
+$env:NoDefaultCurrentDirectoryInExePath = '1'
 
 # Runs a program whose messages on stderr are not failures; its exit code is.
 # Windows PowerShell would otherwise stop on the first such line.
@@ -62,12 +78,16 @@ function Invoke-Program([scriptblock]$Run) {
 # PowerShell writes a byte-order mark into any stdin it opens.
 function Test-ReleaseSignature([string]$signers, [string]$list) {
   if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-    Invoke-Program { cmd /c "ssh-keygen -Y verify -f `"$signers`" -I releases@denyfirst.dev -n file -s `"$list.sig`" < `"$list`"" } | Out-Host
+    Invoke-Program { cmd /c "ssh-keygen -Y verify -f `"$signers`" -I releases@denyfirst.dev -n $Namespace -s `"$list.sig`" < `"$list`"" } | Out-Host
   } else {
-    Invoke-Program { sh -c "ssh-keygen -Y verify -f '$signers' -I releases@denyfirst.dev -n file -s '$list.sig' < '$list'" } | Out-Host
+    Invoke-Program { sh -c "ssh-keygen -Y verify -f '$signers' -I releases@denyfirst.dev -n $Namespace -s '$list.sig' < '$list'" } | Out-Host
   }
   return ($LASTEXITCODE -eq 0)
 }
+
+# A file's bytes, one character each, so that nothing in it is lost or hidden:
+# read as text, a byte-order mark in front would vanish.
+function Read-Bytes([string]$path) { [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($path)) }
 
 try {
   $signed = Join-Path $root '.work/signed'
@@ -76,6 +96,9 @@ try {
   $sums = Join-Path $dist 'SHA256SUMS'
   if (-not $AllowedSigners) { $AllowedSigners = Join-Path $root '.allowed_signers' }
   if (-not (Test-Path $SigningKey)) { throw "There is no signing key at $SigningKey. Nothing was signed." }
+  if ((([version]($Tag -replace '^v|-rc[0-9]+$')) -gt $LastShared) -ne ($Namespace -cne 'file')) {
+    throw "No server would take $Tag signed for `"$Namespace`": releases up to v$LastShared are signed for `"file`", and those after it for mohur-release@denyfirst.dev. Nothing was signed."
+  }
 
   # The rebuild is of what is checked out, so that has to be the tag.
   $tagged = Invoke-Program { git rev-parse -q --verify "refs/tags/$Tag^{commit}" }
@@ -84,10 +107,12 @@ try {
   if ($head -ne $tagged) { throw "HEAD is $head, but $Tag is $tagged. Check out the tag first: git checkout $Tag. Nothing was signed." }
 
   # Everything below runs from this checkout, and the build compiles a file
-  # nobody committed as readily as one somebody did.
-  $changes = @(Invoke-Program { git status --porcelain --untracked-files=all })
+  # nobody committed as readily as one somebody did, whether git shows it or
+  # was told to ignore it. Only .work, where this writes, may lie here.
+  $changes = @(Invoke-Program { git status --porcelain --untracked-files=all --ignored=matching })
   if ($LASTEXITCODE) { throw 'git could not say whether the checkout has changes. Nothing was signed.' }
-  if ($changes.Count) { throw "The checkout of $Tag has changes: $($changes -join ', '). It has to hold the tag and nothing else. Nothing was signed." }
+  $changes = @($changes | Where-Object { $_ -cne '!! .work/' })
+  if ($changes.Count) { throw "The checkout of $Tag has changes: $($changes -join ', '). It has to hold the tag and nothing else; a line with !! is a file git ignores. Sign in a folder of its own, as docs/RELEASING.md says. Nothing was signed." }
   if (-not $Main) {
     $Main = 'refs/remotes/origin/main'
     Invoke-Program { git fetch -q --no-tags origin "+refs/heads/main:$Main" }
@@ -110,7 +135,7 @@ try {
 
   # Exactly the release's files: one not on the list would reach people
   # unchecked, and a missing one is not a release.
-  $expected = @('SHA256SUMS', 'install.sh', "mohurd_${Tag}_linux_amd64", "mohurd_${Tag}_linux_arm64")
+  $expected = @('SHA256SUMS', 'BUILD', 'install.sh', "mohurd_${Tag}_linux_amd64", "mohurd_${Tag}_linux_arm64")
   $present = @(Get-ChildItem $dist -File | ForEach-Object { $_.Name })
   $extra = @($present | Where-Object { $expected -notcontains $_ })
   $missing = @($expected | Where-Object { $present -notcontains $_ })
@@ -136,15 +161,34 @@ try {
   Write-Host "Rebuilding $Tag here" -ForegroundColor Cyan
   $build = Join-Path $root ".work/release/$Tag"
   if (Test-Path $build) { Remove-Item -Recurse -Force $build }
-  & (Join-Path $PSScriptRoot 'release-build.ps1') -Version $Tag
-  # Compared as bytes, because the bytes are what is signed. Read as text, a
-  # byte-order mark in front would vanish, and a signed list whose first line
-  # sha256sum cannot read leaves that file unchecked.
-  $ourList = Join-Path $build 'SHA256SUMS'
-  if ((Get-FileHash -Algorithm SHA256 $ourList).Hash -ne (Get-FileHash -Algorithm SHA256 $sums).Hash) {
-    $differ = @(Compare-Object @([IO.File]::ReadAllText($sums).Split("`n")) @([IO.File]::ReadAllText($ourList).Split("`n")) |
-        Where-Object { $_.SideIndicator -eq '<=' } | ForEach-Object { ($_.InputObject -split '  ')[-1] })
-    if (-not $differ.Count) { $differ = @('bytes around the lines, such as a byte-order mark or line ends') }
+  try { & (Join-Path $PSScriptRoot 'release-build.ps1') -Version $Tag } catch { throw "$_ Nothing was signed." }
+
+  # How the draft was built: from this commit, with this Go, by the tag's own
+  # script, as here, and then three lines about the runner, which nothing here
+  # can check and which hold nothing else. First, because a difference in it
+  # explains one in the files.
+  $record = Read-Bytes (Join-Path $dist 'BUILD')
+  $ours = Read-Bytes (Join-Path $build 'BUILD')
+  if (-not $record.StartsWith($ours, [StringComparison]::Ordinal)) {
+    $have = @($record.Split("`n") | ForEach-Object { $_ -replace '[^ -~]', '?' })
+    $differ = @($ours.TrimEnd("`n").Split("`n") | Where-Object { $have -cnotcontains $_ } | ForEach-Object { ($_ -split ' ')[0] })
+    if (-not $differ.Count) { $differ = @('the order of its lines, or bytes around them') }
+    throw "The draft's BUILD is not of $Tag as it is built here. Different: $($differ -join ', '). Nothing was signed."
+  }
+  if ($record.Substring($ours.Length) -cnotmatch '\Agoroot /[A-Za-z0-9/@._-]+\nrunner Linux [A-Z0-9]+\nworkflow [0-9]{1,20}\n\z') {
+    throw "The draft's BUILD holds something other than what the workflow writes. Nothing was signed."
+  }
+  $record.TrimEnd("`n").Split("`n") | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
+
+  # The list this build wrote and a line for the draft's BUILD, and not a byte
+  # more or less, because the bytes are what is signed: a list whose first line
+  # sha256sum cannot read, for a byte-order mark, leaves that file unchecked.
+  $list = Read-Bytes $sums
+  $want = (Get-FileHash -Algorithm SHA256 (Join-Path $dist 'BUILD')).Hash.ToLower() + "  BUILD`n" + (Read-Bytes (Join-Path $build 'SHA256SUMS'))
+  if ($list -cne $want) {
+    $differ = @(Compare-Object @($list.Split("`n")) @($want.Split("`n")) -CaseSensitive |
+        Where-Object { $_.SideIndicator -eq '<=' } | ForEach-Object { ($_.InputObject -split '  ')[-1] -replace '[^ -~]', '?' })
+    if (-not $differ.Count) { $differ = @('the order of the lines, or one that is missing') }
     throw "The draft is not what $Tag builds here. Different: $($differ -join ', '). Nothing was signed."
   }
   Write-Host '  the same bytes' -ForegroundColor DarkGray
@@ -153,7 +197,7 @@ try {
   # Called directly, so it asks for the passphrase on this console.
   Write-Host 'Signing SHA256SUMS' -ForegroundColor Cyan
   $ErrorActionPreference = 'Continue'
-  ssh-keygen -Y sign -f $SigningKey -n file $sums
+  ssh-keygen -Y sign -f $SigningKey -n $Namespace $sums
   $code = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'
   if ($code -or -not (Test-Path "$sums.sig")) {
