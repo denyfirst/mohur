@@ -92,7 +92,7 @@ func TestARestoreKeepsWhoAndWhatWasRemovedSince(t *testing.T) {
 	if _, err := s.AddDevice("aylin", 1, joinOther(5), func(*proto.DeviceCert) {}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Remove("rauf", "admin"); err != nil {
+	if _, _, err := s.Remove("rauf", "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.ResetDevice("leyla"); err != nil {
@@ -253,7 +253,7 @@ func TestARestoreTrustsNoPartnerMoreThanEitherDatabase(t *testing.T) {
 	if _, err := s.Ask(proto.OrgDoc{Domain: "omega.e2e.test", Name: "omega", Server: "mohur.omega.e2e.test", Key: "k"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetAccess("sigma.e2e.test", []string{"aylin"}); err != nil {
+	if _, _, err := s.SetAccess("sigma.e2e.test", mustConnection(t, s, "sigma.e2e.test").People, []string{"aylin"}); err != nil {
 		t.Fatal(err)
 	}
 	connectedWith(t, s, "zeta.e2e.test", Connected, "aylin")
@@ -509,7 +509,7 @@ func TestARestoreStopsEveryInvite(t *testing.T) {
 		t.Fatalf("samir still shows an invite: %+v", p)
 	}
 	// aylin joined since: her new invite starts past the number she had.
-	code, p, _, err := back.RenewInvite("aylin", "Aylin", mustPerson(t, back, "aylin").Created, nil)
+	code, p, _, err := back.RenewInvite("aylin", "Aylin", mustPerson(t, back, "aylin").Created, nil, nil)
 	if err != nil || code == "" || p.NextDevice != 2 {
 		t.Fatalf("aylin's new invite: %+v, %v", p, err)
 	}
@@ -601,7 +601,7 @@ func TestNoDeviceGetsANumberPastTheLast(t *testing.T) {
 	if _, _, err := s.Redeem(Join{Code: code, Label: "laptop", IdentityKey: "i", AuthKey: "a"}, func(*proto.DeviceCert) {}); !errors.Is(err, ErrNoNumbers) {
 		t.Fatalf("joining with no number left: %v", err)
 	}
-	if _, _, _, err := s.RenewInvite("samir", "Samir", invited.Created, nil); !errors.Is(err, ErrNoNumbers) {
+	if _, _, _, err := s.RenewInvite("samir", "Samir", invited.Created, nil, nil); !errors.Is(err, ErrNoNumbers) {
 		t.Fatalf("a renewal with no number left: %v", err)
 	}
 	if err := s.db.Update(func(tx *bolt.Tx) error {

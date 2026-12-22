@@ -276,7 +276,7 @@ test('a removed app joins another organization only with nothing from before', a
   await kamran.syncContacts(true);
   await kamran.sendText('leyla@beta.again.test', 'See you tomorrow.');
   while (await leyla.pollOnce() > 0) { /* drain */ }
-  await adminCall('beta.again.test', 'people/remove', { username: 'leyla' });
+  await adminCall('beta.again.test', 'people/remove', { username: 'leyla', erase: false });
   leyla.token = null;
   await assert.rejects(leyla.syncContacts(), /removed you from Mohur/);
   assert.match(leyla.snapshot().removed, /removed you from Mohur/);

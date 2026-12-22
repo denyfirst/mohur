@@ -157,7 +157,7 @@ func TestADeclinedOwnerIsRefusedUntilWeConnectOrThirtyDaysPass(t *testing.T) {
 	if _, err := s.Asked(requestDoc("a1.evil.com")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Decline("a1.evil.com"); err != nil {
+	if _, err := s.Decline("a1.evil.com"); err != nil {
 		t.Fatal(err)
 	}
 	if got := waiting(t, s); len(got) != 0 {
@@ -175,11 +175,11 @@ func TestADeclinedOwnerIsRefusedUntilWeConnectOrThirtyDaysPass(t *testing.T) {
 		t.Fatalf("another owner: %v", err)
 	}
 	// Only a waiting request is declined.
-	if err := s.Decline("nowhere.com"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Decline("nowhere.com"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no request: %v", err)
 	}
 	connectedWith(t, s, "friend.org", Connected)
-	if err := s.Decline("friend.org"); !errors.Is(err, ErrRefused) {
+	if _, err := s.Decline("friend.org"); !errors.Is(err, ErrStale) {
 		t.Fatalf("a partner: %v", err)
 	}
 	if c, err := s.Connection("friend.org"); err != nil || c.State != Connected {
@@ -196,7 +196,7 @@ func TestADeclinedOwnerIsRefusedUntilWeConnectOrThirtyDaysPass(t *testing.T) {
 	}
 
 	// Our admin connecting to any of the owner's domains lifts a decline.
-	if err := s.Decline("a2.evil.com"); err != nil {
+	if _, err := s.Decline("a2.evil.com"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Ask(requestDoc("a3.evil.com")); err != nil {
@@ -217,11 +217,11 @@ func TestTheSweepDropsDeclinesThatEnded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Decline("a.one.com"); err != nil {
+	if _, err := s.Decline("a.one.com"); err != nil {
 		t.Fatal(err)
 	}
 	wait(time.Hour)
-	if err := s.Decline("a.two.com"); err != nil {
+	if _, err := s.Decline("a.two.com"); err != nil {
 		t.Fatal(err)
 	}
 	count := func() int {
@@ -261,7 +261,7 @@ func TestADatabaseFromBeforeDeclinesCanDecline(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	if err := s.Decline("a1.evil.com"); err != nil {
+	if _, err := s.Decline("a1.evil.com"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Asked(requestDoc("a2.evil.com")); !errors.Is(err, ErrRefused) {
@@ -276,13 +276,13 @@ func TestARestoreKeepsDeclinesMadeSince(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Decline("b.other.com"); err != nil {
+	if _, err := s.Decline("b.other.com"); err != nil {
 		t.Fatal(err)
 	}
 	copyPath := writeCopy(t, s)
 	// Since the copy: evil.com is declined, and connecting to other.com
 	// lifted its decline.
-	if err := s.Decline("a1.evil.com"); err != nil {
+	if _, err := s.Decline("a1.evil.com"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Ask(requestDoc("other.com")); err != nil {

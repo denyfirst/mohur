@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/denyfirst/mohur/internal/backups"
@@ -34,27 +35,53 @@ func (s *Server) retentionState(w http.ResponseWriter, _ *http.Request, _ string
 	writeJSON(w, http.StatusOK, s.retentionView())
 }
 
-// retentionSet records both choices at once. Apps read the new one with
-// their contacts at once, and apply it to what they hold.
+// retentionChoice is the two choices as a page sends them, both or none.
+type retentionChoice struct {
+	Days           *int  `json:"days"`
+	EraseOnRemoval *bool `json:"eraseOnRemoval"`
+}
+
+func (c *retentionChoice) read() (store.Retention, bool) {
+	if c == nil || c.Days == nil || c.EraseOnRemoval == nil {
+		return store.Retention{}, false
+	}
+	return store.Retention{Days: *c.Days, EraseOnRemoval: *c.EraseOnRemoval}, true
+}
+
+// retentionSet records both choices at once, over those the page showed
+// (was) and no others. Apps read the new one with their contacts at once, and
+// apply it to what they hold.
 func (s *Server) retentionSet(w http.ResponseWriter, r *http.Request, admin string) {
 	var in struct {
-		Days           *int  `json:"days"`
-		EraseOnRemoval *bool `json:"eraseOnRemoval"`
+		retentionChoice
+		Was *retentionChoice `json:"was"`
 	}
-	if readJSON(r, 1<<10, &in) != nil || in.Days == nil || in.EraseOnRemoval == nil {
+	if readJSON(r, 1<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
-	choice := store.Retention{Days: *in.Days, EraseOnRemoval: *in.EraseOnRemoval}
+	choice, whole := in.read()
+	was, seen := in.Was.read()
+	if !whole || !seen {
+		fail(w, http.StatusBadRequest, oldPage)
+		return
+	}
 	if !choice.Valid() {
 		fail(w, http.StatusBadRequest, "Choose one of the times offered.")
 		return
 	}
-	if err := s.st.SetRetention(choice); err != nil {
+	changed, err := s.st.SetRetention(was, choice)
+	if errors.Is(err, store.ErrStale) {
+		stale(w, http.StatusConflict, "This was changed on another page meanwhile, so nothing was saved. What holds now is shown; choose again if you still want to.")
+		return
+	}
+	if err != nil {
 		fail(w, http.StatusInternalServerError, "The choice could not be saved.")
 		return
 	}
-	s.changed()
-	s.log.Info("retention changed", "admin", admin, "days", choice.Days, "erase on removal", choice.EraseOnRemoval)
+	if changed {
+		s.changed()
+		s.log.Info("retention changed", "admin", admin, "days", choice.Days, "erase on removal", choice.EraseOnRemoval)
+	}
 	writeJSON(w, http.StatusOK, s.retentionView())
 }

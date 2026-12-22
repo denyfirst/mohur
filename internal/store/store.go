@@ -37,6 +37,10 @@ var (
 	// ErrNoDevice means a message names a device its recipient does not
 	// have, or no longer has.
 	ErrNoDevice = errors.New("no such device")
+	// ErrStale means the change was decided on something another change
+	// replaced meanwhile, so nothing one admin chose is undone by another
+	// who never saw it.
+	ErrStale = errors.New("changed meanwhile")
 	// ErrExists means a record with that id was stored meanwhile.
 	ErrExists = errors.New("already exists")
 	// ErrHash means a file is not the one its sender's signed hash names.

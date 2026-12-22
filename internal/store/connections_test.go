@@ -30,8 +30,8 @@ func TestSetAccessKeepsOnlyRealPeopleWithinTheBound(t *testing.T) {
 		t.Fatalf("a new partner allows someone: %+v", c)
 	}
 
-	c, err = s.SetAccess("beta.e2e.test", []string{"murad", "aylin", "murad"})
-	if err != nil || !slices.Equal(c.People, []string{"aylin", "murad"}) || !c.Allows("aylin") || c.Allows("nigar") {
+	c, changed, err := s.SetAccess("beta.e2e.test", nil, []string{"murad", "aylin", "murad"})
+	if err != nil || !changed || !slices.Equal(c.People, []string{"aylin", "murad"}) || !c.Allows("aylin") || c.Allows("nigar") {
 		t.Fatalf("chosen: %+v, %v", c, err)
 	}
 	// Past the bound, even with real people, nothing changes.
@@ -39,20 +39,21 @@ func TestSetAccessKeepsOnlyRealPeopleWithinTheBound(t *testing.T) {
 	for i := range many {
 		many[i] = "aylin"
 	}
-	if _, err := s.SetAccess("beta.e2e.test", many); !errors.Is(err, ErrRefused) {
+	both := []string{"aylin", "murad"}
+	if _, _, err := s.SetAccess("beta.e2e.test", both, many); !errors.Is(err, ErrRefused) {
 		t.Fatalf("too many: %v", err)
 	}
-	if _, err := s.SetAccess("beta.e2e.test", []string{"nobody"}); !errors.Is(err, ErrRefused) {
+	if _, changed, err := s.SetAccess("beta.e2e.test", both, []string{"nobody"}); !errors.Is(err, ErrRefused) || changed {
 		t.Fatalf("not a person: %v", err)
 	}
-	if _, err := s.SetAccess("gamma.e2e.test", nil); !errors.Is(err, ErrNotFound) {
+	if _, _, err := s.SetAccess("gamma.e2e.test", nil, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("not a partner: %v", err)
 	}
 	if c, _ := s.Connection("beta.e2e.test"); !slices.Equal(c.People, []string{"aylin", "murad"}) {
 		t.Fatalf("a refused change was saved: %+v", c)
 	}
-	c, err = s.SetAccess("beta.e2e.test", nil)
-	if err != nil || len(c.People) != 0 || c.Allows("aylin") {
+	c, changed, err = s.SetAccess("beta.e2e.test", both, nil)
+	if err != nil || !changed || len(c.People) != 0 || c.Allows("aylin") {
 		t.Fatalf("no one: %+v, %v", c, err)
 	}
 }
@@ -72,7 +73,7 @@ func TestSetPartnersChangesOnePersonOnEveryList(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.SetAccess("delta.e2e.test", []string{"aylin", "murad"}); err != nil {
+	if _, _, err := s.SetAccess("delta.e2e.test", nil, []string{"aylin", "murad"}); err != nil {
 		t.Fatal(err)
 	}
 	lists := func() map[string][]string {
@@ -84,7 +85,7 @@ func TestSetPartnersChangesOnePersonOnEveryList(t *testing.T) {
 		return out
 	}
 
-	changed, err := s.SetPartners("murad", []string{"gamma.e2e.test", "beta.e2e.test", "gamma.e2e.test"})
+	changed, err := s.SetPartners("murad", []string{"delta.e2e.test"}, []string{"gamma.e2e.test", "beta.e2e.test", "gamma.e2e.test"})
 	slices.Sort(changed)
 	if err != nil || !slices.Equal(changed, []string{"beta.e2e.test", "delta.e2e.test", "gamma.e2e.test"}) {
 		t.Fatalf("changed %v, %v", changed, err)
@@ -94,21 +95,22 @@ func TestSetPartnersChangesOnePersonOnEveryList(t *testing.T) {
 		t.Fatalf("lists %v", got)
 	}
 	// The same choice again changes nothing.
-	if changed, err := s.SetPartners("murad", []string{"beta.e2e.test", "gamma.e2e.test"}); err != nil || len(changed) != 0 {
+	both := []string{"beta.e2e.test", "gamma.e2e.test"}
+	if changed, err := s.SetPartners("murad", both, both); err != nil || len(changed) != 0 {
 		t.Fatalf("again: %v, %v", changed, err)
 	}
 	// Unknown people and partners change nothing at all.
-	if _, err := s.SetPartners("nobody", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.SetPartners("nobody", nil, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown person: %v", err)
 	}
-	if _, err := s.SetPartners("murad", []string{"beta.e2e.test", "omega.e2e.test"}); !errors.Is(err, ErrRefused) {
+	if _, err := s.SetPartners("murad", both, []string{"beta.e2e.test", "omega.e2e.test"}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("unknown partner: %v", err)
 	}
 	if after := lists(); !slices.Equal(after["beta.e2e.test"], []string{"murad"}) || !slices.Equal(after["gamma.e2e.test"], []string{"murad"}) {
 		t.Fatalf("a refused change was saved: %v", after)
 	}
 	// None: off every list.
-	if _, err := s.SetPartners("murad", nil); err != nil {
+	if _, err := s.SetPartners("murad", both, nil); err != nil {
 		t.Fatal(err)
 	}
 	for d, people := range lists() {

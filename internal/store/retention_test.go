@@ -19,7 +19,7 @@ func TestRetentionKeepsEverythingUntilChosen(t *testing.T) {
 		t.Fatalf("a new server keeps %+v", r)
 	}
 	want := Retention{Days: 30, EraseOnRemoval: true}
-	if err := s.SetRetention(want); err != nil {
+	if changed, err := s.SetRetention(Retention{}, want); err != nil || !changed {
 		t.Fatal(err)
 	}
 	_ = s.Close()
@@ -33,7 +33,7 @@ func TestRetentionKeepsEverythingUntilChosen(t *testing.T) {
 
 	// Only the offered choices are taken, and a refused one changes nothing.
 	for _, days := range []int{-1, 1, 3, 14, 29, 31, 366, 3650, 1 << 40} {
-		if err := s.SetRetention(Retention{Days: days}); !errors.Is(err, ErrRefused) {
+		if _, err := s.SetRetention(want, Retention{Days: days}); !errors.Is(err, ErrRefused) {
 			t.Fatalf("%d days: %v", days, err)
 		}
 	}
@@ -41,7 +41,7 @@ func TestRetentionKeepsEverythingUntilChosen(t *testing.T) {
 		t.Fatalf("a refused choice changed it: %+v", r)
 	}
 	for _, days := range RetentionDays {
-		if err := s.SetRetention(Retention{Days: days}); err != nil || s.Retention().Days != days {
+		if _, err := s.SetRetention(s.Retention(), Retention{Days: days}); err != nil || s.Retention().Days != days {
 			t.Fatalf("%d days: %v", days, err)
 		}
 	}

@@ -251,7 +251,9 @@ func TestAFileForSomeoneWhoLeavesWhileItComesIsNotKept(t *testing.T) {
 
 	req, _ := http.NewRequest("POST", alpha.url("/api/v1/blobs?to="+url.QueryEscape(aylin.address)), nil)
 	req.Header.Set("Authorization", "Bearer "+murad.token)
-	resp := slow(req, murad.http, func() { alpha.adminCall("people/remove", map[string]any{"username": "aylin"}, nil, 200) })
+	resp := slow(req, murad.http, func() {
+		alpha.adminCall("people/remove", map[string]any{"username": "aylin", "erase": false}, nil, 200)
+	})
 	var p Problem
 	_ = json.NewDecoder(resp.Body).Decode(&p)
 	resp.Body.Close()
@@ -265,7 +267,9 @@ func TestAFileForSomeoneWhoLeavesWhileItComesIsNotKept(t *testing.T) {
 	// A sender removed during their own upload signs in again.
 	req, _ = http.NewRequest("POST", alpha.url("/api/v1/blobs?to="+url.QueryEscape(samir.address)), nil)
 	req.Header.Set("Authorization", "Bearer "+murad.token)
-	resp = slow(req, murad.http, func() { alpha.adminCall("people/remove", map[string]any{"username": "murad"}, nil, 200) })
+	resp = slow(req, murad.http, func() {
+		alpha.adminCall("people/remove", map[string]any{"username": "murad", "erase": false}, nil, 200)
+	})
 	p = Problem{}
 	_ = json.NewDecoder(resp.Body).Decode(&p)
 	resp.Body.Close()
@@ -282,7 +286,9 @@ func TestAFileForSomeoneWhoLeavesWhileItComesIsNotKept(t *testing.T) {
 	if err := beta.srv.signRequest(req, alpha.domain, sha256Sum(data)); err != nil {
 		t.Fatal(err)
 	}
-	resp = slow(req, beta.lab.client(nil), func() { alpha.adminCall("people/remove", map[string]any{"username": "samir"}, nil, 200) })
+	resp = slow(req, beta.lab.client(nil), func() {
+		alpha.adminCall("people/remove", map[string]any{"username": "samir", "erase": false}, nil, 200)
+	})
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("a partner's file for someone who left while it came: %d", resp.StatusCode)
@@ -334,7 +340,7 @@ func TestAnOlderPartnersFilesAreBoundToo(t *testing.T) {
 		t.Fatalf("a disk short of room was not logged:\n%s", beta.logs)
 	}
 	room.Store(1 << 40)
-	beta.adminCall("people/remove", map[string]any{"username": "kamran"}, nil, 200)
+	beta.adminCall("people/remove", map[string]any{"username": "kamran", "erase": false}, nil, 200)
 	if s := put(kamran.address); s != http.StatusNotFound {
 		t.Fatalf("for someone who left: %d", s)
 	}

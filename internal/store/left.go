@@ -86,20 +86,33 @@ func (d *Departure) GoneDevice(id uint32) *GoneDevice {
 // queued messages, files waiting for them and their place on partners'
 // chosen lists. Someone who ever had a device is recorded as a Departure,
 // which it returns; someone only invited leaves no trace, and their user name
-// is free again. Files they sent before are still delivered.
-func (s *Store) Remove(username, by string) (Departure, bool, error) {
-	return s.remove(username, by, false)
+// is free again. Files they sent before are still delivered. erase is what the
+// admin was told becomes of the person's conversations; when the
+// organization's choice is another by now, no one is removed (ErrStale).
+func (s *Store) Remove(username, by string, erase bool) (Departure, bool, error) {
+	return s.remove(username, by, func(tx *bolt.Tx, p Person) error {
+		if p.NextDevice > 1 && retentionIn(tx).EraseOnRemoval != erase {
+			return ErrStale
+		}
+		return nil
+	})
 }
 
 // WithdrawInvite takes back the invite of someone who never had a device,
 // which leaves no trace and frees their user name. Someone who joined
 // meanwhile is not removed: ErrJoined.
 func (s *Store) WithdrawInvite(username string) error {
-	_, _, err := s.remove(username, "", true)
+	_, _, err := s.remove(username, "", func(_ *bolt.Tx, p Person) error {
+		if p.NextDevice > 1 {
+			return ErrJoined
+		}
+		return nil
+	})
 	return err
 }
 
-func (s *Store) remove(username, by string, onlyInvite bool) (Departure, bool, error) {
+// remove takes a person out unless may refuses.
+func (s *Store) remove(username, by string, may func(*bolt.Tx, Person) error) (Departure, bool, error) {
 	var d Departure
 	left := false
 	var files []string
@@ -108,8 +121,8 @@ func (s *Store) remove(username, by string, onlyInvite bool) (Departure, bool, e
 		if err != nil {
 			return err
 		}
-		if onlyInvite && p.NextDevice > 1 {
-			return ErrJoined
+		if err := may(tx, p); err != nil {
+			return err
 		}
 		if p.NextDevice > 1 {
 			if d, err = departureOf(tx, p, by, s.now().Unix()); err != nil {

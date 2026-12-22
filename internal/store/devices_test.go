@@ -290,7 +290,7 @@ func TestEachDeviceHasItsOwnKeysAndMail(t *testing.T) {
 	}
 
 	// Leaving records every device, so each can be told.
-	d, left, err := s.Remove("aylin", "admin")
+	d, left, err := s.Remove("aylin", "admin", false)
 	if err != nil || !left || len(d.Devices) != 2 || d.Devices[0] != (GoneDevice{ID: one, AuthKey: "auth-1"}) || d.Devices[1] != (GoneDevice{ID: two.ID, AuthKey: "auth-2"}) {
 		t.Fatalf("departure %+v, %v", d, err)
 	}

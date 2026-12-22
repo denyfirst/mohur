@@ -49,7 +49,7 @@ func TestARemovalRecordsWhichDeviceDidIt(t *testing.T) {
 	}
 
 	// The names go when the person leaves; that another did it stays.
-	d, _, err := s.Remove("aylin", "admin")
+	d, _, err := s.Remove("aylin", "admin", false)
 	if err != nil {
 		t.Fatal(err)
 	}

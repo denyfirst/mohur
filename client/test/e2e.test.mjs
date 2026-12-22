@@ -455,13 +455,13 @@ test('someone who leaves stays readable but cannot be written to, and their remo
   // Rauf joins Beta and is removed before Aylin's app ever lists him.
   const raufInvite = await adminCall('beta.e2e.test', 'people/invite', { username: 'rauf', name: 'Rauf Quliyev', partners: ['alpha.e2e.test'] });
   await (await engine('rauf')).join(raufInvite.invite);
-  assert.equal((await adminCall('beta.e2e.test', 'people/remove', { username: 'rauf' })).left, true);
+  assert.equal((await adminCall('beta.e2e.test', 'people/remove', { username: 'rauf', erase: false })).left, true);
   // Kamran, her colleague, has her in his list but never writes to her.
   await kamran.syncContacts();
   assert.ok(kamran.snapshot().people.some((x) => x.address === 'leyla@beta.e2e.test'));
   // Leyla writes once more, and her admin removes her before Aylin reads it.
   await leyla.sendText('aylin@alpha.e2e.test', 'My last day today. Goodbye!');
-  const removed = await adminCall('beta.e2e.test', 'people/remove', { username: 'leyla' });
+  const removed = await adminCall('beta.e2e.test', 'people/remove', { username: 'leyla', erase: false });
   assert.equal(removed.left, true);
   await aylin.syncContacts(true);
   // Aylin's app keeps only the departures of people it knew.
@@ -554,7 +554,7 @@ test('an organization chooses how long its apps keep messages, and whether a rem
   assert.equal(aylin.snapshot().retention, 0);
   assert.equal(aylin.vault.data.convs['kamran@beta.e2e.test'].length, kept + 4);
   assert.ok(fs.existsSync(path.join(sentDir, oldFile)));
-  const view = await adminCall('alpha.e2e.test', 'retention', { days: 30, eraseOnRemoval: false });
+  const view = await adminCall('alpha.e2e.test', 'retention', { days: 30, eraseOnRemoval: false, was: { days: 0, eraseOnRemoval: false } });
   assert.equal(view.days, 30);
   await aylin.syncContacts();
   assert.equal(aylin.snapshot().retention, 30);
@@ -604,8 +604,8 @@ test('an organization chooses how long its apps keep messages, and whether a rem
   tural.vault.data.outbox.push({ to: 'aylin@alpha.e2e.test', payload: { v: 1, kind: 'text', id: 't1', text: 'not sent yet', at: Date.now() } });
   tural.vault.data.notices.push({ at: Date.now() });
   await tural.vault.save();
-  await adminCall('alpha.e2e.test', 'retention', { days: 30, eraseOnRemoval: true });
-  await adminCall('alpha.e2e.test', 'people/remove', { username: 'tural' });
+  await adminCall('alpha.e2e.test', 'retention', { days: 30, eraseOnRemoval: true, was: { days: 30, eraseOnRemoval: false } });
+  await adminCall('alpha.e2e.test', 'people/remove', { username: 'tural', erase: true });
   tural.token = null;
   await assert.rejects(tural.syncContacts(), /^Error: Alpha LLC removed you from Mohur on .*as Alpha LLC chose, it deleted your conversations from this computer\.$/);
   assert.deepEqual(fs.readdirSync(path.join(tmp, 'tural', 'sent')), []);
@@ -618,7 +618,7 @@ test('an organization chooses how long its apps keep messages, and whether a rem
   assert.deepEqual(Object.keys(d.me).sort(), ['address', 'device', 'domain', 'joined', 'name', 'orgKey', 'orgName', 'server']);
   assert.match(gone.snapshot().removed, /deleted your conversations/);
   await assert.rejects(gone.syncContacts(), /deleted your conversations/);
-  await adminCall('alpha.e2e.test', 'retention', { days: 0, eraseOnRemoval: false });
+  await adminCall('alpha.e2e.test', 'retention', { days: 0, eraseOnRemoval: false, was: { days: 30, eraseOnRemoval: true } });
 });
 
 // ── Signed prekeys ──

@@ -45,7 +45,7 @@ func TestAPartnerThatAsksWithAnotherKeyIsPausedAndGoesOnWithTheEarlierOne(t *tes
 	if _, err := s.Accept(d); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetAccess(d, []string{"aylin"}); err != nil {
+	if _, _, err := s.SetAccess(d, nil, []string{"aylin"}); err != nil {
 		t.Fatal(err)
 	}
 	c, err := s.Asked(keyDoc(d, "new"))
@@ -81,7 +81,7 @@ func TestANewRequestReplacesOneFromOrToAServerThatIsGone(t *testing.T) {
 	if _, err := s.Ask(keyDoc(ours, "k")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetAccess(ours, []string{"aylin"}); err != nil {
+	if _, _, err := s.SetAccess(ours, nil, []string{"aylin"}); err != nil {
 		t.Fatal(err)
 	}
 	c, err = s.Asked(keyDoc(ours, "new"))

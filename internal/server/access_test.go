@@ -37,9 +37,15 @@ func (d *device) send(to *device, want int) {
 	d.call("POST", "/api/v1/send", map[string]any{"envelopes": []map[string]any{{"to": to.address, "toDevice": to.id, "type": 2, "body": randomB64(64, 0)}}}, nil, want)
 }
 
+// access sets who here may write with a partner, as a page that shows the
+// list as it is now does.
 func (o *org) access(domain string, people []string, want int) {
 	o.lab.t.Helper()
-	o.adminCall("partners/access", map[string]any{"domain": domain, "people": people}, nil, want)
+	was := []string{}
+	if c, err := o.st.Connection(domain); err == nil {
+		was = append(was, c.People...)
+	}
+	o.adminCall("partners/access", map[string]any{"domain": domain, "was": was, "people": people}, nil, want)
 }
 
 // inviteFor invites a person who may write with the given partners.
@@ -54,7 +60,14 @@ func (o *org) inviteFor(username, name string, partners ...string) string {
 
 func (o *org) setPartners(username string, partners []string, want int) {
 	o.lab.t.Helper()
-	o.adminCall("people/partners", map[string]any{"username": username, "partners": partners}, nil, want)
+	was := []string{}
+	conns, _ := o.st.Connections()
+	for _, c := range conns {
+		if c.Allows(username) {
+			was = append(was, c.Domain)
+		}
+	}
+	o.adminCall("people/partners", map[string]any{"username": username, "was": was, "partners": partners}, nil, want)
 }
 
 func (o *org) personPartners(username string) []string {
@@ -224,7 +237,7 @@ func TestNewPeopleAreNotShownToPartnersUnlessChosen(t *testing.T) {
 	if p := rauf(); !slices.Equal(p.PartnerDomains, []string{"beta.e2e.test", "gamma.e2e.test"}) {
 		t.Fatalf("renewed invite: %+v", p)
 	}
-	alpha.adminCall("people/invite", map[string]any{"username": "rauf", "name": "Rauf", "partners": []string{}, "renew": rauf().Created}, nil, 200)
+	alpha.adminCall("people/invite", map[string]any{"username": "rauf", "name": "Rauf", "was": rauf().PartnerDomains, "partners": []string{}, "renew": rauf().Created}, nil, 200)
 	if c := mustConnection(t, alpha, "beta.e2e.test"); slices.Contains(c.People, "rauf") {
 		t.Fatalf("an invite with no partners kept rauf on beta: %v", c.People)
 	}
@@ -268,7 +281,7 @@ func TestPersonPartnersRefuseBadInput(t *testing.T) {
 		t.Fatalf("a refused change was saved: %+v", c)
 	}
 	// Cross-site and signed-out calls are refused like every admin call.
-	body := []byte(`{"username":"aylin","partners":["beta.e2e.test"]}`)
+	body := []byte(`{"username":"aylin","was":[],"partners":["beta.e2e.test"]}`)
 	req, _ := http.NewRequest("POST", alpha.url("/admin/api/people/partners"), bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "https://"+alpha.server)
@@ -304,7 +317,7 @@ func TestRemovedPersonsAccessIsNotInherited(t *testing.T) {
 	connect(t, alpha, beta)
 	alpha.access("beta.e2e.test", []string{"aylin", "murad"}, 200)
 
-	alpha.adminCall("people/remove", map[string]any{"username": "murad"}, nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "murad", "erase": false}, nil, 200)
 	if c := mustConnection(t, alpha, "beta.e2e.test"); !slices.Equal(c.People, []string{"aylin"}) {
 		t.Fatalf("after removing murad: %v", c.People)
 	}
@@ -336,10 +349,10 @@ func TestPartnerAccessRefusesBadInput(t *testing.T) {
 	}
 
 	// Cross-site and signed-out calls are refused like every admin call.
-	req, _ := http.NewRequest("POST", alpha.url("/admin/api/partners/access"), bytes.NewReader([]byte(`{"domain":"beta.e2e.test","people":[]}`)))
+	req, _ := http.NewRequest("POST", alpha.url("/admin/api/partners/access"), bytes.NewReader([]byte(`{"domain":"beta.e2e.test","was":["aylin"],"people":[]}`)))
 	req.Header.Set("Origin", "https://"+alpha.server)
 	alpha.do(req, nil, 403)
-	req, _ = http.NewRequest("POST", alpha.url("/admin/api/partners/access"), bytes.NewReader([]byte(`{"domain":"beta.e2e.test","people":[]}`)))
+	req, _ = http.NewRequest("POST", alpha.url("/admin/api/partners/access"), bytes.NewReader([]byte(`{"domain":"beta.e2e.test","was":["aylin"],"people":[]}`)))
 	req.Header.Set("X-Mohur", "1")
 	if resp, err := l.client(nil).Do(req); err != nil || resp.StatusCode != 401 {
 		t.Fatalf("signed-out access change: %v %v", resp.StatusCode, err)

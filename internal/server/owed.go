@@ -210,11 +210,7 @@ func (s *Server) pay(ctx context.Context, o store.Owed) bool {
 // dropRequest removes our request to a partner that refused it for good: it
 // waits for nothing.
 func (s *Server) dropRequest(domain string) {
-	c, err := s.st.Connection(domain)
-	if err != nil || c.State != store.Outgoing {
-		return
-	}
-	if err := s.st.Disconnect(domain); err != nil {
+	if _, err := s.st.DisconnectIf(domain, func(c store.Connection) bool { return c.State == store.Outgoing }); err != nil {
 		return
 	}
 	s.retryDone(domain)

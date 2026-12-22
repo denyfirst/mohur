@@ -281,7 +281,7 @@ func TestAFileIsKeptOnlyForAndFromSomeoneActiveHere(t *testing.T) {
 	if err := putFile(s, "kept", murad, aylin, "sealed"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Remove("aylin", "admin"); err != nil {
+	if _, _, err := s.Remove("aylin", "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	before := blobFiles(t, s)
@@ -305,7 +305,7 @@ func TestAFileIsKeptOnlyForAndFromSomeoneActiveHere(t *testing.T) {
 
 	// Samir leaves while a file for him comes in.
 	pw, done := coming(t, s, "while leaving", murad, samir, 6)
-	if _, _, err := s.Remove("samir", "admin"); err != nil {
+	if _, _, err := s.Remove("samir", "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pw.Write([]byte("ealed")); err != nil {

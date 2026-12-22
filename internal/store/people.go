@@ -238,9 +238,11 @@ func (s *Store) NewInvite(username, name string, partners []string) (string, Per
 // RenewInvite gives someone not active a new one-time code, and with
 // partners not nil who they may write with, in one change. created is the
 // record's Created as the admin saw it: a record withdrawn and made again
-// meanwhile is not renewed (ErrNotFound). Someone who had a device keeps
-// their name (ErrNameKept); someone active is refused (ErrRefused).
-func (s *Store) RenewInvite(username, name string, created int64, partners []string) (string, Person, []string, error) {
+// meanwhile is not renewed (ErrNotFound); was are the partners the admin saw,
+// and when they are others by now, no invite is made (ErrStale). Someone who
+// had a device keeps their name (ErrNameKept); someone active is refused
+// (ErrRefused).
+func (s *Store) RenewInvite(username, name string, created int64, was, partners []string) (string, Person, []string, error) {
 	code := RandomCode(15)
 	var p Person
 	var changed []string
@@ -258,6 +260,11 @@ func (s *Store) RenewInvite(username, name string, created int64, partners []str
 			return ErrNameKept
 		case p.NextDevice > proto.MaxDeviceID:
 			return ErrNoNumbers
+		}
+		if partners != nil {
+			if err := partnersStill(tx, username, was, partners); err != nil {
+				return err
+			}
 		}
 		p.Name = name
 		changed, err = s.invite(tx, &p, code, partners)

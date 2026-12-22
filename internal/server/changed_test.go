@@ -177,7 +177,7 @@ func TestAPartnerRemovedBeforeItsRefreshIsNotRead(t *testing.T) {
 		return r != nil && r.running && !r.began.IsZero() && beta.dirHits.Load() > 0
 	}, "the first refresh did not begin")
 	hits := beta.dirHits.Load()
-	alpha.adminCall("partners/remove", map[string]any{"domain": beta.domain}, nil, 200)
+	alpha.adminCall("partners/remove", map[string]any{"domain": beta.domain, "state": "connected"}, nil, 200)
 	version := alpha.srv.directoryVersion()
 	settle(t, alpha.srv)
 	if beta.dirHits.Load() != hits {

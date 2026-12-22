@@ -77,7 +77,7 @@ func TestAServerSaysWhenItDoesNotKnowADevice(t *testing.T) {
 		t.Fatalf("a known device: %d %v", status, out)
 	}
 	// A removed device is told it was removed, not that it is unknown.
-	alpha.adminCall("people/remove", map[string]any{"username": "rauf"}, nil, 200)
+	alpha.adminCall("people/remove", map[string]any{"username": "rauf", "erase": false}, nil, 200)
 	if status, out := sessionAnswer(t, rauf); status != 410 || out["code"] != nil {
 		t.Fatalf("a removed device: %d %v", status, out)
 	}

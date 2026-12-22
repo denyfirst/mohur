@@ -374,7 +374,7 @@ func TestRemovingOneDevice(t *testing.T) {
 	if _, _, err := s.NewLink("aylin", next.ID+1); err != nil {
 		t.Fatal(err)
 	}
-	d, left, err := s.Remove("aylin", "admin")
+	d, left, err := s.Remove("aylin", "admin", false)
 	if err != nil || !left || len(d.Devices) != 4 {
 		t.Fatalf("departure %+v, %v", d, err)
 	}

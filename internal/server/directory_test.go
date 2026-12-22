@@ -307,7 +307,7 @@ func TestAReadThatEndsAfterTheRemovalKeepsNothing(t *testing.T) {
 	beta.dirSlow.Store(int64(2 * time.Second))
 	clock.Add(2 * time.Minute)
 	within(t, aylin, false, testDirWait+time.Second)
-	alpha.adminCall("partners/remove", map[string]any{"domain": beta.domain}, nil, 200)
+	alpha.adminCall("partners/remove", map[string]any{"domain": beta.domain, "state": store.Connected}, nil, 200)
 	settle(t, alpha.srv)
 	if beta.dirHits.Load() != 2 {
 		t.Fatal("beta was not read while it was removed")
@@ -365,14 +365,14 @@ func TestAPartnerIsReadAgainAtOnceWhenItsConnectionChanges(t *testing.T) {
 	}
 
 	fail(beta)
-	alpha.adminCall("partners/remove", map[string]any{"domain": beta.domain}, nil, 200)
+	alpha.adminCall("partners/remove", map[string]any{"domain": beta.domain, "state": store.Connected}, nil, 200)
 	again(beta)
 	if !readNow(beta) {
 		t.Fatal("not read at once after Alpha removed and connected beta again")
 	}
 
 	fail(beta)
-	beta.adminCall("partners/remove", map[string]any{"domain": alpha.domain}, nil, 200)
+	beta.adminCall("partners/remove", map[string]any{"domain": alpha.domain, "state": store.Connected}, nil, 200)
 	again(beta)
 	if !readNow(beta) {
 		t.Fatal("not read at once after beta removed and connected Alpha again")

@@ -251,7 +251,7 @@ func TestHeldMailGoesOnlyWhileItMay(t *testing.T) {
 	if beta.mailHits.Load() != hits || len(heldBodies(t, alpha, heldPartner)) != 1 {
 		t.Fatal("a paused connection sent or dropped its mail")
 	}
-	alpha.adminCall("partners/remove", map[string]any{"domain": heldPartner}, nil, 200)
+	alpha.adminCall("partners/remove", map[string]any{"domain": heldPartner, "state": store.KeyChanged}, nil, 200)
 	if alpha.st.Holds(heldPartner) {
 		t.Fatal("mail for a removed partner is kept")
 	}
