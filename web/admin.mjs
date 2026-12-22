@@ -384,6 +384,7 @@ function badges() {
   requests(state.waitingPartners || 0);
   openReports(state.openReports || 0);
   showUpdate(state.newerRelease || '');
+  showCertificate(state.certificate);
   showAccountAlerts();
 }
 
@@ -561,11 +562,46 @@ async function showNewCodes(codes, done, ended) {
 
 // showUpdate marks the rail and the overview when a newer release is out.
 function showUpdate(latest) {
-  $('rail-update').hidden = !latest;
+  state.newerRelease = latest;
   $('ov-update').hidden = !latest;
   $('ov-update-text').textContent = latest ? `Mohur ${latest} is out.` : '';
+  markServer();
 }
 
+// showCertificate marks the rail and the overview when the server's
+// certificate needs the admin: once it ends, no app and no partner connects,
+// and until then nothing else shows it (C88).
+function showCertificate(c) {
+  state.certificate = c && c.attention ? c : undefined;
+  const banner = $('ov-cert');
+  banner.hidden = !state.certificate;
+  if (state.certificate) {
+    banner.dataset.kind = c.attention;
+    $('ov-cert-text').textContent = certificateWords(c);
+  }
+  markServer();
+}
+
+// certificateWords says in a sentence or two what the certificate needs.
+function certificateWords(c) {
+  if (!c.until) return 'This server has no certificate yet, so no app or partner can connect.';
+  const day = shortDay(c.until);
+  if (c.ended) return `This server's certificate ended on ${day}, so no app or partner can connect.`;
+  const then = 'After that no app or partner can connect.';
+  if (c.auto && c.unkept && !c.problem) return "This server's new certificate is not kept in its database, so a restart is without it.";
+  if (c.auto) return `This server could not renew its certificate, which ends on ${day}. ${then}`;
+  if (c.problem) return `This server's changed certificate cannot be used. The one before it ends on ${day}. ${then}`;
+  return `This server's certificate ends on ${day}. ${then}`;
+}
+
+// markServer shows on the rail that the Server page has something to do; the
+// certificate comes before a release.
+function markServer() {
+  const c = state.certificate, dot = $('rail-update');
+  dot.hidden = !c && !state.newerRelease;
+  dot.dataset.kind = c ? c.attention : 'warn';
+  dot.title = c ? "The server's certificate needs you" : 'A newer release is out';
+}
 
 function drawServer(u) {
   const page = $('page-server');
@@ -590,6 +626,35 @@ function drawServer(u) {
 }
 
 const DAY = 24 * 3600 * 1000;
+
+// drawCertificate shows how the server's certificate stands, and what to do
+// when no newer one takes its place.
+function drawCertificate(c) {
+  $('crt').hidden = !c;
+  if (!c) return;
+  showCertificate(c);
+  // First on the page while it needs the admin, as the banner leads here.
+  $(c.attention ? 'upd-new' : 'bak').before($('crt'));
+  const pill = $('crt-pill');
+  pill.dataset.kind = c.attention || 'good';
+  pill.textContent = !c.until ? 'None yet' : c.ended ? 'Ended' : c.attention === 'bad' ? 'Ends soon'
+    : !c.attention ? (c.auto ? 'Renews itself' : 'Valid')
+      : c.auto ? (c.unkept && !c.problem ? 'Not kept' : 'Not renewed') : c.problem ? 'New one not used' : 'Ends soon';
+  const left = Math.floor((c.until * 1000 - Date.now()) / DAY);
+  $('crt-until').replaceChildren(c.until ? shortDay(c.until) : 'None yet', ...(c.until && !c.ended ? [el('span', { class: 'sub' }, left < 1 ? ' less than a day' : left === 1 ? ' 1 day left' : ` ${left} days left`)] : []));
+  $('crt-from').textContent = c.auto ? "Let's Encrypt" : 'Your own files';
+  $('crt-renew').textContent = !c.auto ? 'With new files' : c.renew ? `From ${shortDay(c.renew)}, by itself` : 'By itself';
+  const notes = [];
+  if (c.auto && c.problem) notes.push(`${c.until ? 'Not renewed' : 'Not issued'} so far. ${c.problem} Tried ${when(c.tried)}. Mohur asks again${c.next ? ' at ' + when(c.next) : ' by itself'}, or at once after sudo systemctl restart mohurd.`);
+  else if (c.auto && !c.until) notes.push("Mohur is asking Let's Encrypt for it. This takes a minute or two; if it fails, the reason stands here.");
+  else if (c.auto && c.attention && !c.unkept) notes.push("Mohur asks Let's Encrypt for a new one at least once a day. If the dates here look wrong, check this server's clock with timedatectl.");
+  if (c.unkept) notes.push("The new certificate is served, but the database did not take it, so a restart is without it. Check that the disk with Mohur's data has free space. Mohur tries again every hour.");
+  if (!c.auto && c.problem) notes.push(`The files changed, but the new certificate is not used. ${c.problem} The one before it stays in use.`);
+  else if (!c.auto && c.attention) notes.push('Put a new certificate and its key in place of the old files. Mohur uses them within a minute, without a restart.');
+  $('crt-notes').replaceChildren(...notes.map((t) => el('p', { class: 'notice', ...(c.attention ? { 'data-kind': c.attention } : {}) }, t)));
+  $('crt-file').hidden = !c.file;
+  $('crt-file').textContent = c.file ? `Read from ${c.file}.` : '';
+}
 
 // drawBackups shows the daily copies: a copy within the last two days is
 // fine, an older one is late, and a failed attempt says why.
@@ -684,8 +749,9 @@ async function chooseDays(days) {
 }
 
 async function server() {
-  const [u, b, r] = await Promise.all([api('updates'), api('backups'), api('retention')]);
+  const [u, c, b, r] = await Promise.all([api('updates'), api('certificate'), api('backups'), api('retention')]);
   drawServer(u);
+  drawCertificate(c);
   drawBackups(b);
   drawRetention(r);
 }

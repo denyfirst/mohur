@@ -132,6 +132,10 @@ asks when a limit is reached. Once the cause is fixed,
 `sudo systemctl restart mohurd` asks again at once. Pasting the install lines
 again changes nothing on a server that has Mohur, and says so.
 
+Mohur renews the certificate by itself, from 30 days before its end. When that
+fails for a day, the admin's overview says so, and the Server page says why
+and what to do.
+
 Mohur answers on port 443 itself. A proxy in front of it is not supported yet;
 see [When port 443 is taken](#when-port-443-is-taken).
 
@@ -143,7 +147,7 @@ Options, added to the last line, at first install only:
 
 | Option | When |
 |---|---|
-| `--tls-cert=FILE --tls-key=FILE` | A certificate of your own and its key, as PEM files, instead of one from Let's Encrypt. They are copied to `/etc/mohur/tls/`, and Mohur reads them again within a minute after they change there, so whatever renews the certificate must copy the new files there. |
+| `--tls-cert=FILE --tls-key=FILE` | A certificate of your own and its key, as PEM files, instead of one from Let's Encrypt. They are copied to `/etc/mohur/tls/`, and Mohur reads them again within a minute after they change there, so whatever renews the certificate must copy the new files there, readable by the group `mohur`. The admin's Server page says when they cannot be used, and from 14 days before the end that a new one is needed. |
 | `--listen=ADDR` | Another address or port than `:443`. Let's Encrypt still connects to port 443, which must reach it. |
 | `--resolver=HOST:PORT` | Partners must be looked up through a private DNS server |
 | `--extra-ca=FILE` | Partners use certificates from a private authority |

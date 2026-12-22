@@ -36,6 +36,7 @@ type Server struct {
 	oldest  atomic.Pointer[string]
 	updates *updates.Service
 	backups *backups.Service
+	cert    Certificate
 	// left keeps the signed departures apps and partners are told of.
 	left leftList
 
@@ -189,6 +190,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/api/updates/check", s.admin(s.updatesCheck))
 	mux.HandleFunc("POST /admin/api/updates/daily", s.admin(s.updatesDaily))
 	mux.HandleFunc("GET /admin/api/backups", s.admin(s.backupsState))
+	mux.HandleFunc("GET /admin/api/certificate", s.admin(s.certificateState))
 	mux.HandleFunc("POST /admin/api/look", s.admin(s.adminLook))
 	mux.HandleFunc("POST /admin/api/account/confirm", s.own(s.accountConfirm))
 	mux.HandleFunc("POST /admin/api/account/password", s.fresh(s.accountPassword))

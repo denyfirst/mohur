@@ -485,7 +485,19 @@
   asks as soon as it ends, at the time its log gives; otherwise a restart
   asks again at once. The certificate is kept sealed, served again after a
   restart without asking and renewed before it ends; a kept one for another
-  name, or one that has ended, is not served. Let's Encrypt is reached only
+  name, or one that has ended, is not served. With a database that takes no
+  writes, one order is made, what it brought is served, the attempts keep
+  their pace, and the certificate is kept once the database takes it, also
+  when Mohur is stopped as it comes. Attempts written by a clock an hour to
+  20 years ahead make no start wait longer than Let's Encrypt's limit, nor
+  ask before it ends, and no wait is longer than a week whatever was
+  written, over 20,000 random cases. A damaged account key is replaced. The
+  Server page, the overview and the rail say what the certificate needs,
+  tested in a real browser for each way it can stand and with files replaced
+  while the server runs; certificates of a day to a year are judged by their
+  own life. Of the operator's own files, one that does not fit its key, is
+  missing or holds no certificate leaves the one before in service and is
+  told on the page and once in the log. Let's Encrypt is reached only
   at public addresses on port 443, the next one when an address does not
   answer, without redirects or a proxy. The store refuses
   odd names and sizes, and a value moved to another name, altered or opened

@@ -220,6 +220,7 @@
       <p class="secure-line"><svg class="glyph" aria-hidden="true"><use href="#i-shield"/></svg>Messages and files are end-to-end encrypted on people's devices.</p>
     </header>
     <p class="notice" role="status" data-notice></p>
+    <a class="warn-banner" href="/server" data-link id="ov-cert" hidden><svg class="glyph" aria-hidden="true"><use href="#i-shield"/></svg><span id="ov-cert-text"></span><span class="go">What to do<svg class="glyph" aria-hidden="true"><use href="#i-arrow"/></svg></span></a>
     <a class="update-banner" href="/server" data-link id="ov-update" hidden><svg class="glyph" aria-hidden="true"><use href="#i-up"/></svg><span id="ov-update-text"></span><span class="go">How to update<svg class="glyph" aria-hidden="true"><use href="#i-arrow"/></svg></span></a>
     <!-- What the admin's own sign-in needs; the script shows it under every page's heading but the Account page's (C114). -->
     <div class="account-alerts" id="account-alerts">
@@ -271,7 +272,7 @@
   </main>
 
   <main class="page" id="page-server" hidden>
-    <header class="page-head"><p class="eyebrow">Server</p><h1>This server</h1><p class="hint">Which Mohur runs here, whether a newer release is out, the daily copies of its database, and what is kept. denyfirst signs every release, and this server believes a release list only when that signature verifies.</p></header>
+    <header class="page-head"><p class="eyebrow">Server</p><h1>This server</h1><p class="hint">Which Mohur runs here, whether a newer release is out, its certificate, the daily copies of its database, and what is kept. denyfirst signs every release, and this server believes a release list only when that signature verifies.</p></header>
     <p class="notice" role="status" data-notice></p>
     <section class="card update-card" id="upd-new" hidden>
       <div class="card-head"><span class="pill" data-kind="warn">Update</span><strong id="upd-new-title"></strong></div>
@@ -288,6 +289,16 @@
       </dl>
       <div class="status-line"><button type="button" id="upd-check">Check now</button><label class="toggle"><input type="checkbox" class="switch" id="upd-daily">Check once a day</label></div>
       <p class="fine-print">A check asks GitHub for the latest release list. GitHub sees this server's address, and nothing else is sent. Without the daily check, it asks only when you press Check now.</p>
+    </section>
+    <section class="card cert-card" id="crt" aria-labelledby="crt-title" hidden>
+      <div class="card-head"><h2 id="crt-title">Certificate</h2><span class="pill" id="crt-pill"></span></div>
+      <div id="crt-notes"></div>
+      <dl class="stats">
+        <div><dt>Valid until</dt><dd id="crt-until"></dd></div>
+        <div><dt>From</dt><dd id="crt-from"></dd></div>
+        <div><dt>Renewal</dt><dd id="crt-renew"></dd></div>
+      </dl>
+      <p class="fine-print">Apps and partners connect to this server only while its certificate is valid. <span id="crt-file"></span></p>
     </section>
     <section class="card backup-card" id="bak">
       <div class="card-head"><h2>Backups</h2><span class="pill" id="bak-pill"></span></div>

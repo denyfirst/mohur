@@ -13,7 +13,9 @@
 // Let's Encrypt's limit of failed checks of a name, across restarts too, and
 // a limit Let's Encrypt reports is waited out between attempts, never inside
 // one. The account key, the certificate and what is remembered of the
-// attempts are kept in the database, sealed with the instance key.
+// attempts are kept in the database, sealed with the instance key. A database
+// that takes no writes costs none of them while Mohur runs: a certificate
+// that was issued is served at once and kept as soon as it can be.
 package autotls
 
 import (
@@ -39,6 +41,7 @@ import (
 
 	"golang.org/x/crypto/acme"
 
+	"github.com/denyfirst/mohur/internal/certs"
 	"github.com/denyfirst/mohur/internal/discover"
 	"github.com/denyfirst/mohur/internal/proto"
 	"github.com/denyfirst/mohur/internal/store"
@@ -60,6 +63,8 @@ const (
 	// hourlyFailures is how many failed checks of the name an hour Mohur
 	// allows itself. Let's Encrypt refuses new orders after five.
 	hourlyFailures = 4
+	// longestLimit is the longest limit Let's Encrypt sets.
+	longestLimit = 7 * 24 * time.Hour
 
 	// The names the values are kept under. The first two are autocert's, so
 	// a server that had its certificate from autocert keeps it.
@@ -83,6 +88,8 @@ var (
 	errNoCheck = errors.New("autotls: no check is running")
 	// errNoALPN means Let's Encrypt offered no check this server answers.
 	errNoALPN = errors.New("autotls: Let's Encrypt offered no TLS-ALPN-01 check")
+	// errStore means the database did not take or give a value.
+	errStore = errors.New("autotls: the database")
 )
 
 // CheckName reports whether name can have a certificate: a DNS name of two
@@ -108,10 +115,12 @@ type Config struct {
 	Store Store
 	Log   *slog.Logger
 
-	// Tests only: another ACME directory and client, and other waits.
+	// Tests only: another ACME directory and client, other waits, and
+	// another clock.
 	directory string
 	client    *http.Client
 	waits     []time.Duration
+	now       func() time.Time
 }
 
 // Manager serves the certificate and keeps it renewed.
@@ -122,10 +131,14 @@ type Manager struct {
 	dir   string
 	hc    *http.Client
 	waits []time.Duration
+	now   func() time.Time
 
-	mu    sync.RWMutex
-	cert  *tls.Certificate // served; nil until there is one
-	token *tls.Certificate // answers Let's Encrypt's check while one runs
+	mu     sync.RWMutex
+	cert   *tls.Certificate // served; nil until there is one
+	token  *tls.Certificate // answers Let's Encrypt's check while one runs
+	unkept []byte           // the served certificate with its key, while the store does not have it
+	pace   pace             // the failed attempts; the store has a copy for the next start
+	next   time.Time        // when Let's Encrypt is asked again after them
 
 	// Run's alone.
 	started    bool // since the start, an attempt was made or the certificate was ready
@@ -142,20 +155,26 @@ func New(c Config) (*Manager, error) {
 	if c.Store == nil || c.Log == nil {
 		return nil, errors.New("autotls: a store and a log are needed")
 	}
-	m := &Manager{name: c.Name, st: c.Store, log: c.Log, dir: c.directory, hc: c.client, waits: c.waits}
+	m := &Manager{name: c.Name, st: c.Store, log: c.Log, dir: c.directory, hc: c.client, waits: c.waits, now: c.now}
 	if m.dir == "" {
 		m.dir = LetsEncrypt
 	}
 	if m.hc == nil {
 		m.hc = publicClient()
 	}
+	if m.now == nil {
+		m.now = time.Now
+	}
 	if len(m.waits) == 0 {
 		m.waits = []time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour, 3 * time.Hour, 6 * time.Hour}
 	}
 	if v, err := m.st.ACMEGet(m.name); err == nil {
-		if cert, err := m.parse(v); err == nil {
+		if cert, err := m.parse(v); err == nil && m.now().Before(cert.Leaf.NotAfter) {
 			m.cert = cert
 		}
+	}
+	if v, err := m.st.ACMEGet(m.name + paceSuffix); err == nil {
+		_ = json.Unmarshal(v, &m.pace)
 	}
 	return m, nil
 }
@@ -199,6 +218,21 @@ func (m *Manager) leaf() *x509.Certificate {
 	return m.cert.Leaf
 }
 
+// State is how the certificate stands. Why it was not renewed is told once
+// it is due: what is remembered from before that is over.
+func (m *Manager) State() certs.State {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s := certs.State{Auto: true, Unkept: m.unkept != nil}
+	if m.cert != nil {
+		s.From, s.Until, s.Renew = m.cert.Leaf.NotBefore, m.cert.Leaf.NotAfter, renewAt(m.cert.Leaf)
+	}
+	if m.pace.Count > 0 && !m.now().Before(s.Renew) {
+		s.Problem, s.Tried, s.Next = m.pace.Problem, m.pace.Last, m.next
+	}
+	return s
+}
+
 // Run gets the certificate as the server starts, so it is ready before
 // anyone opens a page, and says plainly why when it cannot be had, trying
 // again later. Once it is ready, Run looks daily whether it is due for
@@ -222,22 +256,25 @@ func (m *Manager) Run(ctx context.Context) {
 // It logs the outcome and returns when to look again.
 func (m *Manager) step(ctx context.Context) time.Duration {
 	first := !m.started
-	now := time.Now()
+	now := m.now()
+	kept := m.keep()
 	leaf := m.leaf()
 	if leaf != nil && now.Before(renewAt(leaf)) {
 		if first {
 			m.log.Info("certificate ready", "name", m.name, "until", day(leaf.NotAfter))
 		}
 		m.started = true
-		return min(24*time.Hour, renewAt(leaf).Sub(now))
+		return look(renewAt(leaf).Sub(now), kept)
 	}
 
-	p := m.pace()
+	p := m.pace
+	p.back(now)
 	// The first attempt after a start is made at once, so a restart tries
 	// again after the cause is fixed; Let's Encrypt's limits still hold. Until
 	// that attempt is made, a start stays a start: the time the log gives is
 	// the time Mohur asks.
 	if wait := p.wait(now, m.waits, first); wait > 0 {
+		m.remember(p, now.Add(wait))
 		m.failed(leaf, wait, p.Problem+" Mohur asks Let's Encrypt again at "+now.Add(wait).UTC().Format("15:04")+" UTC.", "")
 		return wait
 	}
@@ -245,26 +282,73 @@ func (m *Manager) step(ctx context.Context) time.Duration {
 
 	m.log.Info("asking Let's Encrypt for a certificate", "name", m.name)
 	err := m.obtain(ctx)
-	if ctx.Err() != nil {
+	if err != nil && ctx.Err() != nil {
 		return 0
 	}
 	if err == nil {
-		_ = m.st.ACMEDelete(m.name + paceSuffix)
+		m.remember(pace{}, time.Time{})
+		kept := m.keep()
 		got := m.leaf()
 		if leaf == nil {
 			m.log.Info("certificate ready", "name", m.name, "until", day(got.NotAfter))
 		} else {
 			m.log.Info("certificate renewed", "name", m.name, "until", day(got.NotAfter))
 		}
-		return min(24*time.Hour, max(renewAt(got).Sub(now), time.Hour))
+		return look(renewAt(got).Sub(now), kept)
 	}
 	p.record(now, m.name, err)
-	if v, merr := json.Marshal(p); merr == nil {
-		_ = m.st.ACMEPut(m.name+paceSuffix, v)
-	}
 	wait := p.wait(now, m.waits, false)
+	m.remember(p, now.Add(wait))
 	m.failed(leaf, wait, p.Problem, err.Error())
 	return wait
+}
+
+// look is when to look at a certificate again that is due for renewal in due:
+// in a day at most, and in an hour while it is not kept. One that is due as
+// soon as it was issued, as by a clock that is far ahead, waits that day too,
+// so a wrong clock does not use up Let's Encrypt's certificates of a week.
+func look(due time.Duration, kept bool) time.Duration {
+	switch {
+	case !kept:
+		return time.Hour
+	case due <= 0:
+		return 24 * time.Hour
+	}
+	return min(24*time.Hour, due)
+}
+
+// remember keeps the failed attempts, and when Let's Encrypt is asked again:
+// here, so they hold whatever the store does, and in the store for the next
+// start.
+func (m *Manager) remember(p pace, next time.Time) {
+	m.mu.Lock()
+	m.pace, m.next = p, next
+	m.mu.Unlock()
+	if p.Count == 0 {
+		_ = m.st.ACMEDelete(m.name + paceSuffix)
+	} else if v, err := json.Marshal(p); err == nil {
+		_ = m.st.ACMEPut(m.name+paceSuffix, v)
+	}
+}
+
+// keep puts the served certificate in the store when the store does not have
+// it yet, and reports whether it does now.
+func (m *Manager) keep() bool {
+	m.mu.RLock()
+	v := m.unkept
+	m.mu.RUnlock()
+	if v == nil {
+		return true
+	}
+	if err := m.st.ACMEPut(m.name, v); err != nil {
+		m.log.Warn("certificate not kept", "name", m.name, "next", time.Hour,
+			"problem", "The new certificate is served, but the database did not take it, so a restart is without it. "+storeAdvice, "detail", err.Error())
+		return false
+	}
+	m.mu.Lock()
+	m.unkept = nil
+	m.mu.Unlock()
+	return true
 }
 
 // failed logs why there is no certificate, or no renewed one.
@@ -292,8 +376,9 @@ func renewAt(leaf *x509.Certificate) time.Time {
 	return leaf.NotAfter.Add(-renewBefore)
 }
 
-// obtain makes one order for the name, answers its check, and keeps and
-// serves the certificate.
+// obtain makes one order for the name, answers its check, and serves the
+// certificate. Whether the store takes it changes nothing of that: it was
+// issued, and Let's Encrypt issues only five of a name in a week (C92).
 func (m *Manager) obtain(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, attemptTime)
 	defer cancel()
@@ -338,17 +423,14 @@ func (m *Manager) obtain(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("autotls: Let's Encrypt's certificate: %w", err)
 	}
-	if err := m.st.ACMEPut(m.name, kept.Bytes()); err != nil {
-		return err
-	}
 	m.mu.Lock()
-	m.cert = cert
+	m.cert, m.unkept = cert, kept.Bytes()
 	m.mu.Unlock()
 	return nil
 }
 
-// parse reads a kept certificate with its key, and takes it only for the
-// server's name, unexpired.
+// parse reads a certificate with its key, and takes it only for the server's
+// name.
 func (m *Manager) parse(v []byte) (*tls.Certificate, error) {
 	cert, err := tls.X509KeyPair(v, v)
 	if err != nil {
@@ -361,9 +443,6 @@ func (m *Manager) parse(v []byte) (*tls.Certificate, error) {
 	}
 	if err := cert.Leaf.VerifyHostname(m.name); err != nil {
 		return nil, err
-	}
-	if !time.Now().Before(cert.Leaf.NotAfter) {
-		return nil, errors.New("autotls: the certificate has ended")
 	}
 	return &cert, nil
 }
@@ -443,18 +522,24 @@ func (m *Manager) account(ctx context.Context) (*acme.Client, error) {
 	return c, nil
 }
 
+// accountKey is the kept account key, or a new one. One that is damaged is of
+// no use to anyone, so a new one takes its place. All that can hang on the
+// account is a CAA record that names it.
 func (m *Manager) accountKey() (key *ecdsa.PrivateKey, fresh bool, _ error) {
 	v, err := m.st.ACMEGet(accountName)
 	if err == nil {
-		b, _ := pem.Decode(v)
-		if b == nil {
-			return nil, false, errors.New("autotls: the kept account key does not read")
+		if b, _ := pem.Decode(v); b != nil {
+			if key, err := x509.ParseECPrivateKey(b.Bytes); err == nil {
+				return key, false, nil
+			}
 		}
-		key, err := x509.ParseECPrivateKey(b.Bytes)
-		return key, false, err
+		err = store.ErrRefused
 	}
-	if !errors.Is(err, store.ErrNotFound) {
-		return nil, false, err
+	switch {
+	case errors.Is(err, store.ErrRefused):
+		m.log.Warn("the Let's Encrypt account key does not read: a new one takes its place; a CAA record that names the old account must be changed", "name", m.name)
+	case !errors.Is(err, store.ErrNotFound):
+		return nil, false, fmt.Errorf("%w: %w", errStore, err)
 	}
 	if key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
 		return nil, false, err
@@ -464,7 +549,7 @@ func (m *Manager) accountKey() (key *ecdsa.PrivateKey, fresh bool, _ error) {
 		return nil, false, err
 	}
 	if err := m.st.ACMEPut(accountName, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})); err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("%w: %w", errStore, err)
 	}
 	return key, true, nil
 }
@@ -489,12 +574,22 @@ type pace struct {
 	Problem   string      `json:"problem"`    // why the last attempt failed, in plain words
 }
 
-func (m *Manager) pace() pace {
-	var p pace
-	if v, err := m.st.ACMEGet(m.name + paceSuffix); err == nil {
-		_ = json.Unmarshal(v, &p)
+// back puts right what a clock that has gone back since left behind. When the
+// last attempt lies after now, all of it was written by that clock, so all of
+// it moves back until the attempt is now: what Let's Encrypt asked for is
+// waited out from here, and no longer (C93).
+func (p *pace) back(now time.Time) {
+	ahead := p.Last.Sub(now)
+	if ahead <= 0 {
+		return
 	}
-	return p
+	p.Last = now
+	for i := range p.Checks {
+		p.Checks[i] = p.Checks[i].Add(-ahead)
+	}
+	if !p.NotBefore.IsZero() {
+		p.NotBefore = p.NotBefore.Add(-ahead)
+	}
 }
 
 // record adds a failed attempt. Only a failed check counts towards Let's
@@ -511,7 +606,7 @@ func (p *pace) record(now time.Time, name string, err error) {
 	if errors.As(err, &limit) && limit.StatusCode == http.StatusTooManyRequests {
 		d := time.Hour
 		if limit.Header != nil {
-			if r := retryAfter(limit.Header.Get("Retry-After"), now); r > 0 && r <= 7*24*time.Hour {
+			if r := retryAfter(limit.Header.Get("Retry-After"), now); r > 0 && r <= longestLimit {
 				d = r
 			}
 		}
@@ -528,7 +623,7 @@ func (p pace) wait(now time.Time, waits []time.Duration, start bool) time.Durati
 	if p.Count > 0 && !start {
 		until = p.Last.Add(waits[min(p.Count, len(waits))-1])
 	}
-	if p.NotBefore.After(until) {
+	if p.NotBefore.After(until) && p.NotBefore.Sub(p.Last) <= longestLimit {
 		until = p.NotBefore
 	}
 	if c := lastHour(p.Checks, now); len(c) >= hourlyFailures {
@@ -560,6 +655,9 @@ func retryAfter(v string, now time.Time) time.Duration {
 	return 0
 }
 
+// storeAdvice is what helps when the database takes no writes.
+const storeAdvice = "Check that the disk with Mohur's data has free space: df -h /var/lib/mohur."
+
 // Explain says in plain words what stopped the certificate.
 func Explain(name string, err error) string {
 	s := err.Error()
@@ -567,9 +665,14 @@ func Explain(name string, err error) string {
 		return strings.Contains(s, "urn:ietf:params:acme:error:"+t+" ") || strings.Contains(s, "urn:ietf:params:acme:error:"+t+":")
 	}
 	var ue *url.Error
+	var date x509.CertificateInvalidError
 	switch {
+	case errors.Is(err, errStore):
+		return "Mohur could not keep the key of its Let's Encrypt account in its database, so Let's Encrypt was not asked. " + storeAdvice
+	case errors.As(err, &date) && date.Reason == x509.Expired:
+		return "This server's clock is wrong: at the time it shows, Let's Encrypt's own certificate is not valid. Set it right; timedatectl shows it."
 	case problem("rateLimited") && strings.Contains(s, "unpause"):
-		return "Let's Encrypt has paused certificates for " + name + " after many failed checks. Open the unpause address in the detail, " +
+		return "Let's Encrypt has paused certificates for " + name + " after many failed checks. Open the unpause address, which sudo journalctl -u mohurd shows, " +
 			"fix the cause, then run sudo systemctl restart mohurd."
 	case problem("rateLimited"):
 		return "Let's Encrypt's limit for " + name + " is reached for now."

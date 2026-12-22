@@ -61,15 +61,21 @@ func TestTheCertificateComesFromExactlyOnePlace(t *testing.T) {
 	cert, key := certFiles(t, "mohur.example.test")
 
 	// Automatic: Let's Encrypt's check is answered, and renewal runs.
-	c, renew, err := serverTLS("mohur.example.test", "", "", st, log)
-	if err != nil || renew == nil || !slices.Contains(c.NextProtos, acme.ALPNProto) || c.MinVersion != tls.VersionTLS12 {
-		t.Fatalf("automatic: %v, renew %v", err, renew != nil)
+	c, from, err := serverTLS("mohur.example.test", "", "", st, log)
+	if err != nil || !slices.Contains(c.NextProtos, acme.ALPNProto) || c.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("automatic: %v", err)
+	}
+	if s := from.State(); !s.Auto || !s.Until.IsZero() {
+		t.Fatalf("automatic, before the first certificate: %+v", s)
 	}
 
-	// Files: the certificate is read at once, and nothing else runs.
-	c, renew, err = serverTLS("", cert, key, st, log)
-	if err != nil || renew != nil || c.MinVersion != tls.VersionTLS12 {
+	// Files: the certificate is read at once.
+	c, from, err = serverTLS("", cert, key, st, log)
+	if err != nil || c.MinVersion != tls.VersionTLS12 {
 		t.Fatalf("files: %v", err)
+	}
+	if s := from.State(); s.Auto || s.File != cert || s.Until.Before(time.Now()) {
+		t.Fatalf("files: %+v", s)
 	}
 	got, err := c.GetCertificate(&tls.ClientHelloInfo{ServerName: "mohur.example.test"})
 	if err != nil || got == nil {

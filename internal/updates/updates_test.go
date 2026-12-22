@@ -296,6 +296,25 @@ func TestCheckNowIsSpacedAndKeepsTheLastVerifiedAnswer(t *testing.T) {
 	}
 }
 
+// A check made while the clock was ahead does not hold up the next one (C96).
+func TestCheckNowAsksAfterTheClockWentBack(t *testing.T) {
+	h := newHost(t)
+	pub, priv := newKey(t)
+	h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": {1}})
+	now := time.Unix(1_800_000_000, 0)
+	s := &Service{Checker: h.checker(pub), Settings: &memSettings{}, Running: "v0.1.0", Now: func() time.Time { return now }}
+	ctx := context.Background()
+	s.CheckNow(ctx)
+	now = now.Add(-24 * time.Hour)
+	if st := s.CheckNow(ctx); st.CheckedAt != now.Unix() || h.hit("/latest/download/SHA256SUMS") != 2 {
+		t.Fatalf("a day back: %+v, asked %d times", st, h.hit("/latest/download/SHA256SUMS"))
+	}
+	now = now.Add(59 * time.Second)
+	if s.CheckNow(ctx); h.hit("/latest/download/SHA256SUMS") != 2 {
+		t.Fatal("asked again within the minute")
+	}
+}
+
 func TestTheDailyCheckRunsOnlyWhileItIsOn(t *testing.T) {
 	h := newHost(t)
 	pub, priv := newKey(t)
