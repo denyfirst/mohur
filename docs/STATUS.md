@@ -457,7 +457,12 @@
   (checked against a real `ssh-keygen` signature, and refused when altered,
   signed by another key or for another namespace, or malformed); checks
   reach only GitHub on public addresses and port 443, are spaced a minute
-  apart, and run daily only once an admin turns that on; `mohurd upgrade`
+  apart, and run daily only once an admin turns that on. A signed list older
+  than one seen before takes nothing back, also after a restart or when the
+  database takes no write: the newer release stays announced and the page
+  says what GitHub named; a list of another product signed with the same key
+  is no release. `mohurd upgrade` says what GitHub named, calls it an error
+  when that is older than what runs, and
   installs the latest release straight from any older one, only when it is
   newer and its hash is on the list, restarts only mohurd units, and keeps
   nothing older: a service that does not come up is named with the line
@@ -622,8 +627,24 @@
   a draft built from other source; a file changed after its list was written;
   a file too many or missing; a list line that is not a hash; a list with a
   byte-order mark in front, which a text comparison would miss; a published
-  release; a checkout that is not the tag; and a signature `.allowed_signers`
-  does not accept. It runs in Windows PowerShell and on Linux.
+  release; a checkout that is not the tag or holds a file nobody committed; a
+  tag a stranger signed; and a signature `.allowed_signers` does not accept.
+  Nothing `main` holds runs there. It runs in Windows PowerShell and on Linux.
+  Release tags, in a throwaway repository with throwaway keys: taken when
+  signed by a key `main` lists, under their own name, on `main`; refused with
+  a name that is none (a line break or another script's digits in it), as a
+  mere name, unsigned, with a PGP signature, signed by a stranger, by a key
+  only the tag's own list holds, by a key listed only for files or taken off
+  the list, signed for another release or renamed after signing, on a side
+  branch, or when `main` has no list. A pull request's commits are refused
+  when one is unsigned, a stranger's, or brings the key it is signed with.
+  Before a build, with a stand-in for GitHub: a pull request of this
+  repository stops it and forty from forks do not; CI on `main` is waited for,
+  and a failed, cancelled or missing run, or one of another commit, branch or
+  event, stops it. The publish block in RELEASING.md is run as it stands
+  there, in Windows PowerShell: it publishes the signed draft, and stops when
+  a file or the signature was replaced, a file was added, removed or changed
+  places, or the notes or the signature did not arrive.
   Backups: a copy is made only after setup and then once a day, while the
   server keeps working, and a copy named after now, from a clock once ahead,
   does not stop them; it checks out only with its own instance key; it
@@ -715,6 +736,10 @@
   20 app-version checks, the 8 release-build and release-check checks, the
   35 automatic-certificate checks, the 10 install-line checks and the 9
   release-signing checks were switched off the same way; each was caught.
+  So were 20 checks of the newest release a server knows and of whose list
+  it reads, 5 of what the Server page says of it, 18 of who signed a tag or a
+  pull request, 16 of what a build waits for, 4 of the publish block, and 3
+  more of what `release.ps1` asks before it signs.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
   A sabotage that no longer builds is not counted. The 5 domain-name checks
@@ -772,6 +797,9 @@
 
 ## Not yet
 
+- A dry run of the release procedure since tags are checked and the build is
+  split into jobs. Its scripts are tested; the workflow itself runs only for a
+  tag, so `docs/RELEASING.md` asks for a `-rc` tag before the next release.
 - A proxy in front of the server.
 - A Microsoft Store listing. The Windows package (MSIX) builds and installs;
   see [packaging/windows](../packaging/windows/README.md). Updates will come

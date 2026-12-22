@@ -10,6 +10,10 @@ import (
 // one that has to be chosen.
 var updatesDailyKey = []byte("updates-daily")
 
+// newestReleaseKey holds the newest release that a verified list named, so a
+// restart does not forget it.
+var newestReleaseKey = []byte("newest-release")
+
 // UpdatesDaily reports whether the daily update check is on.
 func (s *Store) UpdatesDaily() bool {
 	on := false
@@ -28,5 +32,22 @@ func (s *Store) SetUpdatesDaily(on bool) error {
 	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketMeta).Put(updatesDailyKey, value)
+	})
+}
+
+// NewestRelease is the newest release a check has found, or "".
+func (s *Store) NewestRelease() string {
+	v := ""
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		v = string(tx.Bucket(bucketMeta).Get(newestReleaseKey))
+		return nil
+	})
+	return v
+}
+
+// SetNewestRelease keeps the newest release a check has found.
+func (s *Store) SetNewestRelease(v string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketMeta).Put(newestReleaseKey, []byte(v))
 	})
 }

@@ -59,8 +59,13 @@ func (u *Upgrader) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if IsRelease(u.Running) && !Newer(u.Running, r.Version) {
-		u.say("This server runs %s, the latest release. Nothing to do.", u.Running)
+	// A signature says who made a release, not that it is the newest, so this
+	// says what GitHub named and no more (S26).
+	if Newer(r.Version, u.Running) {
+		return fmt.Errorf("GitHub names %s as its latest release, which is older than %s, the one that runs here. Nothing was installed. Releases are never taken back, so GitHub may be serving an old list: try again later", r.Version, u.Running)
+	}
+	if r.Version == u.Running {
+		u.say("GitHub names %s as its latest release, and it runs here. Nothing to do.", r.Version)
 		return ErrUpToDate
 	}
 	if !IsRelease(u.Running) {

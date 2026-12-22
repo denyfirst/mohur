@@ -54,6 +54,7 @@ type updateAnswer struct {
 	Newer     bool   `json:"newer"`
 	Daily     bool   `json:"daily"`
 	Tampered  bool   `json:"tampered"`
+	Older     string `json:"older"`
 	Error     string `json:"error"`
 	Available bool   `json:"available"`
 	Release   string `json:"release"`
@@ -114,6 +115,15 @@ func TestAdminsCheckForUpdatesAndChooseTheDailyCheck(t *testing.T) {
 	alpha.adminCall("updates/check", map[string]any{}, &st, 200)
 	if !st.Tampered || st.Latest != "v0.2.0" {
 		t.Fatalf("after a list that does not verify: %+v", st)
+	}
+
+	// An older list, signed as well as any, takes nothing back (S26).
+	h.publish(priv, nil, "mohurd_v0.1.0_linux_amd64")
+	st = updateAnswer{}
+	alpha.adminCall("updates/check", map[string]any{}, &st, 200)
+	alpha.adminCall("state", nil, &state, 200)
+	if st.Older != "v0.1.0" || st.Latest != "v0.2.0" || !st.Newer || st.Tampered || state["newerRelease"] != "v0.2.0" {
+		t.Fatalf("after an older list: %+v, every page announces %v", st, state["newerRelease"])
 	}
 
 	// Other sites and signed-out browsers get nothing.

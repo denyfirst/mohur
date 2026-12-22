@@ -49,6 +49,9 @@ func (s *Server) updatesCheck(w http.ResponseWriter, r *http.Request, admin stri
 	if st.Tampered {
 		s.log.Warn("the release list GitHub served does not verify", "admin", admin)
 	}
+	if st.Older != "" {
+		s.log.Warn("GitHub named an older release as its latest", "named", st.Older, "known", st.Latest, "admin", admin)
+	}
 	writeJSON(w, http.StatusOK, s.updateView(st))
 }
 

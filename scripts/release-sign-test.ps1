@@ -1,8 +1,10 @@
 # Shows that release.ps1 signs a draft only when it holds exactly the files the
 # tag builds here, and leaves no signature behind otherwise. GitHub is a
-# stand-in, a gh function that serves a directory as the draft, and a
-# throwaway key signs. For the run it tags HEAD v0.0.0-rc0 in this checkout,
-# and a commit beside HEAD v0.0.0-rc1; both tags are removed again.
+# stand-in, a gh function that serves a directory as the draft, and throwaway
+# keys sign. For the run it tags HEAD v0.0.0-rc0 in this checkout, a commit
+# beside HEAD v0.0.0-rc1, and HEAD v0.0.0-rc2 by a stranger; the tags are
+# removed again. Main is a stand-in too: a commit after HEAD that trusts the
+# throwaway key.
 # It runs in Windows PowerShell and in PowerShell on Linux; CI runs it on both.
 #
 #   ./scripts/release-sign-test.ps1                    # every case
@@ -13,9 +15,12 @@ $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 $tag = 'v0.0.0-rc0'
 $other = 'v0.0.0-rc1'
+$strange = 'v0.0.0-rc2'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mohur-sign-' + [guid]::NewGuid())
 $release = Join-Path $PSScriptRoot 'release.ps1'
 $signedDir = Join-Path $root '.work/signed'
+$added = Join-Path $root 'cmd/mohurd/zz_release_sign_test.go'
+$global:MohurMark = Join-Path $tmp 'main-ran'
 
 function Invoke-Program([scriptblock]$Run) {
   $saved = $ErrorActionPreference
@@ -59,19 +64,39 @@ function global:gh {
 
 $failed = 0
 try {
-  foreach ($t in $tag, $other) {
+  if (git status --porcelain --untracked-files=all) { throw 'This checkout has changes; release.ps1 signs from a clean one.' }
+  foreach ($t in $tag, $other, $strange) {
     if (Invoke-Program { git rev-parse -q --verify "refs/tags/$t" }) { throw "There is a tag $t here already; this test makes and removes it." }
   }
   New-Item -ItemType Directory $tmp | Out-Null
-  # With a message, so a checkout that signs every tag needs no editor.
-  $who = @('-c', 'user.name=release-sign-test', '-c', 'user.email=test@example.invalid')
-  git @who tag -m 'release-sign-test: removed when it ends' $tag HEAD
-  $beside = Invoke-Program { git @who commit-tree "HEAD^{tree}" -m 'release-sign-test: a commit that is not HEAD' }
-  if ($LASTEXITCODE -or -not $beside) { throw 'git commit-tree failed' }
-  git @who tag -m 'release-sign-test: removed when it ends' $other $beside
-
   New-Key "$tmp/key"
   New-Key "$tmp/stranger"
+  # And with git's own ssh-keygen, whatever this machine's settings name.
+  $who = @('-c', 'user.name=release-sign-test', '-c', 'user.email=test@example.invalid', '-c', 'gpg.format=ssh', '-c', 'gpg.ssh.program=ssh-keygen')
+  $ours = $who + @('-c', "user.signingkey=$tmp/key")
+  $said = 'release-sign-test: removed when it ends'
+  git @ours tag -s -m $said $tag HEAD
+  if ($LASTEXITCODE) { throw 'git could not sign a tag with the throwaway key' }
+  $beside = Invoke-Program { git @who commit-tree "HEAD^{tree}" -m 'release-sign-test: a commit that is not HEAD' }
+  if ($LASTEXITCODE -or -not $beside) { throw 'git commit-tree failed' }
+  git @ours tag -s -m $said $other $beside
+  git @who -c "user.signingkey=$tmp/stranger" tag -s -m $said $strange HEAD
+
+  # Main as it stands after HEAD: it trusts the key, and its own copies of the
+  # scripts leave a mark if anything runs them.
+  $env:GIT_INDEX_FILE = "$tmp/index"
+  try {
+    git read-tree HEAD
+    Write-Lf "$tmp/list" ('test@example.invalid namespaces="git" ' + (Get-Content "$tmp/key.pub") + "`n")
+    Write-Lf "$tmp/marks" "[IO.File]::WriteAllText(`$global:MohurMark, 'ran')`n"
+    $changed = [ordered]@{ '.github/commit-signers' = "$tmp/list" }
+    foreach ($f in 'signed', 'release', 'release-build') { $changed["scripts/$f.ps1"] = "$tmp/marks" }
+    foreach ($f in $changed.Keys) { git update-index --add --cacheinfo "100644,$(git hash-object -w $changed[$f]),$f" }
+    $tree = git write-tree
+  } finally { Remove-Item Env:\GIT_INDEX_FILE }
+  $main = Invoke-Program { git @who commit-tree $tree -p HEAD -m 'release-sign-test: main after the tag' }
+  if ($LASTEXITCODE -or -not $main) { throw 'git commit-tree failed' }
+
   $signers = "$tmp/signers"
   $strangers = "$tmp/strangers"
   Write-Lf $signers ('releases@denyfirst.dev namespaces="file" ' + (Get-Content "$tmp/key.pub") + "`n")
@@ -93,7 +118,7 @@ try {
   }
   # Runs release.ps1; returns '' when it signed, or why it refused.
   function Invoke-Release([string]$t = $tag, [string]$with = $signers) {
-    try { & $release -Tag $t -SigningKey "$tmp/key" -AllowedSigners $with | Out-Null; return '' } catch { return "$_" }
+    try { & $release -Tag $t -SigningKey "$tmp/key" -AllowedSigners $with -Main $main | Out-Null; return '' } catch { return "$_" }
   }
   $signature = Join-Path $signedDir "$tag/SHA256SUMS.sig"
   $signedList = Join-Path $signedDir "$tag/SHA256SUMS"
@@ -128,6 +153,10 @@ try {
       Set = { $global:MohurDraft = New-Draft published; $global:MohurIsDraft = 'false' } }
     'elsewhere' = @{ Why = 'a checkout that is not the tag'; Refuse = 'Check out the tag first'; Tag = $other
       Set = { $global:MohurDraft = New-Draft elsewhere } }
+    'untrusted' = @{ Why = 'a tag that a stranger signed'; Refuse = "is not signed by a key in main's"; Tag = $strange
+      Set = { $global:MohurDraft = New-Draft untrusted } }
+    'added'     = @{ Why = 'a file that nobody committed, in the source'; Refuse = 'has changes: ?? cmd/mohurd/zz_release_sign_test.go'
+      Set = { Write-Lf $added "package main`n"; $global:MohurDraft = New-Draft added } }
     'stranger'  = @{ Why = 'a signature .allowed_signers does not accept'; Refuse = 'does not verify'; Signers = $strangers
       Set = { $global:MohurDraft = New-Draft stranger } }
   }
@@ -140,6 +169,7 @@ try {
     $t = $tag; if ($c.ContainsKey('Tag')) { $t = $c.Tag }
     $with = $signers; if ($c.ContainsKey('Signers')) { $with = $c.Signers }
     $why = Invoke-Release $t $with
+    Remove-Item -Force $added -ErrorAction SilentlyContinue
     $left = @(Get-ChildItem $signedDir -Recurse -Filter '*.sig' -ErrorAction SilentlyContinue)
     if ($c.ContainsKey('Refuse')) {
       if (-not $why) { $wrong = 'it was signed' }
@@ -152,13 +182,15 @@ try {
       elseif ((Get-Sha $signedList) -ne (Get-Sha "$good/SHA256SUMS")) { $wrong = 'it signed another list' }
       else { $wrong = '' }
     }
+    if (-not $wrong -and (Test-Path $global:MohurMark)) { $wrong = "main's own copy of a script ran" }
     if ($wrong) { Write-Host "WRONG $($c.Why): $wrong" -ForegroundColor Red; $failed++ }
     else { Write-Host "ok    $($c.Why)" -ForegroundColor Green }
   }
 } finally {
   Remove-Item function:global:gh -ErrorAction SilentlyContinue
-  Remove-Variable -Scope Global MohurDraft, MohurIsDraft -ErrorAction SilentlyContinue
-  foreach ($t in $tag, $other) { Invoke-Program { git tag -d $t 2>&1 } | Out-Null }
+  Remove-Variable -Scope Global MohurDraft, MohurIsDraft, MohurMark -ErrorAction SilentlyContinue
+  Remove-Item -Force $added -ErrorAction SilentlyContinue
+  foreach ($t in $tag, $other, $strange) { Invoke-Program { git tag -d $t 2>&1 } | Out-Null }
   foreach ($p in $tmp, $signedDir, (Join-Path $root ".work/release/$tag")) {
     if (Test-Path $p) { Remove-Item -Recurse -Force $p }
   }

@@ -23,34 +23,70 @@ on:
 
 permissions: {}
 
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
 jobs:
+  # The check build-release.yml and release.ps1 make, said once more in public:
+  # the tag is signed by a key main trusts, under its own name, and on main.
+  # Main's copy of the check, in a job that holds no token.
+  tag:
+    name: Check the release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+    steps:
+      - name: Check that the tag is a signed release tag on main
+        id: check
+        run: |
+          set -eu
+          case "${TAG}" in
+            '' | *[!A-Za-z0-9.-]*)
+              echo "::error::A release tag holds only letters, digits, dots and hyphens." >&2
+              exit 1
+              ;;
+          esac
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --no-tags origin "+refs/tags/${TAG}:refs/tags/${TAG}" "+refs/heads/main:refs/remotes/origin/main"
+          git show refs/remotes/origin/main:scripts/signed.ps1 > "${RUNNER_TEMP}/signed.ps1"
+          pwsh -NoProfile -File "${RUNNER_TEMP}/signed.ps1" -Tag "${TAG}" -Main refs/remotes/origin/main
+          echo "commit=$(git rev-parse "refs/tags/${TAG}^{commit}")" >> "${GITHUB_OUTPUT}"
+
   reproduce:
     name: Rebuild and compare the release
+    needs: tag
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
-    env:
-      TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
       - name: Check out the tagged source
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          CHECKED: ${{ needs.tag.outputs.commit }}
         run: |
           set -eu
-          if [[ ! "${TAG}" =~ ^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$ ]]; then
-            echo "Not a release tag: ${TAG}" >&2
-            exit 1
-          fi
+          case "${TAG}" in
+            '' | *[!A-Za-z0-9.-]*)
+              echo "::error::A release tag holds only letters, digits, dots and hyphens." >&2
+              exit 1
+              ;;
+          esac
           git init -q
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            fetch -q --depth 1 origin "+refs/tags/${TAG}:refs/tags/${TAG}" "+refs/heads/main:refs/remotes/origin/main"
+            fetch -q --depth 1 origin "+refs/tags/${TAG}:refs/tags/${TAG}"
           unset auth
-          git checkout -q "refs/tags/${TAG}"
-          echo "${TAG} is commit $(git rev-parse HEAD)"
+          git checkout -q --detach "refs/tags/${TAG}"
+          if [ "$(git rev-parse HEAD)" != "${CHECKED}" ]; then
+            echo "::error::${TAG} is not on the commit that was checked." >&2
+            exit 1
+          fi
+          echo "${TAG} is commit ${CHECKED}"
 
       - name: Download the release
         env:
@@ -71,5 +107,6 @@ jobs:
           # With the tag's .allowed_signers, the key its mohurd carries
           # compiled in, and with main's, which INSTALL.md tells people to use.
           sh scripts/release-verify.sh "${RUNNER_TEMP}/release" ".work/release/${TAG}"
+          git fetch -q --depth 1 origin "+refs/heads/main:refs/remotes/origin/main"
           git show origin/main:.allowed_signers > "${RUNNER_TEMP}/main.allowed_signers"
           sh scripts/release-verify.sh "${RUNNER_TEMP}/release" ".work/release/${TAG}" "${RUNNER_TEMP}/main.allowed_signers"
