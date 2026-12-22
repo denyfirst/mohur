@@ -34,20 +34,22 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-# Asks gh for JSON; $null when gh fails, whose own words are in the log.
-function Get-Json([scriptblock]$Run) {
+# What gh says, as one text; $null when it fails, whose own words are in the
+# log. The text and not what it holds: PowerShell 7 reads an empty list as
+# nothing at all, which must not look like no answer.
+function Get-Answer([scriptblock]$Run) {
   $saved = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try { $text = & $Run } finally { $ErrorActionPreference = $saved }
   if ($LASTEXITCODE -or -not $text) { return $null }
-  return , (($text -join "`n") | ConvertFrom-Json)
+  return $text -join "`n"
 }
 
 if ($Pushed) {
   $most = 1000
-  $open = Get-Json { gh pr list --repo $Repository --state open --base main --limit $most --json number,isCrossRepository }
-  if ($null -eq $open) { throw 'GitHub did not say which pull requests are open. Nothing is built; run the workflow again for this tag.' }
-  $open = @($open | ForEach-Object { $_ })
+  $said = Get-Answer { gh pr list --repo $Repository --state open --base main --limit $most --json 'number,isCrossRepository' }
+  if ($null -eq $said) { throw 'GitHub did not say which pull requests are open. Nothing is built; run the workflow again for this tag.' }
+  $open = @($said | ConvertFrom-Json | ForEach-Object { $_ })
   $ours = @($open | Where-Object { -not $_.isCrossRepository } | ForEach-Object { "#$($_.number)" })
   if ($ours.Count) { throw "A pull request of this repository is open against main: $($ours -join ', '). Nothing is built. Merge or close it, then cut the next number." }
   if ($open.Count -ge $most) { throw "At least $most pull requests are open, so one of ours may not be among those read. Nothing is built. Look at them, then run the workflow for this tag." }
@@ -57,8 +59,9 @@ if ($Pushed) {
 $missing = 0
 for ($i = 1; $i -le $Polls; $i++) {
   if ($i -gt 1) { Start-Sleep -Seconds $Every }
-  $answer = Get-Json { gh api "repos/$Repository/actions/workflows/ci.yml/runs?head_sha=$Commit&event=push&branch=main&per_page=10" }
-  if ($null -eq $answer) { Write-Host 'GitHub did not answer; asking again.'; continue }
+  $said = Get-Answer { gh api "repos/$Repository/actions/workflows/ci.yml/runs?head_sha=$Commit&event=push&branch=main&per_page=10" }
+  if ($null -eq $said) { Write-Host 'GitHub did not answer; asking again.'; continue }
+  $answer = $said | ConvertFrom-Json
   # Newest first. What was asked for is checked too, so an answer to another
   # question never counts.
   $run = @($answer.workflow_runs | Where-Object { $_.head_sha -ceq $Commit -and $_.event -ceq 'push' -and $_.head_branch -ceq 'main' }) | Select-Object -First 1
