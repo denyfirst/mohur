@@ -621,8 +621,17 @@ function drawServer(u) {
   }
   showUpdate(u.newer ? u.latest : '');
   if (u.tampered) notice(page, u.error, 'bad');
+  else if (u.older) notice(page, olderList(u), 'bad');
   else if (u.error) notice(page, u.error, 'warn');
   else notice(page, '');
+}
+
+// olderList says that GitHub names a release as its latest that is older than
+// one this server knows: the list is signed all the same, so only what is
+// known here tells it from the newest (S26).
+function olderList(u) {
+  const known = u.latest === u.running ? `this server runs ${u.running}` : `${u.latest} is out`;
+  return `GitHub named ${u.older} as the latest release, but ${known}. Releases are never taken back, so someone may be keeping updates from this server.${u.newer ? ` If a later check says the same, install ${u.latest} with the install lines, which name the release.` : ''}`;
 }
 
 const DAY = 24 * 3600 * 1000;

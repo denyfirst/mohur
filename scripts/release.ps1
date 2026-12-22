@@ -9,11 +9,15 @@
   it cannot sign. This script runs on the maintainer's machine, which holds
   the release key, from a checkout of the tag:
 
-    1. it downloads the draft and requires exactly the release's files, each
+    1. it requires the checkout to be the tag with nothing changed or added,
+       and the tag to be signed by a key main trusts, under its own name, on
+       main (scripts/signed.ps1). Everything it runs comes from the tag; main
+       is only read, for its keys and its history;
+    2. it downloads the draft and requires exactly the release's files, each
        with the hash SHA256SUMS gives;
-    2. it rebuilds the tag here with scripts/release-build.ps1 and requires the
+    3. it rebuilds the tag here with scripts/release-build.ps1 and requires the
        same SHA256SUMS, byte for byte;
-    3. only then it signs SHA256SUMS, which asks for the key's passphrase, and
+    4. only then it signs SHA256SUMS, which asks for the key's passphrase, and
        checks the signature with .allowed_signers as a server would.
 
   Anything else stops it with the reason, and nothing is signed. It uploads
@@ -31,10 +35,12 @@
   and changes nothing outside itself.
 #>
 param(
-  [Parameter(Mandatory)][ValidatePattern('^v\d{1,4}\.\d{1,4}\.\d{1,4}(-rc\d{1,3})?$')][string]$Tag,
+  [Parameter(Mandatory)][ValidatePattern('(?-i)\Av[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-rc[0-9]{1,3})?\z')][string]$Tag,
   [string]$SigningKey = "$env:USERPROFILE\.ssh\id_ed25519_denyfirst_release",
   # The signers the signature is checked against; this checkout's by default.
-  [string]$AllowedSigners = ''
+  [string]$AllowedSigners = '',
+  # What holds main; by default it is fetched from origin.
+  [string]$Main = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -76,6 +82,18 @@ try {
   if ($LASTEXITCODE -or -not $tagged) { throw "There is no tag $Tag here. Fetch it: git fetch origin tag $Tag. Nothing was signed." }
   $head = Invoke-Program { git rev-parse HEAD }
   if ($head -ne $tagged) { throw "HEAD is $head, but $Tag is $tagged. Check out the tag first: git checkout $Tag. Nothing was signed." }
+
+  # Everything below runs from this checkout, and the build compiles a file
+  # nobody committed as readily as one somebody did.
+  $changes = @(Invoke-Program { git status --porcelain --untracked-files=all })
+  if ($LASTEXITCODE) { throw 'git could not say whether the checkout has changes. Nothing was signed.' }
+  if ($changes.Count) { throw "The checkout of $Tag has changes: $($changes -join ', '). It has to hold the tag and nothing else. Nothing was signed." }
+  if (-not $Main) {
+    $Main = 'refs/remotes/origin/main'
+    Invoke-Program { git fetch -q --no-tags origin "+refs/heads/main:$Main" }
+    if ($LASTEXITCODE) { throw 'Fetching main failed, usually a dropped connection. Run this again. Nothing was signed.' }
+  }
+  try { & (Join-Path $PSScriptRoot 'signed.ps1') -Tag $Tag -Main $Main } catch { throw "$_ Nothing was signed." }
 
   # ── The draft ───────────────────────────────────────────────────────────
   Write-Host "Downloading the draft release $Tag" -ForegroundColor Cyan

@@ -251,8 +251,21 @@ func TestChecksReachOnlyPublicAddressesOnPort443(t *testing.T) {
 }
 
 type memSettings struct {
-	mu sync.Mutex
-	on bool
+	mu     sync.Mutex
+	on     bool
+	newest string
+	full   bool // takes no writes
+}
+
+func (m *memSettings) NewestRelease() string { m.mu.Lock(); defer m.mu.Unlock(); return m.newest }
+func (m *memSettings) SetNewestRelease(v string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.full {
+		return errors.New("no space left on device")
+	}
+	m.newest = v
+	return nil
 }
 
 func (m *memSettings) UpdatesDaily() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.on }
@@ -293,6 +306,123 @@ func TestCheckNowIsSpacedAndKeepsTheLastVerifiedAnswer(t *testing.T) {
 	s.Running = "dev"
 	if s.State().Newer {
 		t.Fatal("a development build was told to update")
+	}
+}
+
+// Every signed list verifies for ever, so an old one that GitHub names as its
+// latest is told from the newest only by what is known here: the newest
+// release stays known, also over a restart, and the page hears that GitHub
+// went back (S26).
+func TestAnOlderListTakesNothingBack(t *testing.T) {
+	h := newHost(t)
+	pub, priv := newKey(t)
+	name := func(v string) {
+		h.publish(priv, v, map[string][]byte{BinaryName(v, "amd64"): []byte(v)})
+	}
+	now := time.Unix(1_800_000_000, 0)
+	set := &memSettings{}
+	start := func(running string) *Service {
+		return &Service{Checker: h.checker(pub), Settings: set, Running: running, Now: func() time.Time { return now }}
+	}
+	check := func(s *Service) State {
+		now = now.Add(time.Minute)
+		return s.CheckNow(context.Background())
+	}
+	is := func(what string, st State, latest string, newer bool, older string) {
+		t.Helper()
+		if st.Latest != latest || st.Newer != newer || st.Older != older || st.Error != "" || st.Tampered {
+			t.Errorf("%s: %+v, want latest %q, newer %v, older %q", what, st, latest, newer, older)
+		}
+	}
+	s := start("v0.2.0")
+	is("before any check", s.State(), "", false, "")
+	name("v0.2.1")
+	is("v0.2.1 is out", check(s), "v0.2.1", true, "")
+	name("v0.2.0")
+	is("GitHub names what runs here", check(s), "v0.2.1", true, "v0.2.0")
+	name("v0.1.6")
+	is("GitHub names one before it", check(s), "v0.2.1", true, "v0.1.6")
+
+	s = start("v0.2.0")
+	is("after a restart", s.State(), "v0.2.1", true, "")
+	is("and a check", check(s), "v0.2.1", true, "v0.1.6")
+	name("v0.2.10")
+	is("GitHub is right again", check(s), "v0.2.10", true, "")
+	if set.newest != "v0.2.10" {
+		t.Fatalf("kept %q", set.newest)
+	}
+
+	// Upgraded past all that was seen: what runs here is the newest known.
+	s = start("v0.3.0")
+	is("a newer one runs", s.State(), "v0.3.0", false, "")
+	is("and GitHub names an older one", check(s), "v0.3.0", false, "v0.2.10")
+	// A first server that never saw another list still knows its own.
+	*set = memSettings{}
+	s = start("v0.3.0")
+	is("a new server", check(s), "v0.3.0", false, "v0.2.10")
+
+	// A database that takes nothing forgets only at a restart, and an odd
+	// value in it is none.
+	*set = memSettings{full: true}
+	s = start("v0.2.0")
+	is("nothing can be kept", check(s), "v0.2.10", true, "")
+	name("v0.2.0")
+	is("and it is known all the same", check(s), "v0.2.10", true, "v0.2.0")
+	*set = memSettings{full: true, newest: "v0.1.6"}
+	s = start("v0.2.0")
+	name("v0.2.10")
+	is("only an old one is kept", check(s), "v0.2.10", true, "")
+	name("v0.2.0")
+	is("and the newer one is known", check(s), "v0.2.10", true, "v0.2.0")
+	*set = memSettings{newest: "v99.x"}
+	s = start("v0.2.0")
+	is("an odd value", s.State(), "", false, "")
+	is("does not stand in the way", check(s), "v0.2.0", false, "")
+	*set = memSettings{}
+	s = start("dev")
+	name("v0.2.1")
+	is("a development build", check(s), "v0.2.1", false, "")
+	name("v0.2.0")
+	is("hears of an older list too", check(s), "v0.2.1", false, "v0.2.0")
+}
+
+// The upgrade says what GitHub named, and takes an older list for no answer.
+func TestUpgradeDoesNotCallAnOldListTheLatest(t *testing.T) {
+	h := newHost(t)
+	pub, priv := newKey(t)
+	h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": []byte("a build")})
+	run := func(running string) (string, error) {
+		var out strings.Builder
+		up := &Upgrader{Checker: h.checker(pub), Running: running, Exe: "nothing", Arch: "amd64", Out: &out}
+		err := up.Run(context.Background())
+		return out.String(), err
+	}
+	if out, err := run("v0.2.0"); !errors.Is(err, ErrUpToDate) || !strings.Contains(out, "GitHub names v0.2.0 as its latest release") || strings.Contains(out, "the latest release") {
+		t.Fatalf("the same release: %q, %v", out, err)
+	}
+	if out, err := run("v0.2.1"); err == nil || errors.Is(err, ErrUpToDate) || !strings.Contains(err.Error(), "older than v0.2.1") || strings.Contains(out, "Downloading") {
+		t.Fatalf("an older list: %q, %v", out, err)
+	}
+}
+
+// The release key signs other products too. Their lists name no mohurd, so
+// none is a release of Mohur, whatever version it is for (S28).
+func TestAListOfAnotherProductIsNoRelease(t *testing.T) {
+	h := newHost(t)
+	pub, priv := newKey(t)
+	for _, files := range [][]string{
+		{"porch_v9.0.0_linux_amd64", "install.sh"},
+		{"rootwelld_v9.0.0_linux_amd64", "install.sh", "BUILD"},
+		{"mohurd-gate_v9.0.0_linux_amd64"}, {"xmohurd_v9.0.0_linux_amd64"}, {"mohurd_v9.0.0_linux_amd64.txt"},
+	} {
+		list := map[string][]byte{}
+		for _, f := range files {
+			list[f] = []byte(f)
+		}
+		h.publish(priv, "v9.0.0", list)
+		if r, err := h.checker(pub).Latest(context.Background()); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("%v: %+v, %v", files, r, err)
+		}
 	}
 }
 
@@ -410,9 +540,9 @@ func TestUpgradeInstallsOnlyAVerifiedNewerBuild(t *testing.T) {
 	}
 
 	// The same or a later version running: nothing is downloaded or touched.
-	for _, running := range []string{"v0.2.0", "v0.3.0"} {
+	for running, upToDate := range map[string]bool{"v0.2.0": true, "v0.3.0": false} {
 		u := newUpgrade(t)
-		if err := u.run(c, running, "amd64"); !errors.Is(err, ErrUpToDate) || u.binary(t) != "old build" || len(u.restarted) != 0 {
+		if err := u.run(c, running, "amd64"); err == nil || errors.Is(err, ErrUpToDate) != upToDate || u.binary(t) != "old build" || len(u.restarted) != 0 {
 			t.Fatalf("running %s: %v, %q, %v", running, err, u.binary(t), u.restarted)
 		}
 	}

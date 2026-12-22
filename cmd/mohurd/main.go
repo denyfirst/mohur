@@ -303,8 +303,7 @@ func restoreReport(r store.Restored) string {
 }
 
 // upgrade installs the latest signed release over this binary and restarts
-// every running mohurd service, putting the old binary back if they do not
-// come up.
+// every running mohurd service.
 func upgrade(args []string) error {
 	if len(args) != 0 {
 		return errors.New("upgrade takes no arguments")

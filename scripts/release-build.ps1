@@ -11,19 +11,20 @@
 # A -rcN version is the dry run of the procedure: its files are named so that
 # no server takes them for a release.
 param(
-  [Parameter(Mandatory)][ValidatePattern('^v\d{1,4}\.\d{1,4}\.\d{1,4}(-rc\d{1,3})?$')][string]$Version,
+  [Parameter(Mandatory)][ValidatePattern('(?-i)\Av[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-rc[0-9]{1,3})?\z')][string]$Version,
   [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 # Every Go setting that can change the bytes is set here, not taken from the
-# machine: its shell, or what `go env -w` stored.
-$vars = 'GOENV', 'GOTOOLCHAIN', 'GOFLAGS', 'CGO_ENABLED', 'GOOS', 'GOARCH', 'GOAMD64', 'GOARM64', 'GOEXPERIMENT', 'GOFIPS140'
+# machine: its shell, what `go env -w` stored, or a go.work in a folder above,
+# which would build other copies of the modules than go.sum names.
+$vars = 'GOENV', 'GOTOOLCHAIN', 'GOWORK', 'GO111MODULE', 'GOFLAGS', 'CGO_ENABLED', 'GOOS', 'GOARCH', 'GOAMD64', 'GOARM64', 'GOEXPERIMENT', 'GOFIPS140'
 $saved = @{}
 foreach ($k in $vars) { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {
-  if (git status --porcelain) { throw 'The working tree has changes; a release is built from a clean commit.' }
+  if (git status --porcelain --untracked-files=all) { throw 'The working tree has changes; a release is built from a clean commit.' }
   if (-not $DryRun) {
     $tags = @(git tag --points-at HEAD)
     if ($tags -notcontains $Version) { throw "HEAD is not tagged $Version. Check out the tag, or pass -DryRun." }
@@ -40,9 +41,11 @@ try {
   foreach ($k in $vars) { [Environment]::SetEnvironmentVariable($k, $null) }
   $env:GOENV = 'off'
   $env:GOTOOLCHAIN = $go
+  $env:GOWORK = 'off'
+  $env:GO111MODULE = 'on'
   $env:CGO_ENABLED = '0'
   $env:GOOS = 'linux'
-  $env:GOFLAGS = '-trimpath -buildvcs=false'
+  $env:GOFLAGS = '-trimpath -buildvcs=false -mod=readonly'
   $have = go env GOVERSION
   if ($LASTEXITCODE -or $have -ne $go) { throw "A release is built with $go; go reports '$have'." }
 

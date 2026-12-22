@@ -1119,22 +1119,39 @@ verifies with `crypto/ed25519`.
 
 `scripts/release-build.ps1` builds a release and sets every Go setting that
 can change the bytes itself: the Go that `go.mod` names, no cgo, no paths, no
-build id, and none of the machine's own Go settings. A build of the tag on any
+build id, no `go.work` from a folder above, only the modules `go.sum` names,
+and none of the machine's own Go settings. A build of the tag on any
 machine therefore gives the same files. CI builds a release on Linux and on
 Windows on every change and requires the same bytes.
 
 Two parties make each release, as in Porch, so neither alone can.
-`build-release.yml` builds the signed tag on a GitHub runner, in a public log,
-only when `main` holds it and no pull request waits on `main`, and only once
-its tests pass and `govulncheck` finds nothing. It leaves a draft and cannot
-sign. On the maintainer's machine, which holds the key,
-`scripts/release.ps1` takes that draft only if it holds exactly the release's
-files with their listed hashes. It rebuilds the tag there and signs
-`SHA256SUMS` only when the bytes are the same. When the release is published,
-the Reproduce workflow builds its tag once more and runs
-`scripts/release-verify.sh`, which checks denyfirst's signature, that the
-release holds exactly the listed files, and that they are the bytes the tag
-builds. The steps are in `docs/RELEASING.md`.
+`build-release.yml` builds the signed tag on a GitHub runner, in a public log.
+On the maintainer's machine, which holds the key, `scripts/release.ps1` takes
+that draft only if it holds exactly the release's files with their listed
+hashes. It rebuilds the tag there and signs `SHA256SUMS` only when the bytes
+are the same. The draft is published only while it holds exactly what was
+checked and signed. When the release is published, the Reproduce workflow
+builds its tag once more and runs `scripts/release-verify.sh`, which checks
+denyfirst's signature, that the release holds exactly the listed files, and
+that they are the bytes the tag builds. The steps are in `docs/RELEASING.md`.
+
+A tag is a release only when a maintainer made it. `scripts/signed.ps1` takes
+an annotated tag, signed under its own name by a key in `main`'s
+`.github/commit-signers`, on a commit of `main`. Both workflows run `main`'s
+copy of it, in a job without a token, before anything of the tag runs;
+`release.ps1` runs the tag's copy, in a checkout with nothing changed or
+added, and takes only the keys and the history from `main`. The same script
+checks in CI that a pull request's commits are signed by a key its base
+branch trusts. A pull request can change that check, as it can all of CI, but
+only where its review sees it.
+
+`build-release.yml` is four jobs, each with no more rights than it needs. One
+checks the tag. One reads GitHub (`scripts/release-ready.ps1`): CI passed on
+`main` for exactly this commit, and for a pushed tag no pull request of this
+repository waits; those from forks stop nothing, as anyone can open them. One
+runs the tests and `govulncheck`. Only then does the fourth, the only one that
+can write, build and leave a draft; it runs no test, no tool and nothing it
+compiled. No job can sign. CI on `main` is never cancelled by a later merge.
 
 The release also holds `install.sh`, on the same signed list. The lines in
 `docs/INSTALL.md` download it with the program for the server's processor,
@@ -1149,8 +1166,20 @@ day, at a random hour, after an admin turns that on; it is off by default. A
 check reaches only public addresses on port 443 and follows redirects only
 within GitHub, carries nothing about the organization, and believes a list
 only when the signature verifies. A newer version is shown on every admin
-page and installed by nothing but the operator's `sudo mohurd upgrade`. That
-command installs the latest release, straight from any older one, and only
+page and installed by nothing but the operator's `sudo mohurd upgrade`.
+
+A signature says who made a release, not that it is the newest: every list
+ever signed verifies for ever, and whoever controls the GitHub account can
+name any of them as the latest. So the newest release that a verified list
+named is kept, under `newest-release` in `meta`, and never goes down. When
+GitHub names an older one, the Server page says so in red and in the log, the
+newer one stays announced, and `mohurd upgrade` on a server that runs a newer
+one ends with an error. A server that never saw the newer release cannot
+notice; the install lines in `docs/INSTALL.md` name the release they install.
+The release key signs denyfirst's other products as well; a list that names
+no `mohurd` for Linux is no release of Mohur, whatever its signature.
+
+The upgrade installs the latest release, straight from any older one, and only
 when it is newer and its hash is on the verified list; it renames it into
 place and restarts every running `mohurd` unit. Nothing older is kept or put
 back: when a unit does not come up, it says so, with the `journalctl` line

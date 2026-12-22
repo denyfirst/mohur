@@ -9,14 +9,16 @@ maintainers' agreement.
 Two parties make a release and neither can make one alone, as in Porch:
 
 - **`build-release.yml`** builds it from the signed tag on a GitHub runner, in
-  a log anyone can read. It runs the tests and `govulncheck` against it and
-  leaves a draft that only maintainers can see. It cannot sign: GitHub holds
-  no release key.
+  a log anyone can read. It checks the tag's signature, that CI passed on
+  `main` for that commit, the tests and `govulncheck`, and leaves a draft that
+  only maintainers can see. The checks run in jobs of their own that can only
+  read; the job that can write runs no other program. It cannot sign: GitHub
+  holds no release key.
 - **`scripts/release.ps1`** runs on the maintainer's machine, which holds the
-  key. It downloads the draft and requires exactly the release's files with
-  their listed hashes. It then rebuilds the tag there and requires the same
-  bytes, and only then signs `SHA256SUMS` and checks the signature with
-  `.allowed_signers`.
+  key. It checks the tag again, downloads the draft and requires exactly the
+  release's files with their listed hashes. It then rebuilds the tag there and
+  requires the same bytes, and only then signs `SHA256SUMS` and checks the
+  signature with `.allowed_signers`.
 
 A signature says who made a release, not that its files come from the source.
 With a build that cannot sign and a signer that signs only what it rebuilt
@@ -38,6 +40,17 @@ older one. Nothing goes back: a server's data refuses a release older than
 the newest that opened it. So a broken release is mended by the next number,
 never by going back, and every release must open what any older one wrote.
 
+A signature says who made a release, not that it is the newest. Whoever holds
+the GitHub account could name an older release as the latest, and its list
+would verify. So the server remembers the newest release a verified list has
+named, says on the Server page when GitHub names an older one, and never calls
+what GitHub names more than that.
+
+The release key signs denyfirst's other products too, with the same purpose,
+`file`. What tells their lists apart is the names on them: a server reads a
+list only when it names `mohurd_vX.Y.Z_linux_...`, and the install lines
+require this release's program and `install.sh` on lines of their own.
+
 ## Before the first time
 
 - **The release key**, `%USERPROFILE%\.ssh\id_ed25519_denyfirst_release`, the
@@ -51,7 +64,8 @@ never by going back, and every release must open what any older one wrote.
 ## The dry run
 
 Once before the first release, and after any change to `release.ps1`,
-`release-build.ps1` or `build-release.yml`, on a tag that is not a release:
+`release-build.ps1`, `signed.ps1`, `release-ready.ps1` or
+`build-release.yml`, on a tag that is not a release:
 
 ```powershell
 git checkout main
@@ -81,10 +95,11 @@ release's.
 git checkout main
 git pull
 
-# Nothing may be waiting: any output here is a stop. build-release.yml refuses
-# such a tag too, but by then the tag exists for ever and the cure is the next
-# number.
-gh pr list --state open
+# Nothing of ours may be waiting: a line here that ends in false is a stop.
+# build-release.yml refuses such a tag too, but by then the tag exists for
+# ever and the cure is the next number. Lines that end in true are from forks:
+# anyone can open those, and they stop nothing.
+gh pr list --state open --limit 1000 --json number,title,isCrossRepository --jq '.[] | [.number, .title, .isCrossRepository] | @tsv'
 
 git log --oneline -1              # the commit this will release
 git tag -s v0.1.0 -m "Mohur v0.1.0"
@@ -99,8 +114,13 @@ do { Start-Sleep 5; $id = gh run list --workflow=build-release.yml --limit 1 --b
 gh run watch $id
 ```
 
-The workflow builds only a tag that `main` holds, and only while no pull
-request waits on `main`. To build a tag again after a failure:
+The workflow builds only a tag that a key in
+[.github/commit-signers](../.github/commit-signers) signed, as `main` has that
+file, under the tag's own name, on a commit of `main`. It waits until CI has
+passed on `main` for exactly that commit, up to 50 minutes, and refuses when
+it failed. It does not build while a pull request of this repository waits on
+`main`. To build a tag again after a failure, which no longer asks about pull
+requests:
 
 ```powershell
 gh workflow run build-release.yml -f tag=v0.1.0
@@ -112,6 +132,10 @@ gh workflow run build-release.yml -f tag=v0.1.0
 git checkout v0.1.0
 powershell.exe -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Tag v0.1.0
 ```
+
+The checkout has to be the tag with nothing changed or added. The script checks
+the tag first, as the workflow does; it fetches `main` for its keys and its
+history, and runs nothing that `main` holds.
 
 It asks for the key's passphrase only after every check has passed. It must
 end with `Good "file" signature for releases@denyfirst.dev` and `Signed`.
@@ -125,30 +149,36 @@ a signature made for another tag or run cannot be uploaded.
 Write the notes to `.work\NOTES.md` first: what changed, and what an admin
 has to do, if anything. Then paste this block as one:
 
+<!-- scripts/release-publish-test.ps1 runs this block as it is here. -->
 ```powershell
-$sig = '.work\signed\v0.1.0\SHA256SUMS.sig'; $notes = '.work\NOTES.md'; $got = Join-Path $env:TEMP ('sig-' + [guid]::NewGuid())
+$dir = '.work\signed\v0.1.0'; $sig = '.work\signed\v0.1.0\SHA256SUMS.sig'; $notes = '.work\NOTES.md'; $got = Join-Path $env:TEMP ('mohur-publish-' + [guid]::NewGuid())
 if (-not (Test-Path $notes)) { Write-Host 'STOP: .work\NOTES.md does not exist; nothing was uploaded' } elseif (Test-Path $sig) {
 gh release upload v0.1.0 $sig --clobber
 gh release edit v0.1.0 --notes-file $notes
 $body = (gh release view v0.1.0 --json body --jq .body) -join "`n"
 $noted = ($body.Length -gt 0) -and ($body -notmatch 'no signature yet')
-gh release download v0.1.0 --pattern SHA256SUMS.sig --dir $got
-$ok = (Test-Path "$got\SHA256SUMS.sig") -and ((Get-FileHash "$got\SHA256SUMS.sig").Hash -eq (Get-FileHash $sig).Hash)
+gh release download v0.1.0 --dir $got
+$mine = @(Get-ChildItem -Force -File $dir | ForEach-Object { $_.Name + ' ' + (Get-FileHash $_.FullName).Hash } | Sort-Object) -join "`n"
+$theirs = @(Get-ChildItem -Force -File $got -ErrorAction SilentlyContinue | ForEach-Object { $_.Name + ' ' + (Get-FileHash $_.FullName).Hash } | Sort-Object) -join "`n"
+$ok = ($mine -match 'SHA256SUMS\.sig ') -and ($theirs -ceq $mine)
 Remove-Item -Recurse -Force $got -ErrorAction SilentlyContinue
 if ($ok -and $noted) {
 gh release edit v0.1.0 --draft=false
 Remove-Item $notes
-} elseif (-not $noted) { Write-Host 'STOP: the notes are not on the release; it stays a draft' } else { Write-Host 'STOP: the release does not carry the signature release.ps1 made; it stays a draft' }
+} elseif (-not $noted) { Write-Host 'STOP: the notes are not on the release; it stays a draft' } else { Write-Host 'STOP: the draft does not hold exactly the files release.ps1 checked and signed; it stays a draft' }
 } else { Write-Host "STOP: $sig does not exist, so release.ps1 signed nothing; nothing was uploaded" }
 ```
 
 The block is one statement. PowerShell reads it to the last brace before it
 runs any of it, so a step that fails cannot be followed by the publish. The
-release is published only once the signature read back from it is the one
-`release.ps1` made, and the notes read back are not the draft's. That holds
-only while every `elseif` and `else` sits on the line its brace closes, as
-here: pasted into PowerShell, an `if` runs as soon as its brace closes at the
-end of a line. Porch learned each of these on a real release.
+release is published only once everything read back from it is, by name and
+hash, what `release.ps1` left in `.work\signed\v0.1.0`, the files it checked
+and the signature it made, and the notes read back are not the draft's. That
+holds only while every `elseif` and `else` sits on the line its brace closes,
+as here: pasted into PowerShell, an `if` runs as soon as its brace closes at
+the end of a line. Porch learned each of these on a real release. Everything
+is compared, not the signature alone, because anyone who can write to the
+repository can change a draft until it is published.
 
 ### Reproduce
 
@@ -182,9 +212,10 @@ git checkout main
 
 | Step | What it establishes |
 |---|---|
-| Signed tag | Which commit is released, and by whom |
-| `build-release.yml` | The files come from that commit, built in a log anyone can read; the commit is on `main`, nothing waited to be merged, the tests pass and no vulnerability is known |
+| Signed tag | Which commit is released, and by whom: `signed.ps1` checks it in both workflows and on the maintainer's machine |
+| `build-release.yml` | The files come from that commit, built in a log anyone can read; the commit is on `main` and passed CI there, nothing of ours waited to be merged, the tests pass and no vulnerability is known |
 | `release.ps1` | The draft holds exactly the release's files, and the maintainer's machine builds the same bytes from the tag |
+| The publish block | What becomes public is what `release.ps1` checked and signed |
 | The signature | The list of hashes came from the key in `.allowed_signers` |
 | Reproduce | Someone other than the maintainer rebuilds the same bytes, and the published release is signed |
 
@@ -193,6 +224,9 @@ No one of these is enough alone.
 ## Repository settings this depends on
 
 - **Merge commits only.** A rebase cannot keep a commit signature.
+- **`main` takes signed commits only,** through pull requests whose required
+  checks passed, also from administrators. GitHub's own check takes any key an
+  account has registered; `signed.ps1` in CI takes only ours.
 - **Tags cannot be deleted or moved:** the ruleset "Immutable release tags"
   covers `refs/tags/v*`. Otherwise a signature over a tag says nothing about
   what was released.

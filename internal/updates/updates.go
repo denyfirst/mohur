@@ -296,17 +296,26 @@ func IsRelease(v string) bool { return release.Is(v) }
 // the latest and claims nothing.
 func Newer(running, latest string) bool { return release.Newer(running, latest) }
 
-// Settings keeps whether to check daily.
+// Settings keeps whether to check daily, and the newest release that a
+// verified list named so far.
 type Settings interface {
 	UpdatesDaily() bool
 	SetUpdatesDaily(on bool) error
+	NewestRelease() string
+	SetNewestRelease(v string) error
 }
 
 // State is what the admin page is told.
 type State struct {
-	Running   string `json:"running"`
-	Latest    string `json:"latest,omitempty"`
-	Newer     bool   `json:"newer"`
+	Running string `json:"running"`
+	// Latest is the newest release known here. It never goes down: a
+	// signature says who made a release, not that it is the newest, so an old
+	// list verifies as well as the newest does (S26).
+	Latest string `json:"latest,omitempty"`
+	Newer  bool   `json:"newer"`
+	// Older is the release GitHub named as its latest in the last check that
+	// verified, when it is older than one that is known here.
+	Older     string `json:"older,omitempty"`
 	CheckedAt int64  `json:"checkedAt,omitempty"`
 	Daily     bool   `json:"daily"`
 	Error     string `json:"error,omitempty"`
@@ -333,7 +342,9 @@ type Service struct {
 
 	mu       sync.Mutex
 	checking sync.Mutex
-	state    State
+	state    State  // CheckedAt, Error and Tampered of the last check
+	named    string // the release GitHub named as its latest in the last check that verified
+	newest   string // the newest named so far; Settings keeps it over a restart
 	wake     chan struct{}
 }
 
@@ -360,8 +371,25 @@ func (s *Service) State() State {
 	out := s.state
 	out.Running = s.Running
 	out.Daily = s.Settings.UpdatesDaily()
-	out.Newer = out.Latest != "" && Newer(s.Running, out.Latest)
+	out.Latest = s.known()
+	if out.Latest != "" && Newer(out.Latest, s.Running) {
+		out.Latest = s.Running
+	}
+	out.Newer = Newer(s.Running, out.Latest)
+	if Newer(s.named, out.Latest) {
+		out.Older = s.named
+	}
 	return out
+}
+
+// known is the newest release that a verified list named, now or before a
+// restart, or "". It needs s.mu.
+func (s *Service) known() string {
+	kept := s.Settings.NewestRelease()
+	if !IsRelease(kept) || Newer(kept, s.newest) {
+		return s.newest
+	}
+	return kept
 }
 
 // CheckNow checks, unless a check finished less than MinInterval ago, in
@@ -389,7 +417,12 @@ func (s *Service) CheckNow(ctx context.Context) State {
 			s.state.Error = err.Error()
 			s.state.Tampered = errors.Is(err, ErrNotVerified)
 		} else {
-			s.state.Error, s.state.Tampered, s.state.Latest = "", false, r.Version
+			s.state.Error, s.state.Tampered, s.named = "", false, r.Version
+			if known := s.known(); known == "" || Newer(known, r.Version) {
+				// Kept in memory whether or not the store takes it.
+				s.newest = r.Version
+				_ = s.Settings.SetNewestRelease(r.Version)
+			}
 		}
 		s.mu.Unlock()
 	}
