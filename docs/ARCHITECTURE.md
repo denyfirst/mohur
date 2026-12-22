@@ -1218,16 +1218,43 @@ connection while it asks, which together hid a closed port and used up Let's
 Encrypt's limit on the first real install.
 
 Renewal starts 30 days before the end, or two thirds into a shorter
-certificate; `mohurd` looks daily and logs each renewal that fails. Let's
-Encrypt is reached only at public addresses on port 443, each tried in turn,
-without redirects or a proxy. It learns the server's name, which is in the
+certificate; `mohurd` looks daily and logs each renewal that fails. What
+Let's Encrypt issued is served at once, whether or not the database takes it:
+Let's Encrypt issues five certificates of a name in a week, so none is thrown
+away. One that could not be kept is tried again every hour, and the log and
+the Server page say that a restart is without it. The attempts keep their pace
+in memory, and the database has a copy for the next start. When the last
+attempt lies after now, the clock was ahead when it was written, so all that
+is remembered moves back until the attempt is now: a limit is waited out from
+there, never longer than the week Let's Encrypt sets at most. A certificate
+that is due for renewal as soon as it was issued, as by a clock far ahead, is
+not asked for again before a day has gone.
+
+Let's Encrypt is reached only at public addresses on port 443, each tried in
+turn, without redirects or a proxy. It learns the server's name, which is in the
 public certificate logs in any case, and the server's address; no e-mail
 address is given. Getting a certificate accepts the Let's Encrypt Subscriber
 Agreement, and `install.sh` says so before it starts the server.
 
 The account key, the certificate with its private key, and what is
 remembered of failed attempts are kept in the database, sealed with the
-instance key under their own names, like the organization key.
+instance key under their own names, like the organization key. An account key
+that no longer reads is of no use, so a new account takes its place. Only a
+CAA record that names the account has to be changed then; the log says so.
+
+A certificate of the operator's own is read again within a minute after its
+file changes (`internal/certs`). Files that cannot be used, such as a key
+that does not fit, leave the one before in service.
+
+Once the certificate ends, no app and no partner connects, and nothing shows
+it before. So the Server page says how it stands: until when it is valid,
+where it comes from, when it is renewed, and why that failed or why changed
+files are not used. The overview and the rail ask for the admin when less than
+14 days or a quarter of its life are left, whichever is shorter; when renewal
+is a day overdue; when changed files are not used; and when a new certificate
+could not be kept. Under seven days, or an eighth of its life, and once it has
+ended, they do so in red. The log says daily that a certificate of the
+operator's own ends soon.
 
 ## Admin access
 

@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/denyfirst/mohur/internal/backups"
+	"github.com/denyfirst/mohur/internal/certs"
 	"github.com/denyfirst/mohur/internal/discover"
 	"github.com/denyfirst/mohur/internal/labdns"
 	"github.com/denyfirst/mohur/internal/proto"
@@ -130,11 +131,17 @@ func run() error {
 			return err
 		}
 		srv := server.New(st, disc, log)
-		cert, err := leaf(ca, caKey, host)
+		// From files, as an operator's own certificate is.
+		chain, chainKey := filepath.Join(odir, "cert.pem"), filepath.Join(odir, "cert-key.pem")
+		if err := leaf(ca, caKey, host, chain, chainKey); err != nil {
+			return err
+		}
+		cert, err := certs.OpenFiles(chain, chainKey, log)
 		if err != nil {
 			return err
 		}
-		hs := &http.Server{Handler: srv.Handler(), TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}, ReadHeaderTimeout: 10 * time.Second}
+		srv.SetCertificate(cert)
+		hs := &http.Server{Handler: srv.Handler(), TLSConfig: cert.TLSConfig(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hs.ServeTLS(ln, "", "") }()
 		o := &labOrg{Domain: domain, Server: host + ":" + port, Listen: ln.Addr().String(), Admin: "admin", Password: "lab password for " + domain, client: clientFor()}
 		code, err := st.NewSetupCode()
@@ -263,17 +270,25 @@ func makeCA() (*x509.Certificate, *ecdsa.PrivateKey, []byte, error) {
 	return ca, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), err
 }
 
-func leaf(ca *x509.Certificate, caKey *ecdsa.PrivateKey, host string) (tls.Certificate, error) {
+// leaf writes a certificate for host, and its key, to the files.
+func leaf(ca *x509.Certificate, caKey *ecdsa.PrivateKey, host, chainFile, keyFile string) error {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return tls.Certificate{}, err
+		return err
 	}
 	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
 	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: host}, DNSNames: []string{host}, NotBefore: time.Now().Add(-time.Hour),
 		NotAfter: time.Now().Add(30 * 24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
 	if err != nil {
-		return tls.Certificate{}, err
+		return err
 	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+	kd, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kd}), 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(chainFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
 }

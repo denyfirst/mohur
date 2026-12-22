@@ -365,7 +365,9 @@ func (s *Service) State() State {
 }
 
 // CheckNow checks, unless a check finished less than MinInterval ago, in
-// which case it returns what that one found. Two at once wait for one.
+// which case it returns what that one found. Two at once wait for one. A
+// check that lies after now was made before the clock went back, so it does
+// not count (C96).
 func (s *Service) CheckNow(ctx context.Context) State {
 	s.checking.Lock()
 	defer s.checking.Unlock()
@@ -374,7 +376,8 @@ func (s *Service) CheckNow(ctx context.Context) State {
 		min = time.Minute
 	}
 	s.mu.Lock()
-	recent := s.state.CheckedAt != 0 && s.now().Sub(time.Unix(s.state.CheckedAt, 0)) < min
+	ago := s.now().Sub(time.Unix(s.state.CheckedAt, 0))
+	recent := s.state.CheckedAt != 0 && ago >= 0 && ago < min
 	s.mu.Unlock()
 	if !recent {
 		r, err := s.Checker.Latest(ctx)

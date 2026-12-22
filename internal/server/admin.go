@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/net/publicsuffix"
 
+	"github.com/denyfirst/mohur/internal/certs"
 	"github.com/denyfirst/mohur/internal/discover"
 	"github.com/denyfirst/mohur/internal/proto"
 	"github.com/denyfirst/mohur/internal/qrcode"
@@ -159,6 +160,10 @@ func (s *Server) adminState(w http.ResponseWriter, r *http.Request) {
 		out["waitingPartners"] = s.waitingPartners()
 		if v := s.newerRelease(); v != "" {
 			out["newerRelease"] = v
+		}
+		// Only what needs the admin: the overview and the rail show it (C88).
+		if c := s.certificate(); c != nil && c.Attention != certs.Fine {
+			out["certificate"] = c
 		}
 		if o, _, ok := s.org(); ok {
 			out["org"] = stateOrg{Name: o.Name, Domain: o.Domain, Server: o.Server, Key: proto.B64(o.Pub),

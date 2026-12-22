@@ -17,12 +17,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/denyfirst/mohur/internal/autotls"
 	"github.com/denyfirst/mohur/internal/backups"
+	"github.com/denyfirst/mohur/internal/certs"
 	"github.com/denyfirst/mohur/internal/discover"
 	"github.com/denyfirst/mohur/internal/server"
 	"github.com/denyfirst/mohur/internal/store"
@@ -106,11 +106,12 @@ func run() error {
 		}
 	}
 
-	tlsConfig, renew, err := serverTLS(*autoCert, *certFile, *certKeyFile, st, log)
+	tlsConfig, cert, err := serverTLS(*autoCert, *certFile, *certKeyFile, st, log)
 	if err != nil {
 		return err
 	}
 	srv := server.New(st, disc, log)
+	srv.SetCertificate(cert)
 	// Update checks ask GitHub only when an admin presses Check now, or daily
 	// once an admin turns that on.
 	upd := &updates.Service{Checker: &updates.Checker{}, Settings: st, Running: version}
@@ -125,20 +126,24 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	tasks := []func(context.Context){srv.Run, upd.Run, bak.Run}
-	if renew != nil {
-		tasks = append(tasks, renew)
-	}
 	log.Info("mohurd listening", "addr", *listen, "version", version)
-	err = serve(ctx, hs, server.LimitConnections(ln, log), srv, tasks...)
+	err = serve(ctx, hs, server.LimitConnections(ln, log), srv, srv.Run, upd.Run, bak.Run, cert.Run)
 	log.Info("mohurd stopped")
 	return err
 }
 
+// certificate is where the server's certificate comes from. Run looks after
+// it while the server runs, and State says how it stands.
+type certificate interface {
+	server.Certificate
+	TLSConfig() *tls.Config
+	Run(context.Context)
+}
+
 // serverTLS chooses where the certificate comes from: Let's Encrypt, asked by
 // mohurd itself and kept renewed, or files the operator keeps renewed.
-// Exactly one is given. renew, when not nil, runs while the server does.
-func serverTLS(auto, certFile, keyFile string, st *store.Store, log *slog.Logger) (_ *tls.Config, renew func(context.Context), _ error) {
+// Exactly one is given.
+func serverTLS(auto, certFile, keyFile string, st *store.Store, log *slog.Logger) (*tls.Config, certificate, error) {
 	switch {
 	case auto != "" && (certFile != "" || keyFile != ""):
 		return nil, nil, errors.New("give -auto-cert, or -cert and -cert-key, not both")
@@ -147,15 +152,15 @@ func serverTLS(auto, certFile, keyFile string, st *store.Store, log *slog.Logger
 		if err != nil {
 			return nil, nil, fmt.Errorf("-auto-cert: %w", err)
 		}
-		return m.TLSConfig(), m.Run, nil
+		return m.TLSConfig(), m, nil
 	case certFile == "" || keyFile == "":
 		return nil, nil, errors.New("give -auto-cert NAME, or -cert and -cert-key")
 	}
-	certs := &certReloader{certFile: certFile, keyFile: keyFile}
-	if _, err := certs.get(); err != nil {
+	f, err := certs.OpenFiles(certFile, keyFile, log)
+	if err != nil {
 		return nil, nil, fmt.Errorf("TLS certificate: %w", err)
 	}
-	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return certs.get() }}, nil, nil
+	return f.TLSConfig(), f, nil
 }
 
 // announceSetup makes a new setup code and says where it is. The code itself
@@ -167,45 +172,6 @@ func announceSetup(w io.Writer, st *store.Store) error {
 	}
 	_, err := fmt.Fprintf(w, "\nMohur is not set up yet. Open this server in a browser and enter the one-time setup code. It works once, for 24 hours, then a new one takes its place; only root can read it:\n\n    sudo cat %s\n\n", st.SetupCodePath())
 	return err
-}
-
-// certReloader reads the certificate again when its file changes, so a
-// renewed certificate (from Rootwell, certbot or anything else) is used
-// without a restart.
-type certReloader struct {
-	certFile, keyFile string
-	mu                sync.Mutex
-	cert              *tls.Certificate
-	modTime           time.Time
-	checked           time.Time
-}
-
-func (c *certReloader) get() (*tls.Certificate, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.cert != nil && time.Since(c.checked) < time.Minute {
-		return c.cert, nil
-	}
-	c.checked = time.Now()
-	info, err := os.Stat(c.certFile)
-	if err != nil {
-		if c.cert != nil {
-			return c.cert, nil
-		}
-		return nil, err
-	}
-	if c.cert != nil && info.ModTime().Equal(c.modTime) {
-		return c.cert, nil
-	}
-	cert, err := tls.LoadX509KeyPair(c.certFile, c.keyFile)
-	if err != nil {
-		if c.cert != nil {
-			return c.cert, nil
-		}
-		return nil, err
-	}
-	c.cert, c.modTime = &cert, info.ModTime()
-	return c.cert, nil
 }
 
 // resetAdmin prints a one-time code that lets the admin set a new password
