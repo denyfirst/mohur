@@ -95,7 +95,7 @@ release; cp "${build}/BUILD" "${rel}/BUILD"; relist; sign
 expect refused "a BUILD that no workflow wrote"
 
 for field in tag commit toolchain buildscript; do
-	release; { sed "s/^${field} ./${field} 0/" "${build}/BUILD" && runner; } >"${rel}/BUILD"; relist; sign
+	release; { sed "/^${field} /y/0123456789/1234567890/" "${build}/BUILD" && runner; } >"${rel}/BUILD"; relist; sign
 	expect refused "a BUILD with another ${field}"
 done
 
