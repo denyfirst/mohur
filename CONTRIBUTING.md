@@ -59,9 +59,16 @@ real change happened. Prefer removing a feature to adding a step.
   write it.
 - Open a pull request with the template's sections: what was wrong, what
   changes, how it was checked, limits and recovery.
-- Merge commits only, once every check on the head is green. Never squash,
-  rebase, force-push, auto-merge or use an admin bypass. A check that is red on
-  `main` too is fixed on `main` first.
+- Merge commits only, once every check on the head is there and green: one that
+  never started shows no red. Merge the commit whose checks you read, with
+  `gh pr merge N --merge --match-head-commit SHA`, and read `MERGED` back
+  before a branch goes. Never squash, rebase, force-push, auto-merge or use an
+  admin bypass. A check that is red on `main` too is fixed on `main` first.
+- A red check is a finding, not a reason to run it again until it is green. A
+  new test that talks over a network or waits for something runs many times
+  before it is pushed: `go test -run '^TestName$' -count=10 -cpu 1,2,4`.
+- A job in CI that is split or renamed keeps its required name: a last job of
+  that name, with `if: always()`, fails unless every part ended in `success`.
 - Releases follow [docs/RELEASING.md](docs/RELEASING.md). Only a maintainer
   creates a release tag, runs `release.ps1` or uses the release key.
 

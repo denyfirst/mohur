@@ -100,10 +100,10 @@ used stays used: the next dry run takes the next free number in every line.
 git checkout main
 git pull
 git tag -s v0.1.0-rc1 -m "Dry run of the release procedure. Not a release."
-if ("$(git remote get-url --push origin)" -notmatch '^\S*[:/]denyfirst/mohur(\.git)?$') {
+if ("$(git remote get-url --push --all origin)" -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)denyfirst/mohur(\.git)?$') {
 Write-Host "STOP: this is not mohur's repository; nothing was pushed. Take the tag away here: git tag -d v0.1.0-rc1"
-} elseif ("$(git rev-parse 'v0.1.0-rc1^{commit}')" -cne "$(git rev-parse main)") {
-Write-Host 'STOP: v0.1.0-rc1 is not on the commit main is on; nothing was pushed'
+} elseif ("$(git ls-remote origin refs/heads/main)" -cne "$(git rev-parse 'v0.1.0-rc1^{commit}')`trefs/heads/main") {
+Write-Host "STOP: v0.1.0-rc1 is not on the commit GitHub's main is on; nothing was pushed. Take the tag away here: git tag -d v0.1.0-rc1"
 } else { git push origin v0.1.0-rc1 }
 do { Start-Sleep 5; $id = gh run list --workflow=build-release.yml --limit 1 --branch v0.1.0-rc1 --json databaseId --jq '.[].databaseId' } until ($id)
 gh run watch $id
@@ -143,23 +143,26 @@ gh pr list --state open --limit 1000 --json number,title,isCrossRepository --jq 
 git log --oneline -1              # the commit this will release
 git tag -s v0.1.0 -m "Mohur v0.1.0"
 
-# Pushed only from this repository, and only on the commit just read: a pushed
-# tag stays for ever, and one meant for another product once went where the
-# window happened to be open.
-if ("$(git remote get-url --push origin)" -notmatch '^\S*[:/]denyfirst/mohur(\.git)?$') {
+# Pushed only to this repository, and only on the commit GitHub's main is on:
+# a pushed tag stays for ever, one meant for another product once went where
+# the window happened to be open, and a commit made on the main here by
+# mistake is on no branch of GitHub, which git pull does not say.
+if ("$(git remote get-url --push --all origin)" -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)denyfirst/mohur(\.git)?$') {
 Write-Host "STOP: this is not mohur's repository; nothing was pushed. Take the tag away here: git tag -d v0.1.0"
-} elseif ("$(git rev-parse 'v0.1.0^{commit}')" -cne "$(git rev-parse main)") {
-Write-Host 'STOP: v0.1.0 is not on the commit main is on; nothing was pushed'
+} elseif ("$(git ls-remote origin refs/heads/main)" -cne "$(git rev-parse 'v0.1.0^{commit}')`trefs/heads/main") {
+Write-Host "STOP: v0.1.0 is not on the commit GitHub's main is on; nothing was pushed. Take the tag away here: git tag -d v0.1.0"
 } else { git push origin v0.1.0 }
 do { Start-Sleep 5; $id = gh run list --workflow=build-release.yml --limit 1 --branch v0.1.0 --json databaseId --jq '.[].databaseId' } until ($id)
 gh run watch $id
 ```
 
-After a `STOP`, end the wait for a build with Ctrl+C. CI runs the statement
-that pushes the tag from this repository and from others
-(`scripts/release-push-test.ps1`). Keep the quotes around `"$(...)"` in it:
+After a `STOP`, end the wait for a build with Ctrl+C. The statement names
+GitHub, reads every address a push would go to, and asks GitHub, not the
+`main` here, which commit `main` is on. It guards against a mistake, not
+against an attacker. CI runs it from this repository and from others
+(`scripts/release-push-test.sh`). Keep the quotes around `"$(...)"` in it:
 without them a folder with no address gives PowerShell nothing to compare, and
-the push goes on.
+the push goes on. The `` `t `` in it is the tab that `git ls-remote` prints.
 
 The run can wait in GitHub's queue for several minutes, with one job listed and
 no steps. That is no error: do not push the tag again, and do not cancel it.
@@ -300,7 +303,13 @@ No one of these is enough alone.
   test", "Static and vulnerability analysis", "Release build on Linux", "Same
   release bytes on Windows", "Install on Linux", "Install on Linux arm64" and
   "CodeQL". A new job in CI is added here and there: one that is not required
-  can fail and be merged all the same.
+  can fail and be merged all the same. Each names who reports it, GitHub
+  Actions, and code scanning for "CodeQL": with any source, whoever can write
+  here could report a check as passed.
+- **Actions:** only selected ones may run, each pinned to a full commit; there
+  are none here. The workflow token reads by default and cannot approve a pull
+  request, and a workflow from an outside contributor's fork waits for
+  approval. Secret scanning and push protection are on.
 - **Tags cannot be deleted or moved,** by anyone: the ruleset "Immutable
   release tags" covers `refs/tags/v*` and has no bypass. Otherwise a signature
   over a tag says nothing about what was released.

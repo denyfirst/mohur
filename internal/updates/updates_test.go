@@ -128,6 +128,7 @@ func TestALatestReleaseIsReadOnlyWhenItsListVerifies(t *testing.T) {
 		{"a signature for another namespace", sums, sshsigtest.Sign(priv, "git", sums), ErrNotVerified},
 		{"no signature", sums, nil, ErrUnreachable},
 		{"two versions in one list", sumsFor(map[string][]byte{"mohurd_v0.2.0_linux_amd64": {1}, "mohurd_v0.3.0_linux_arm64": {2}}), nil, ErrUnreadable},
+		{"a release candidate", sumsFor(map[string][]byte{"mohurd_v0.2.1-rc1_linux_amd64": {1}, "install.sh": {1}}), nil, ErrUnreadable},
 		{"no mohurd build", sumsFor(map[string][]byte{"install.sh": {1}}), nil, ErrUnreadable},
 		{"a version name too long", sumsFor(map[string][]byte{"mohurd_v12345.0.0_linux_amd64": {1}}), nil, ErrUnreadable},
 		{"a malformed line", []byte("abc  mohurd_v0.2.0_linux_amd64\n"), nil, ErrUnreadable},
@@ -225,6 +226,7 @@ func TestEveryPlaceNamesTheSamePurpose(t *testing.T) {
 		{"scripts/release.ps1", `(?m)^\$Namespace = '([^']*)'`, 1},
 		{"scripts/release-verify.sh", `-I releases@denyfirst\.dev -n (\S+)`, 1},
 		{"docs/INSTALL.md", `-n (\S+) -s SHA256SUMS`, 1},
+		{"docs/INSTALL.md", `echo 'releases@denyfirst\.dev namespaces="([^"]*)" ssh-ed25519 `, 1},
 		{"docs/INSTALL.md", `Good "([^"]*)" signature`, 1},
 		{"docs/RELEASING.md", `Good "([^"]*)" signature`, 1},
 	} {

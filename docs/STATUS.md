@@ -656,10 +656,12 @@
   there, in Windows PowerShell: it publishes the signed draft, and stops when
   a file or the signature was replaced, a file was added, removed or changed
   places, or the notes or the signature did not arrive. The statements that
-  push a tag are run as they stand there too, a line at a time: they push from
-  this repository, and push nothing from another product's or a fork, to
-  another address that only a push takes, from a folder with no address, or
-  when the tag is not there or not on the commit `main` is on.
+  push a tag are run as they stand there too, a line at a time, with folders in
+  GitHub's place: they push from this repository, and push nothing from
+  another product's or a fork, to another host or a folder, to another address
+  that only a push takes, alone or beside ours, from a folder with no address,
+  where GitHub does not answer, or when the tag is not there or not on the
+  commit GitHub's `main` is on, whatever the `main` here holds.
   Backups: a copy is made only after setup and then once a day, while the
   server keeps working, and a copy named after now, from a clock once ahead,
   does not stop them; it checks out only with its own instance key; it
@@ -756,8 +758,8 @@
   pull request, 16 of what a build waits for, 4 of the publish block, and 3
   more of what `release.ps1` asks before it signs. So were 22 checks of what
   a build takes from its machine and says in `BUILD`, 11 more of what
-  `release.ps1` signs, 6 of the release check, 9 of the install lines, 8 of
-  the statements that push a tag, and 17 of what a release is signed for.
+  `release.ps1` signs, 6 of the release check, 9 of the install lines, 14 of
+  the statements that push a tag, and 19 of what a release is signed for.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
   A sabotage that no longer builds is not counted. The 5 domain-name checks

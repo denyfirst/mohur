@@ -201,7 +201,7 @@ jobs:
           pwsh -NoProfile -File scripts/release-ready-test.ps1
 
       - name: Check that a release tag is pushed only from this repository
-        run: pwsh -NoProfile -File scripts/release-push-test.ps1
+        run: sh scripts/release-push-test.sh
 
       - name: Check that release.ps1 signs only a draft that is what the tag builds
         run: pwsh -NoProfile -File scripts/release-sign-test.ps1
@@ -250,10 +250,14 @@ jobs:
           echo "Windows and Linux built the same bytes."
 
       # Windows PowerShell, where the maintainer tags, signs and publishes.
-      - name: Check that a tag goes only here, only its own bytes are signed, and only what was signed is published
+      - name: Check that a release tag is pushed only from this repository
+        shell: bash
+        run: sh scripts/release-push-test.sh
+
+      - name: Check that only the tag's own bytes are signed, and only what was signed is published
         shell: powershell
         run: |
-          foreach ($test in 'signed-test', 'release-push-test', 'release-sign-test', 'release-publish-test') {
+          foreach ($test in 'signed-test', 'release-sign-test', 'release-publish-test') {
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts/$test.ps1"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

@@ -23,7 +23,10 @@ function Invoke-Build([string]$name, [hashtable]$set, [string]$workflow = '') {
   $before = Get-Shell
   $more = @{}; if ($workflow) { $more.Workflow = $workflow }
   try {
-    & (Join-Path $PSScriptRoot 'release-build.ps1') -Version v0.0.0 -DryRun @more *> "$tmp/log"
+    # What go writes to stderr stays on the screen. Sent to the log, its first
+    # line would be an error to Windows PowerShell and stop the build, and a
+    # machine without the modules says there that it downloads them.
+    & (Join-Path $PSScriptRoot 'release-build.ps1') -Version v0.0.0 -DryRun @more 6>&1 > "$tmp/log"
     $left = @(Compare-Object $before (Get-Shell) -CaseSensitive | Where-Object { $_.SideIndicator -eq '=>' } | ForEach-Object { $_.InputObject })
     $gone = @(Compare-Object $before (Get-Shell) -CaseSensitive | Where-Object { $_.SideIndicator -eq '<=' } | ForEach-Object { $_.InputObject })
     if ($left.Count -or $gone.Count) { return "it left the shell with $($left -join ', ') and without $($gone -join ', ')" }

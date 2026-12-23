@@ -55,9 +55,10 @@ awk '/^<!-- scripts\/install-lines-test\.sh runs these lines/ { m = 1; next }
 once() {
 	[ "$(grep -cF -- "$1" "${tmp}/lines")" = 1 ] || fail "INSTALL.md's lines do not hold this once: $1"
 }
-key=$(awk '$1 == "releases@denyfirst.dev" { print $3, $4 }' "${root}/.allowed_signers")
+trusted=$(awk '$1 == "releases@denyfirst.dev" { print $2, $3, $4 }' "${root}/.allowed_signers")
+key=${trusted#* }
 [ -n "${key}" ] || fail '.allowed_signers holds no release key'
-once "echo 'releases@denyfirst.dev ${key}' > allowed_signers"
+once "echo 'releases@denyfirst.dev ${trusted}' > allowed_signers"
 once 'V=vX.Y.Z'
 once 'SERVER=mohur.example.com'
 once 'https://github.com/denyfirst/mohur/releases/download/${V}/'
