@@ -428,7 +428,7 @@ func TestAnOlderSendersLargeBodiesAreReadAFewAtATime(t *testing.T) {
 // A partner whose connection ended is told so over the hash it named, its
 // body unread.
 func TestAnEndedPartnerIsToldBeforeItsBodyIsRead(t *testing.T) {
-	alpha, beta, aylin, kamran, _ := endedLab(t)
+	alpha, beta, aylin, kamran, _ := heldLab(t)
 	endQuietly(t, beta, alpha)
 	for _, p := range []struct{ method, path string }{
 		{"POST", "/fed/v1/deliver"},

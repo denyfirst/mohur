@@ -61,7 +61,10 @@ func partnersLab(t *testing.T, domains ...string) (l *lab, alpha *org, partners 
 }
 
 // quiet waits until the orgs have sent the change notices they owe each
-// other and read each other again for them.
+// other and read each other again for them. Without it a notice may arrive at
+// any point of what a test does next: it says that its sender runs this
+// version, it fills a list the test has just emptied, a Refresh joins the
+// older read it began, and a side whose connection has just ended is told so.
 func quiet(t *testing.T, orgs ...*org) {
 	t.Helper()
 	for _, o := range orgs {
@@ -346,11 +349,11 @@ func TestAPartnerIsReadAgainAtOnceWhenItsConnectionChanges(t *testing.T) {
 		settle(t, alpha.srv)
 		return p.dirHits.Load() > n
 	}
+	// p chooses no one: its notice of that would have Alpha read it anyway.
 	again := func(p *org) {
 		t.Helper()
 		connect(t, alpha, p)
 		alpha.access(p.domain, []string{"aylin"}, 200)
-		p.access(alpha.domain, []string{"kamran"}, 200)
 	}
 
 	// A notice reads beta itself, at once.

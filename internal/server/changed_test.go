@@ -113,8 +113,9 @@ func TestChangeNoticesThatKeepComingReadAndWakeAtMostTwice(t *testing.T) {
 	most := 2 + int64(time.Since(began)/gap)
 	settle(t, alpha.srv)
 	reads, wakes := beta.dirHits.Load()-hits, alpha.srv.directoryVersion()-version
-	if reads < 1 || reads > most || wakes < 1 || wakes > most {
-		t.Fatalf("ten notices gave %d reads and %d wakes, at most %d", reads, wakes, most)
+	// A notice that comes while a read runs has it run again, twice at most.
+	if reads < 1 || reads > 3*most || wakes < 1 || wakes > most {
+		t.Fatalf("ten notices gave %d reads and %d wakes, at most %d and %d", reads, wakes, 3*most, most)
 	}
 }
 
@@ -162,21 +163,26 @@ func TestAnAnswerFromBeforeAChangeIsNotKept(t *testing.T) {
 func TestAPartnerRemovedBeforeItsRefreshIsNotRead(t *testing.T) {
 	_, alpha, partners, aylin, _, _ := partnersLab(t, "beta.e2e.test")
 	beta := partners[0]
-	alpha.srv.setChangedGap(500 * time.Millisecond)
 	within(t, aylin, false, testDirWait+time.Second)
 	settle(t, alpha.srv)
-	for range 2 {
+	notice := func() {
+		t.Helper()
 		if s := fedRaw(t, beta, alpha, "POST", "/fed/v1/changed", []byte("{}"), nil); s != 200 {
 			t.Fatalf("change notice: %d", s)
 		}
 	}
-	eventually(t, func() bool {
-		alpha.srv.mu.Lock()
-		defer alpha.srv.mu.Unlock()
-		r := alpha.srv.refreshes[beta.domain]
-		return r != nil && r.running && !r.began.IsZero() && beta.dirHits.Load() > 0
-	}, "the first refresh did not begin")
+	// The first refresh runs at once and ends.
+	alpha.srv.setChangedGap(0)
 	hits := beta.dirHits.Load()
+	notice()
+	settle(t, alpha.srv)
+	if beta.dirHits.Load() == hits {
+		t.Fatal("Beta was not read after its notice")
+	}
+	// The next waits for longer than the removal takes.
+	alpha.srv.setChangedGap(2 * time.Second)
+	hits = beta.dirHits.Load()
+	notice()
 	alpha.adminCall("partners/remove", map[string]any{"domain": beta.domain, "state": "connected"}, nil, 200)
 	version := alpha.srv.directoryVersion()
 	settle(t, alpha.srv)

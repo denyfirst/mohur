@@ -192,6 +192,7 @@ func TestAddingAComputerWithACode(t *testing.T) {
 	connect(t, alpha, beta)
 	alpha.access("beta.e2e.test", []string{"aylin"}, 200)
 	beta.access("alpha.e2e.test", []string{"kamran"}, 200)
+	quiet(t, alpha, beta)
 
 	code, link := aylin.showCode(200)
 	if !strings.HasPrefix(code, "alpha.e2e.test/") || link == "" {
@@ -464,6 +465,7 @@ func TestRemovingADevice(t *testing.T) {
 	connect(t, alpha, beta)
 	alpha.access("beta.e2e.test", []string{"aylin"}, 200)
 	beta.access("alpha.e2e.test", []string{"kamran"}, 200)
+	quiet(t, alpha, beta)
 	body := randomB64(64, 0)
 	nigar.sendAll(200, envTo(aylin, body), envTo(laptop, body), envTo(desk, body))
 	if got := deviceIDs(kamran.freshContact(aylin.address)); !sameIDs(got, aylin.id, laptop.id, desk.id) {

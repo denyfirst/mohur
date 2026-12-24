@@ -36,16 +36,6 @@ func fedAnswer(t *testing.T, o, target *org, method, path string, body []byte, m
 	return resp.StatusCode, resp.Header.Get(hConnection) == connectionNone && resp.Header.Get(hFed) == fedVersion
 }
 
-// endedLab is heldLab once the change notices its setup sent have ended:
-// one arriving after a test ends a side would be answered that there is no
-// connection, and end the other side too.
-func endedLab(t *testing.T) (alpha, beta *org, aylin, kamran *device, clock *testClock) {
-	t.Helper()
-	alpha, beta, aylin, kamran, clock = heldLab(t)
-	quiet(t, alpha, beta)
-	return alpha, beta, aylin, kamran, clock
-}
-
 // endQuietly ends o's side of its connection with partner without telling
 // it, as a removal before notices were sent again, or one given up, did.
 func endQuietly(t *testing.T, o, partner *org) {
@@ -56,7 +46,7 @@ func endQuietly(t *testing.T, o, partner *org) {
 }
 
 func TestAPartnerThatEndedTheConnectionSaysSoOnEveryPath(t *testing.T) {
-	alpha, beta, aylin, kamran, _ := endedLab(t)
+	alpha, beta, aylin, kamran, _ := heldLab(t)
 	endQuietly(t, beta, alpha)
 	id := randomID()
 	for _, p := range []struct{ method, path string }{
@@ -79,7 +69,7 @@ func TestAPartnerThatEndedTheConnectionSaysSoOnEveryPath(t *testing.T) {
 }
 
 func TestNoOneElseLearnsThatAConnectionEnded(t *testing.T) {
-	alpha, beta, _, _, _ := endedLab(t)
+	alpha, beta, _, _, _ := heldLab(t)
 	gamma := alpha.lab.start("gamma.e2e.test")
 	endQuietly(t, beta, alpha)
 	// An organization beta never knew.
@@ -116,7 +106,7 @@ func TestNoOneElseLearnsThatAConnectionEnded(t *testing.T) {
 }
 
 func TestMailForAPartnerThatEndedTheConnectionIsNotHeld(t *testing.T) {
-	alpha, beta, aylin, kamran, _ := endedLab(t)
+	alpha, beta, aylin, kamran, _ := heldLab(t)
 	endQuietly(t, beta, alpha)
 	status, msg := aylin.raw("POST", "/api/v1/send", map[string]any{"envelopes": []map[string]any{{"to": kamran.address, "toDevice": kamran.id, "type": 2, "body": randomB64(64, 0)}}})
 	if status != http.StatusForbidden || msg != "Your organization is not connected with "+heldPartner+"." {
@@ -131,7 +121,7 @@ func TestMailForAPartnerThatEndedTheConnectionIsNotHeld(t *testing.T) {
 }
 
 func TestAFileForAPartnerThatEndedTheConnectionIsNotHeld(t *testing.T) {
-	alpha, beta, aylin, kamran, _ := endedLab(t)
+	alpha, beta, aylin, kamran, _ := heldLab(t)
 	id := aylin.upload(kamran.address, []byte(randomB64(256, 0)))
 	endQuietly(t, beta, alpha)
 	status, msg := aylin.raw("POST", "/api/v1/send", map[string]any{"envelopes": []map[string]any{{"to": kamran.address, "toDevice": kamran.id, "type": 2, "body": randomB64(64, 0), "blobs": []string{id}}}})
@@ -144,7 +134,7 @@ func TestAFileForAPartnerThatEndedTheConnectionIsNotHeld(t *testing.T) {
 }
 
 func TestKeysFromAPartnerThatEndedTheConnectionAreNotAwaited(t *testing.T) {
-	alpha, beta, aylin, kamran, _ := endedLab(t)
+	alpha, beta, aylin, kamran, _ := heldLab(t)
 	endQuietly(t, beta, alpha)
 	status, msg := aylin.raw("GET", "/api/v1/keys?address="+kamran.address, nil)
 	if status != http.StatusForbidden || msg != "Your organization is not connected with "+heldPartner+"." {
@@ -156,7 +146,7 @@ func TestKeysFromAPartnerThatEndedTheConnectionAreNotAwaited(t *testing.T) {
 }
 
 func TestHeldMailForAPartnerThatEndedTheConnectionGoesWithIt(t *testing.T) {
-	alpha, beta, aylin, kamran, clock := endedLab(t)
+	alpha, beta, aylin, kamran, clock := heldLab(t)
 	beta.gate.Store(gateFedCut)
 	aylin.say(kamran, randomB64(64, 0), 200)
 	if got := heldBodies(t, alpha, beta.domain); len(got) != 1 {
@@ -175,7 +165,7 @@ func TestHeldMailForAPartnerThatEndedTheConnectionGoesWithIt(t *testing.T) {
 }
 
 func TestAPartnersAnswerEndsOnlyTheConnectionItWasFor(t *testing.T) {
-	alpha, beta, _, _, _ := endedLab(t)
+	alpha, beta, _, _, _ := heldLab(t)
 	c, err := alpha.st.Connection(beta.domain)
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +213,7 @@ func TestAcceptingAWithdrawnRequestSaysSo(t *testing.T) {
 }
 
 func TestAnOwedNoticeIsSettledWhenThePartnerHasNoConnection(t *testing.T) {
-	alpha, beta, _, _, _ := endedLab(t)
+	alpha, beta, _, _, _ := heldLab(t)
 	beta.gate.Store(gateFedCut)
 	alpha.partners("partners/remove", beta.domain, http.StatusOK)
 	if got := owes(t, alpha); got[beta.domain] != store.OweDisconnect {

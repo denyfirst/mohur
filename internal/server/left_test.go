@@ -128,6 +128,7 @@ func TestSomeoneWhoLeavesIsShownAsLeftOnlyToThoseWhoKnewThem(t *testing.T) {
 	alpha.access("gamma.e2e.test", []string{"murad"}, 200)
 	beta.access("alpha.e2e.test", []string{"kamran"}, 200)
 	gamma.access("alpha.e2e.test", []string{"leyla"}, 200)
+	quiet(t, alpha, beta, gamma)
 
 	// Before: files both ways, and Kamran knows Aylin.
 	kamran.send(aylin, 200)
@@ -151,6 +152,7 @@ func TestSomeoneWhoLeavesIsShownAsLeftOnlyToThoseWhoKnewThem(t *testing.T) {
 		t.Fatal("withdrawing an invite was recorded as leaving")
 	}
 	alpha.adminCall("people/remove", map[string]any{"username": "nobody", "erase": false}, nil, 400)
+	quiet(t, alpha, beta, gamma)
 
 	// Her device is told, once it proves its key; nothing else learns it.
 	if code, _ := aylin.raw("GET", "/api/v1/contacts", nil); code != 401 {
