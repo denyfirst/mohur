@@ -15,7 +15,7 @@
     "@signalapp/libsignal-client": "0.108.5"
   },
   "devDependencies": {
-    "electron": "45.4.1"
+    "electron": "45.8.2"
   },
   "overrides": {
     "@signalapp/types": {
