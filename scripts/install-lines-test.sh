@@ -11,7 +11,9 @@
 #     the lines are pasted again from inside their folder. A changed
 #     file, another key, another release's list, no signature or a missing
 #     file makes the lines print STOP and remove the download, so root is
-#     handed nothing to install.
+#     handed nothing to install. So does denyfirst's key when it signed for
+#     something else, another product's list, and a list that names a file
+#     twice, not at all, or only inside a longer name.
 #   sh scripts/install-lines-test.sh --install <build dir> <server> [options]
 #     Only a good release, installed for real with sudo, with the options added
 #     to the last line. The install lab runs it.
@@ -53,13 +55,17 @@ awk '/^<!-- scripts\/install-lines-test\.sh runs these lines/ { m = 1; next }
 once() {
 	[ "$(grep -cF -- "$1" "${tmp}/lines")" = 1 ] || fail "INSTALL.md's lines do not hold this once: $1"
 }
-key=$(awk '$1 == "releases@denyfirst.dev" { print $3, $4 }' "${root}/.allowed_signers")
+trusted=$(awk '$1 == "releases@denyfirst.dev" { print $2, $3, $4 }' "${root}/.allowed_signers")
+key=${trusted#* }
 [ -n "${key}" ] || fail '.allowed_signers holds no release key'
-once "echo 'releases@denyfirst.dev ${key}' > allowed_signers"
+once "echo 'releases@denyfirst.dev ${trusted}' > allowed_signers"
 once 'V=vX.Y.Z'
 once 'SERVER=mohur.example.com'
 once 'https://github.com/denyfirst/mohur/releases/download/${V}/'
 once 'sudo sh install.sh '
+# A name with a pattern in it may match nothing, which stops the command in
+# some shells before it removes anything.
+! grep -q 'rm -[a-z]* [^;]*[*?]' "${tmp}/lines" || fail "INSTALL.md's lines remove files by a pattern"
 
 # The same lines, with this build's version, the release served from here and
 # the throwaway key. Nothing else in them changes.
@@ -90,7 +96,7 @@ release() {
 }
 sign() {
 	rm -f "${rel}/SHA256SUMS.sig"
-	ssh-keygen -q -Y sign -f "${1:-${tmp}/key}" -n file "${rel}/SHA256SUMS" 2>/dev/null
+	ssh-keygen -q -Y sign -f "${1:-${tmp}/key}" -n "${2:-file}" "${rel}/SHA256SUMS" 2>/dev/null
 }
 
 if [ "${install}" = yes ]; then
@@ -225,12 +231,25 @@ stops 'a list signed by another key'
 release
 stops 'no signature'
 
+for purpose in git porch-release@denyfirst.dev; do
+	release
+	sign "${tmp}/key" "${purpose}"
+	stops "a list that denyfirst's key signed for ${purpose}"
+done
+
 # Another release's genuinely signed list, served as this one's: the program
 # downloaded under this version's name is not on it.
 release
 sed "s/_${version}_/_v9.9.9_/" "${build}/SHA256SUMS" >"${rel}/SHA256SUMS"
 sign
 stops "another release's list"
+
+# Another product's list, signed by the same key: its own names, and one file
+# that both have.
+release
+{ grep '  install\.sh$' "${build}/SHA256SUMS"; sed -n "s/  ${binary}\$/  porchd_${version}_linux_${arch}/p" "${build}/SHA256SUMS"; } >"${rel}/SHA256SUMS"
+sign
+stops "another product's list"
 
 release
 sign
@@ -257,6 +276,40 @@ release
 sign
 printf 'x' >>"${rel}/${binary}"
 stops "a list for another program with this version in its name"
+
+# Each list below is genuinely signed and says something else than one line of
+# its own for each file. The hashes are right, so only the look at the list
+# itself can stop them, but where the file that was left out is changed too.
+# Each list goes to a file and not through a pipe, which would run listed in a
+# shell of its own and lose what it found.
+listed() { # $1 what; the list is in ${tmp}/list
+	release
+	cp "${tmp}/list" "${rel}/SHA256SUMS"
+	sign
+	stops "$1"
+}
+sums=$(cat "${build}/SHA256SUMS")
+one() { printf '%s\n' "${sums}" | grep "  $1\$"; }
+for f in install.sh "${binary}"; do
+	{ printf '%s\n' "${sums}"; one "${f}"; } >"${tmp}/list"
+	listed "a list that names ${f} twice"
+	printf '%s\n' "${sums}" | grep -v "  ${f}\$" >"${tmp}/list"
+	listed "a list without ${f}"
+	printf '%s\n' "${sums}" | sed "s/  ${f}\$/  old-${f}/" >"${tmp}/list"
+	listed "a list with ${f} only inside a longer name"
+	printf '%s\n' "${sums}" | sed "s/  ${f}\$/  ${f}.old/" >"${tmp}/list"
+	listed "a list with ${f} only at the start of a name"
+	printf '%s\n' "${sums}" | sed "s/  ${f}\$/   ${f}/" >"${tmp}/list"
+	listed "a list with one space more before ${f}"
+	printf '%s\n' "${sums}" | sed "s/\(.*  \)${f}\$/x\1${f}/" >"${tmp}/list"
+	listed "a list with one character more before ${f}'s hash"
+done
+printf '%s\n' "${sums}" | sed "s/_v\([0-9]*\)\./_v\1x/" >"${tmp}/list"
+listed "a list for a version with other characters for its dots"
+printf '%s\n' "${sums}" | sed 's/$/\r/' >"${tmp}/list"
+listed 'a list with carriage returns'
+printf '' >"${tmp}/list"
+listed 'an empty list'
 
 [ "${failed}" -eq 0 ] || fail 'the lines did something wrong'
 echo 'The install lines did the right thing in every case.'

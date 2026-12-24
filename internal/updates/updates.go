@@ -8,10 +8,11 @@
 // SHA256SUMS.sig, and checks the signature with denyfirst's release key,
 // which is compiled into this binary (the key in .allowed_signers; a test
 // holds the two equal). Only once the list verifies does it read the version
-// from the file names on it. The request carries no cookie, no version and
-// nothing about this server or its people. GitHub sees the server's address
-// and that it asked, which is why the daily check is off until an admin turns
-// it on, and why the page says so.
+// from the file names on it, and it believes the list only when that version
+// is one signed for that purpose (Namespace). The request carries no cookie, no
+// version and nothing about this server or its people. GitHub sees the
+// server's address and that it asked, which is why the daily check is off
+// until an admin turns it on, and why the page says so.
 //
 // A check never downloads a release and never changes anything. Upgrading is
 // a command the operator runs as root; it checks the same signature and the
@@ -45,6 +46,27 @@ import (
 // releases@denyfirst.dev line in .allowed_signers. Compiled in rather than
 // fetched: a key fetched beside the files it vouches for vouches for nothing.
 const ReleaseKey = "AAAAC3NzaC1lZDI1NTE5AAAAIDD7Ie9zRf76RynH052/Abkv5k2nzosQd2DihyQMixVR"
+
+// ReleaseNamespace is what Mohur's releases are signed for after LastShared.
+// Until then every denyfirst product signs its list for "file", with the same
+// key, so a good signature says only that denyfirst signed some list; this
+// says that the list is Mohur's.
+const ReleaseNamespace = "mohur-release@denyfirst.dev"
+
+// LastShared is the last release that is signed for "file". Every server up to
+// v0.2.0 takes nothing else, so this one still has to be, and it is the first
+// to read what comes after. release.ps1 refuses to sign a release for the
+// other of the two (a test holds the versions equal).
+const LastShared = "v0.3.0"
+
+// Namespace is what release v is signed for. What is no release name gets the
+// stricter of the two.
+func Namespace(v string) string {
+	if release.Is(v) && !Newer(LastShared, v) {
+		return "file"
+	}
+	return ReleaseNamespace
+}
 
 // Releases is where Mohur's releases are published.
 const Releases = "https://github.com/denyfirst/mohur/releases/"
@@ -171,10 +193,28 @@ func (c *Checker) list(ctx context.Context, base string) (Release, error) {
 	if err != nil {
 		return Release{}, err
 	}
-	if sshsig.Verify(key, "file", sums, sig) != nil {
-		return Release{}, ErrNotVerified
+	return verified(key, sums, sig)
+}
+
+// verified reads a list that key signed for one of the two purposes, and then
+// only when it names a release that is signed for that one: a list signed for
+// "file" that names a release after LastShared is refused, so from then on
+// nothing but Mohur's own purpose makes a list a newer Mohur.
+func verified(key sshsig.Key, sums, sig []byte) (Release, error) {
+	for _, namespace := range []string{ReleaseNamespace, "file"} {
+		if sshsig.Verify(key, namespace, sums, sig) != nil {
+			continue
+		}
+		r, err := ReadList(sums)
+		if err != nil {
+			return Release{}, err
+		}
+		if Namespace(r.Version) != namespace {
+			return Release{}, ErrNotVerified
+		}
+		return r, nil
 	}
-	return ReadList(sums)
+	return Release{}, ErrNotVerified
 }
 
 // ReadList reads a verified SHA256SUMS. Every Mohur file on it must name the

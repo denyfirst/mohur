@@ -15,7 +15,7 @@ $arabic = 'v0.1.' + [char]0x0661
 $saved = @{}
 $settings = @{ GIT_CONFIG_NOSYSTEM = '1'; GIT_CONFIG_GLOBAL = "$tmp/gitconfig"
   GIT_AUTHOR_NAME = 'test'; GIT_AUTHOR_EMAIL = 'test@example.invalid'; GIT_COMMITTER_NAME = 'test'; GIT_COMMITTER_EMAIL = 'test@example.invalid' }
-foreach ($k in $settings.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $settings[$k]) }
+foreach ($k in $settings.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $settings[$k] }
 
 function Invoke-Git {
   $was = $ErrorActionPreference
@@ -146,7 +146,7 @@ try {
   if (@(Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'mohur-signers-*').Count) { Write-Host 'WRONG a list of keys was left behind' -ForegroundColor Red; $script:failed++ }
 } finally {
   Pop-Location
-  foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+  foreach ($k in $saved.Keys) { Set-Item "Env:$k" $saved[$k] }
   Remove-Item -Recurse -Force $tmp
 }
 if ($script:failed) { throw "signed.ps1 answered $($script:failed) case(s) wrongly." }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -45,7 +46,7 @@ func (h *releaseHost) publish(priv ed25519.PrivateKey, sigFor []byte, name strin
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.files["/latest/download/SHA256SUMS"] = sums
-	h.files["/latest/download/SHA256SUMS.sig"] = sshsigtest.Sign(priv, "file", sigFor)
+	h.files["/latest/download/SHA256SUMS.sig"] = sshsigtest.Sign(priv, updates.Namespace(strings.Split(name, "_")[1]), sigFor)
 }
 
 type updateAnswer struct {

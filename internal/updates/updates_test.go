@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -83,7 +84,7 @@ func (h *host) publish(priv ed25519.PrivateKey, version string, files map[string
 		h.set("/download/"+version+"/"+n, body)
 	}
 	h.set("/latest/download/SHA256SUMS", sums)
-	h.set("/latest/download/SHA256SUMS.sig", sshsigtest.Sign(priv, "file", sums))
+	h.set("/latest/download/SHA256SUMS.sig", sshsigtest.Sign(priv, Namespace(version), sums))
 	return sums
 }
 
@@ -127,6 +128,7 @@ func TestALatestReleaseIsReadOnlyWhenItsListVerifies(t *testing.T) {
 		{"a signature for another namespace", sums, sshsigtest.Sign(priv, "git", sums), ErrNotVerified},
 		{"no signature", sums, nil, ErrUnreachable},
 		{"two versions in one list", sumsFor(map[string][]byte{"mohurd_v0.2.0_linux_amd64": {1}, "mohurd_v0.3.0_linux_arm64": {2}}), nil, ErrUnreadable},
+		{"a release candidate", sumsFor(map[string][]byte{"mohurd_v0.2.1-rc1_linux_amd64": {1}, "install.sh": {1}}), nil, ErrUnreadable},
 		{"no mohurd build", sumsFor(map[string][]byte{"install.sh": {1}}), nil, ErrUnreadable},
 		{"a version name too long", sumsFor(map[string][]byte{"mohurd_v12345.0.0_linux_amd64": {1}}), nil, ErrUnreadable},
 		{"a malformed line", []byte("abc  mohurd_v0.2.0_linux_amd64\n"), nil, ErrUnreadable},
@@ -152,21 +154,95 @@ func TestALatestReleaseIsReadOnlyWhenItsListVerifies(t *testing.T) {
 	}
 }
 
-func TestTheReleaseKeyIsDenyfirstsKeyInAllowedSigners(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", ".allowed_signers"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		f := strings.Fields(line)
-		if len(f) >= 4 && f[0] == "releases@denyfirst.dev" && f[1] == `namespaces="file"` && f[2] == "ssh-ed25519" {
-			if f[3] != ReleaseKey {
-				t.Fatalf("the compiled-in key differs from .allowed_signers")
-			}
-			return
+// From LastShared on a server reads each release only when it is signed for
+// what that release is signed for: a list denyfirst's key signed for "file",
+// as another product's is, makes no newer Mohur.
+func TestEachReleaseIsReadOnlyWhenSignedForItsPurpose(t *testing.T) {
+	for v, want := range map[string]string{
+		"v0.0.1": "file", "v0.2.0": "file", "v0.2.99": "file", "v0.3.0": "file",
+		"v0.3.1": ReleaseNamespace, "v0.4.0": ReleaseNamespace, "v0.10.0": ReleaseNamespace, "v1.0.0": ReleaseNamespace,
+		"": ReleaseNamespace, "dev": ReleaseNamespace, "v0.1": ReleaseNamespace, "v0.1.0-rc1": ReleaseNamespace,
+	} {
+		if got := Namespace(v); got != want {
+			t.Errorf("%q is signed for %q, want %q", v, got, want)
 		}
 	}
-	t.Fatal(".allowed_signers has no releases@denyfirst.dev line for files")
+	h := newHost(t)
+	pub, priv := newKey(t)
+	_, otherPriv := newKey(t)
+	c := h.checker(pub)
+	for _, tc := range []struct {
+		version, namespace string
+		by                 ed25519.PrivateKey
+		want               error
+	}{
+		{"v0.3.0", "file", priv, nil},
+		{"v0.3.1", ReleaseNamespace, priv, nil},
+		{"v1.0.0", ReleaseNamespace, priv, nil},
+		{"v0.3.1", "file", priv, ErrNotVerified},
+		{"v1.0.0", "file", priv, ErrNotVerified},
+		{"v0.3.0", ReleaseNamespace, priv, ErrNotVerified},
+		{"v0.3.1", "porch-release@denyfirst.dev", priv, ErrNotVerified},
+		{"v0.3.0", "git", priv, ErrNotVerified},
+		{"v0.3.1", ReleaseNamespace, otherPriv, ErrNotVerified},
+	} {
+		sums := h.publish(priv, tc.version, map[string][]byte{BinaryName(tc.version, "amd64"): {1}})
+		h.set("/latest/download/SHA256SUMS.sig", sshsigtest.Sign(tc.by, tc.namespace, sums))
+		r, err := c.Latest(context.Background())
+		if !errors.Is(err, tc.want) || (tc.want == nil) != (r.Version == tc.version) {
+			t.Errorf("%s signed for %s: read as %q, %v; want %v", tc.version, tc.namespace, r.Version, err, tc.want)
+		}
+	}
+}
+
+// What the next release is signed for is written in several places, and one
+// that is left behind signs a release nobody can check, or checks for the
+// wrong thing. They all say the same, and it is one the server reads.
+func TestEveryPlaceNamesTheSamePurpose(t *testing.T) {
+	read := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join("..", "..", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	signers := ""
+	for _, line := range strings.Split(read(".allowed_signers"), "\n") {
+		if f := strings.Fields(line); len(f) > 0 && !strings.HasPrefix(f[0], "#") {
+			if signers != "" || len(f) < 4 || f[0] != "releases@denyfirst.dev" || f[2] != "ssh-ed25519" || f[3] != ReleaseKey {
+				t.Fatalf(".allowed_signers holds something else than the compiled-in key: %s", line)
+			}
+			signers = strings.TrimSuffix(strings.TrimPrefix(f[1], `namespaces="`), `"`)
+		}
+	}
+	if signers != "file" && signers != ReleaseNamespace {
+		t.Fatalf(".allowed_signers trusts the key for %q", signers)
+	}
+	for _, place := range []struct {
+		file, pattern string
+		times         int
+	}{
+		{".allowed_signers", `-n (\S+) -s SHA256SUMS`, 1},
+		{"scripts/release.ps1", `(?m)^\$Namespace = '([^']*)'`, 1},
+		{"scripts/release-verify.sh", `-I releases@denyfirst\.dev -n (\S+)`, 1},
+		{"docs/INSTALL.md", `-n (\S+) -s SHA256SUMS`, 1},
+		{"docs/INSTALL.md", `echo 'releases@denyfirst\.dev namespaces="([^"]*)" ssh-ed25519 `, 1},
+		{"docs/INSTALL.md", `Good "([^"]*)" signature`, 1},
+		{"docs/RELEASING.md", `Good "([^"]*)" signature`, 1},
+	} {
+		found := regexp.MustCompile(place.pattern).FindAllStringSubmatch(read(place.file), -1)
+		if len(found) != place.times {
+			t.Errorf("%s names a purpose %d time(s) as %s, want %d", place.file, len(found), place.pattern, place.times)
+		}
+		for _, m := range found {
+			if m[1] != signers {
+				t.Errorf("%s says %q, .allowed_signers %q", place.file, m[1], signers)
+			}
+		}
+	}
+	if last := regexp.MustCompile(`(?m)^\$LastShared = \[version\]'([0-9.]+)'`).FindStringSubmatch(read("scripts/release.ps1")); last == nil || "v"+last[1] != LastShared {
+		t.Errorf("release.ps1 takes %q for the last release signed for \"file\", the server %s", last, LastShared)
+	}
 }
 
 func TestNewerComparesReleaseNamesOnly(t *testing.T) {

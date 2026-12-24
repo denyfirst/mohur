@@ -3,10 +3,10 @@ name: Reproduce
 # Rebuilds each published release from its tag and checks it in public: that
 # denyfirst's release key signed SHA256SUMS, that the release holds exactly
 # the files on that list with those hashes, and that the list is byte for byte
-# what the tag builds. build-release.yml builds each release into a draft;
-# the maintainer's scripts/release.ps1 rebuilds it and signs it only when the
-# bytes are the same; GitHub holds no signing key. This checks the published
-# result once more, as anyone could.
+# what the tag builds, with BUILD's record of how. build-release.yml builds
+# each release into a draft; the maintainer's scripts/release.ps1 rebuilds it
+# and signs it only when the bytes are the same; GitHub holds no signing key.
+# This checks the published result once more, as anyone could.
 #
 # The build is the tag's own scripts/release-build.ps1, the one the other two
 # use, so a mismatch means different bytes, not a different procedure. CI
@@ -105,8 +105,24 @@ jobs:
         run: |
           set -eu
           # With the tag's .allowed_signers, the key its mohurd carries
-          # compiled in, and with main's, which INSTALL.md tells people to use.
+          # compiled in.
           sh scripts/release-verify.sh "${RUNNER_TEMP}/release" ".work/release/${TAG}"
+
+      # INSTALL.md on main writes out the key that main trusts and what it
+      # signs for, so what verified above has to be the same. Main may have
+      # moved on since an older release, checked again by hand.
+      - name: Check that main trusts the same key for the same purpose
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -eu
           git fetch -q --depth 1 origin "+refs/heads/main:refs/remotes/origin/main"
-          git show origin/main:.allowed_signers > "${RUNNER_TEMP}/main.allowed_signers"
-          sh scripts/release-verify.sh "${RUNNER_TEMP}/release" ".work/release/${TAG}" "${RUNNER_TEMP}/main.allowed_signers"
+          git show refs/remotes/origin/main:.allowed_signers > "${RUNNER_TEMP}/main.allowed_signers"
+          if diff -u .allowed_signers "${RUNNER_TEMP}/main.allowed_signers"; then
+            echo "The tag and main trust the same key."
+          elif [ "${EVENT}" = release ]; then
+            echo "::error::${TAG} trusts another key, or for another purpose, than main." >&2
+            exit 1
+          else
+            echo "::warning::main has changed .allowed_signers since ${TAG}."
+          fi

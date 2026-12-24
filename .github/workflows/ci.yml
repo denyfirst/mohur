@@ -180,23 +180,12 @@ jobs:
           unset auth
           git checkout -q FETCH_HEAD
 
-      - name: Build the release twice, once with a machine's own Go settings
+      - name: Build the release, also with a machine's own Go settings
         id: build
         run: |
           set -eu
-          pwsh -NoProfile -File scripts/release-build.ps1 -Version v0.0.0 -DryRun
+          pwsh -NoProfile -File scripts/release-build-test.ps1
           mv .work/release/v0.0.0 "${RUNNER_TEMP}/plain"
-          # Settings a maintainer's shell or `go env -w` might carry. Each
-          # changes the bytes, or breaks the build, if let through; the build
-          # must ignore them all. Go 1.21.0 stands for any Go but go.mod's.
-          mkdir -p "${RUNNER_TEMP}/config/go"
-          printf 'GOARM64=v9.0\nGOFIPS140=latest\n' > "${RUNNER_TEMP}/config/go/env"
-          # A workspace that does not hold this module stops any build in it.
-          printf 'go 1.21\n' > "${RUNNER_TEMP}/go.work"
-          XDG_CONFIG_HOME="${RUNNER_TEMP}/config" GOAMD64=v3 GOTOOLCHAIN=go1.21.0 CGO_ENABLED=1 GOFLAGS=-race \
-            GOWORK="${RUNNER_TEMP}/go.work" GO111MODULE=off \
-            pwsh -NoProfile -File scripts/release-build.ps1 -Version v0.0.0 -DryRun
-          diff -u "${RUNNER_TEMP}/plain/SHA256SUMS" .work/release/v0.0.0/SHA256SUMS
           echo "sums=$(sha256sum < "${RUNNER_TEMP}/plain/SHA256SUMS" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
 
       - name: Check that the release check refuses wrong releases
@@ -210,6 +199,9 @@ jobs:
           set -eu
           pwsh -NoProfile -File scripts/signed-test.ps1
           pwsh -NoProfile -File scripts/release-ready-test.ps1
+
+      - name: Check that a release tag is pushed only from this repository
+        run: sh scripts/release-push-test.sh
 
       - name: Check that release.ps1 signs only a draft that is what the tag builds
         run: pwsh -NoProfile -File scripts/release-sign-test.ps1
@@ -238,10 +230,10 @@ jobs:
 
       # Windows PowerShell, as on the maintainer's machine, where releases are
       # built and signed.
-      - name: Build the release
+      - name: Build the release, also with a machine's own Go settings
         shell: powershell
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/release-build.ps1 -Version v0.0.0 -DryRun
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/release-build-test.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Compare with the Linux build
@@ -257,7 +249,11 @@ jobs:
           fi
           echo "Windows and Linux built the same bytes."
 
-      # Windows PowerShell, where the maintainer signs.
+      # Windows PowerShell, where the maintainer tags, signs and publishes.
+      - name: Check that a release tag is pushed only from this repository
+        shell: bash
+        run: sh scripts/release-push-test.sh
+
       - name: Check that only the tag's own bytes are signed, and only what was signed is published
         shell: powershell
         run: |
