@@ -1,0 +1,57 @@
+name: Pinned versions
+
+# Once a week, every version this repository pins is compared with the newest
+# one. What is behind stands in one issue, which closes by itself. Nothing is
+# moved here: this job cannot write to the repository. Known vulnerabilities do
+# not wait for it, security-watch.yml looks every night.
+on:
+  schedule:
+    - cron: "43 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pinned-versions
+  cancel-in-progress: false
+
+jobs:
+  behind:
+    name: What is behind
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # The token is not here, nor in the next step, which asks the network:
+      # the repository is public.
+      - name: Check out the exact event commit
+        run: |
+          set -eu
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+          echo "GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod)" >> "${GITHUB_ENV}"
+
+      - name: Compare every pinned version with the newest
+        id: compare
+        run: |
+          set -eu
+          status=0
+          node scripts/pins.mjs > "${RUNNER_TEMP}/pins.md" || status=$?
+          cat "${RUNNER_TEMP}/pins.md"
+          cat "${RUNNER_TEMP}/pins.md" >> "${GITHUB_STEP_SUMMARY}"
+          case "${status}" in
+          0) echo "issue=close" >> "${GITHUB_OUTPUT}" ;;
+          3) echo "issue=open" >> "${GITHUB_OUTPUT}" ;;
+          *) exit 1 ;;
+          esac
+
+      - name: Keep the one issue that says so
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ steps.compare.outputs.issue }}
+        run: node scripts/pins-issue.mjs "${ISSUE}" "${RUNNER_TEMP}/pins.md"

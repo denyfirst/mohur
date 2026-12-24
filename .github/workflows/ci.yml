@@ -105,6 +105,9 @@ jobs:
           tar -xf "${RUNNER_TEMP}/mohur-node.tar.xz" -C "${RUNNER_TEMP}"
           echo "${RUNNER_TEMP}/node-v26.13.1-linux-x64/bin" >> "${GITHUB_PATH}"
 
+      - name: Check that every pinned version can be read and is looked at
+        run: node scripts/pins-test.mjs
+
       - name: Run the app's tests against two real servers
         env:
           # The tests need libsignal, not the Electron binary.

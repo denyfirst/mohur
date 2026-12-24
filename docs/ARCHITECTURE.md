@@ -1169,7 +1169,11 @@ what is wrong with them may be published long after. `security-watch.yml`
 therefore reads `main` and the newest release for known vulnerabilities every
 night (`scripts/vulnerabilities.sh`). It can only read, and a look that did
 not work counts as a find. A red run tells the maintainers; it tells no
-server and no admin.
+server and no admin. It knows only published faults, so `pinned-versions.yml`
+says once a week, in one issue, which pinned versions have a newer one
+(`scripts/pins.mjs`). What a registry answers reaches that issue only when it
+has the form of a version, and the token that writes it is not there while the
+registries are asked.
 
 The release also holds `install.sh`, on the same signed list. The lines in
 `docs/INSTALL.md` download it with the program for the server's processor,

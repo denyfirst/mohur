@@ -144,6 +144,10 @@ gh run watch $id
 (release)" fails, the newest release has something that `main` no longer has:
 that is a reason for this release, and its notes say so.
 
+Then what is behind: `gh workflow run pinned-versions.yml`, and a minute later
+the issue "Pinned versions are behind", if there is one. It stops nothing by
+itself, but a release keeps for good what it is built with.
+
 ```powershell
 git checkout main
 git pull
@@ -307,6 +311,19 @@ since only the next release can repair that. The rest is only printed.
 GitHub stops a schedule after 60 days without a change in the repository.
 `gh workflow enable security-watch.yml` starts it again. To read another
 release: `gh workflow run security-watch.yml -f tag=v0.1.0`.
+
+**Pinned versions** (`pinned-versions.yml`) compares every version this
+repository pins with the newest one, once a week: Go and its modules, the
+tools and the Node.js of CI, and the npm packages of the app and of what packs
+it. Security watch knows only published faults: on 24 December 2026 it found
+nothing in an Electron five weeks and four minor versions old. What is behind
+stands in one issue, which changes with the list and closes by itself. The job
+can write issues and nothing else. A red run means that a pin could not be
+read or an answer did not come, and leaves the issue as it is.
+
+It does not see a new major version of a Go module, which is another module to
+Go, or of a package that is only overridden; nor the runners' versions and the
+Windows tools electron-builder brings. Those move by hand.
 
 ## What each step is for
 
