@@ -130,6 +130,20 @@ release's.
 
 ## The release
 
+First, what is known today: this starts the nightly look, and waits for it.
+
+```powershell
+$was = gh run list --workflow=security-watch.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[].databaseId'
+gh workflow run security-watch.yml
+do { Start-Sleep 5; $id = gh run list --workflow=security-watch.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[].databaseId' } until ($id -and $id -ne $was)
+gh run watch $id
+```
+
+"Known vulnerabilities (main)" has to pass. If it does not, stop: repair
+`main` first, then start again here. If only "Known vulnerabilities
+(release)" fails, the newest release has something that `main` no longer has:
+that is a reason for this release, and its notes say so.
+
 ```powershell
 git checkout main
 git pull
@@ -277,10 +291,28 @@ git worktree remove ..\mohur-release
    Partner Center. Its version is the app's, with a fourth `.0`: `0.1.0.0`
    for app `0.1.0`.
 
+## Between releases
+
+**Security watch** (`security-watch.yml`) reads `main` and the newest release
+every night: the server's code, its modules and its Go with `govulncheck`, the
+app's packages with `npm audit`. CI asks the same, but only when something is
+pushed, and what is published a week later would find nobody. A release keeps
+what it was built with, so an update on `main` repairs none.
+
+A red run is the message, and GitHub mails it to whoever last changed the
+schedule. In the server, what counts is what its code can reach. In the app it
+is anything known for `main`, and what is high or critical for the release,
+since only the next release can repair that. The rest is only printed.
+
+GitHub stops a schedule after 60 days without a change in the repository.
+`gh workflow enable security-watch.yml` starts it again. To read another
+release: `gh workflow run security-watch.yml -f tag=v0.1.0`.
+
 ## What each step is for
 
 | Step | What it establishes |
 |---|---|
+| Security watch | Nothing is known today against what `main` builds |
 | Signed tag | Which commit is released, and by whom: `signed.ps1` checks it in both workflows and on the maintainer's machine |
 | `build-release.yml` | The files come from that commit, built in a log anyone can read; the commit is on `main` and passed CI there, nothing of ours waited to be merged, the tests pass and no vulnerability is known |
 | `BUILD` | Which commit, Go, build script and workflow run made the files; the signature covers it |

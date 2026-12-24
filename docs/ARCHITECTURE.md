@@ -1164,6 +1164,13 @@ runs the tests and `govulncheck`. Only then does the fourth, the only one that
 can write, build and leave a draft; it runs no test, no tool and nothing it
 compiled. No job can sign. CI on `main` is never cancelled by a later merge.
 
+A release keeps the modules, the Go and the Electron it was built with, and
+what is wrong with them may be published long after. `security-watch.yml`
+therefore reads `main` and the newest release for known vulnerabilities every
+night (`scripts/vulnerabilities.sh`). It can only read, and a look that did
+not work counts as a find. A red run tells the maintainers; it tells no
+server and no admin.
+
 The release also holds `install.sh`, on the same signed list. The lines in
 `docs/INSTALL.md` download it with the program for the server's processor,
 check the signature with the key written into them, check that the list names
