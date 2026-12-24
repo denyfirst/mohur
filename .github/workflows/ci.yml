@@ -306,3 +306,6 @@ jobs:
           "${tools}/gosec" -severity medium -confidence medium ./cmd/... ./internal/... ./web/...
           "${tools}/govulncheck" ./cmd/... ./internal/... ./web/...
           "${tools}/actionlint"
+
+      - name: Check that the nightly look reads all it should and hides nothing
+        run: sh scripts/vulnerabilities-test.sh

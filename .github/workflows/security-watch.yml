@@ -1,0 +1,79 @@
+name: Security watch
+
+# Every night, main and the newest release are looked up for known
+# vulnerabilities. CI and build-release.yml ask the same, but only when
+# something is pushed: what is published a week later would find nobody. A red
+# run is the message, and GitHub sends it to whoever last changed the schedule.
+# scripts/vulnerabilities.sh says what is read; nothing here can write.
+#
+# GitHub stops a schedule after 60 days without a change in the repository, and
+# says so by mail. The release steps start this look too.
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A release tag to read instead of the newest release
+        required: false
+
+permissions: {}
+
+jobs:
+  look:
+    name: Known vulnerabilities (${{ matrix.where }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      # What one finds must not stop the other.
+      fail-fast: false
+      matrix:
+        where: [main, release]
+    steps:
+      - name: Check out the exact event commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            fetch -q --depth 1 origin "${GITHUB_SHA}"
+          unset auth
+          git checkout -q FETCH_HEAD
+
+      - name: Install the pinned scanner
+        run: |
+          set -eu
+          # Built with main's Go, which is at least the version it reads.
+          GOTOOLCHAIN="go$(sed -n 's/^go //p' go.mod)"
+          export GOTOOLCHAIN
+          GOBIN="${RUNNER_TEMP}/mohur-tools" go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          echo "${RUNNER_TEMP}/mohur-tools" >> "${GITHUB_PATH}"
+
+      - name: Install the pinned Node
+        run: |
+          set -eu
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.3 \
+            https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.xz \
+            --output "${RUNNER_TEMP}/mohur-node.tar.xz"
+          printf '%s  %s\n' 5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864 \
+            "${RUNNER_TEMP}/mohur-node.tar.xz" | sha256sum -c -
+          tar -xf "${RUNNER_TEMP}/mohur-node.tar.xz" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/node-v26.13.1-linux-x64/bin" >> "${GITHUB_PATH}"
+
+      - name: Look for known vulnerabilities
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WHERE: ${{ matrix.where }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -eu
+          if [ "${WHERE}" = main ]; then
+            sh scripts/vulnerabilities.sh main
+          else
+            sh scripts/vulnerabilities.sh release "${TAG}"
+          fi

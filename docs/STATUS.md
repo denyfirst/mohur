@@ -662,6 +662,12 @@
   that only a push takes, alone or beside ours, from a folder with no address,
   where GitHub does not answer, or when the tag is not there or not on the
   commit GitHub's `main` is on, whatever the `main` here holds.
+  The nightly look for known vulnerabilities, with stand-ins for GitHub and
+  the scanners: it reads `main` with every package of the server and of the
+  app, and the newest release, no draft or candidate, from its tag and with
+  its own Go; it makes every look also after one that found something; a find,
+  a scanner that stops, a release that does not come or a name that is no
+  release's ends it as failed; and what reads the code never holds the token.
   Backups: a copy is made only after setup and then once a day, while the
   server keeps working, and a copy named after now, from a clock once ahead,
   does not stop them; it checks out only with its own instance key; it
@@ -759,7 +765,8 @@
   more of what `release.ps1` asks before it signs. So were 22 checks of what
   a build takes from its machine and says in `BUILD`, 11 more of what
   `release.ps1` signs, 6 of the release check, 9 of the install lines, 14 of
-  the statements that push a tag, and 19 of what a release is signed for.
+  the statements that push a tag, 19 of what a release is signed for, and
+  47 of the nightly look and the workflow that starts it.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
   A sabotage that no longer builds is not counted. The 5 domain-name checks
