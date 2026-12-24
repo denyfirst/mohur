@@ -300,6 +300,7 @@ func TestAReportSaysHowThePersonStandsNow(t *testing.T) {
 	murad := alpha.join(alpha.invite("murad", "Murad"), 200)
 	kamran := beta.join(beta.inviteFor("kamran", "Kamran", "alpha.e2e.test"), 200)
 	const nigar, ghost = "nigar@beta.e2e.test", "ghost@alpha.e2e.test"
+	quiet(t, alpha, beta)
 	// Beta's list was never read, so nothing is said of who is on it.
 	if err := alpha.st.DropDirectory(beta.domain); err != nil {
 		t.Fatal(err)

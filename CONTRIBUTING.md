@@ -71,7 +71,10 @@ real change happened. Prefer removing a feature to adding a step.
   admin bypass. A check that is red on `main` too is fixed on `main` first.
 - A red check is a finding, not a reason to run it again until it is green. A
   new test that talks over a network or waits for something runs many times
-  before it is pushed: `go test -run '^TestName$' -count=10 -cpu 1,2,4`.
+  before it is pushed: `go test -run '^TestName$' -count=10 -cpu 1,2,4`. A
+  server tells its partners of a change of people, devices or access in the
+  background: a test calls `quiet` after such a change, before it looks at
+  what the other server shows, stops a server or ends a connection.
 - A job in CI that is split or renamed keeps its required name: a last job of
   that name, with `if: always()`, fails unless every part ended in `success`.
 - Releases follow [docs/RELEASING.md](docs/RELEASING.md). Only a maintainer

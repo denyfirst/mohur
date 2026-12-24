@@ -20,7 +20,8 @@ const heldPartner = "beta.e2e.test"
 
 // heldLab is two connected organizations whose people may write to each
 // other. Both servers read one clock, which the test moves, so their signed
-// requests stay within each other's five minutes.
+// requests stay within each other's five minutes. The change notices the
+// setup sent have ended.
 func heldLab(t *testing.T) (alpha, beta *org, aylin, kamran *device, clock *testClock) {
 	t.Helper()
 	l := newLab(t)
@@ -30,6 +31,7 @@ func heldLab(t *testing.T) (alpha, beta *org, aylin, kamran *device, clock *test
 	connect(t, alpha, beta)
 	alpha.access(heldPartner, []string{"aylin"}, 200)
 	beta.access("alpha.e2e.test", []string{"kamran"}, 200)
+	quiet(t, alpha, beta)
 	clock = &testClock{}
 	clock.Set(time.Now())
 	alpha.srv.SetClock(clock.Now)

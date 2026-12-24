@@ -127,6 +127,7 @@ func TestAdminsSeeEachAppsVersionAndNoOneElseDoes(t *testing.T) {
 	}
 
 	// Colleagues and partners get names and certificates, not versions.
+	quiet(t, alpha, beta)
 	var raw json.RawMessage
 	for who, d := range map[string]*device{"a colleague": murad, "a partner": kamran} {
 		d.call("GET", "/api/v1/contacts?fresh=1", nil, &raw, 200)
@@ -212,6 +213,7 @@ func TestAdminsSeeTheDayEachDeviceLastSignedIn(t *testing.T) {
 	if got := alpha.seen("aylin"); len(got) != 1 || got[0] != today {
 		t.Fatalf("after joining the People page has %v, want [%d]", got, today)
 	}
+	quiet(t, alpha, beta)
 	var raw json.RawMessage
 	for who, d := range map[string]*device{"a colleague": murad, "a partner": kamran} {
 		d.call("GET", "/api/v1/contacts?fresh=1", nil, &raw, 200)

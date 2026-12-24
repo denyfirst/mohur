@@ -91,6 +91,7 @@ func TestTheCountOfAPartnersPeopleIsOfThoseWhoAreThere(t *testing.T) {
 	beta.join(beta.invite("kamran", "Kamran"), 200)
 	beta.join(beta.invite("nigar", "Nigar"), 200)
 	beta.access(alpha.domain, []string{"kamran", "nigar"}, 200)
+	quiet(t, alpha, beta)
 	count := func(o *org, want int, old bool, when string) {
 		t.Helper()
 		p := alpha.partner(o.domain)
@@ -104,6 +105,7 @@ func TestTheCountOfAPartnersPeopleIsOfThoseWhoAreThere(t *testing.T) {
 	clock.Set(clock.Now().Add(2 * dirFresh))
 	count(beta, 2, false, "two chosen")
 	beta.adminCall("people/remove", map[string]any{"username": "nigar", "erase": false}, nil, 200)
+	quiet(t, alpha, beta)
 	clock.Set(clock.Now().Add(2 * dirFresh))
 	count(beta, 1, false, "one left")
 	if people, _, err := alpha.st.Directory(beta.domain); err != nil || len(people) != 2 {

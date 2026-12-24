@@ -107,6 +107,7 @@ func TestPartnerAccessLimitsWhoCanWrite(t *testing.T) {
 
 	// Alpha lets only Aylin write with Beta.
 	alpha.access("beta.e2e.test", []string{"aylin", "aylin"}, 200)
+	quiet(t, alpha, beta)
 	var partners []partnerView
 	alpha.adminCall("partners", nil, &partners, 200)
 	if len(partners) != 1 || !slices.Equal(partners[0].People, []string{"aylin"}) || partners[0].Theirs == nil || *partners[0].Theirs != 1 {
@@ -196,6 +197,7 @@ func TestNewPeopleAreNotShownToPartnersUnlessChosen(t *testing.T) {
 
 	// A plain invite shows the new person to no partner.
 	nigar := alpha.join(alpha.invite("nigar", "Nigar"), 200)
+	quiet(t, alpha, beta, gamma)
 	if got, _ := kamran.contacts(true); slices.Contains(got, nigar.address) {
 		t.Fatalf("kamran sees a new person nobody chose: %v", got)
 	}
@@ -207,6 +209,7 @@ func TestNewPeopleAreNotShownToPartnersUnlessChosen(t *testing.T) {
 	}
 	alpha.adminCall("people/invite", map[string]any{"username": "leyla", "name": "Leyla", "partners": []string{"gamma.e2e.test"}}, &inv, 200)
 	leyla := alpha.join(inv.Invite, 200)
+	quiet(t, alpha, beta, gamma)
 	if got, _ := samir.contacts(true); !slices.Contains(got, leyla.address) {
 		t.Fatalf("samir does not see leyla: %v", got)
 	}
@@ -403,6 +406,7 @@ func TestAppsHearOfChangesAtOnce(t *testing.T) {
 	// A person joining Alpha reaches Beta's apps without waiting for the
 	// minute: Alpha tells Beta, which forgets its cached copy of Alpha.
 	beta.access("alpha.e2e.test", []string{"kamran"}, 200)
+	quiet(t, alpha, beta)
 	var seen inboxAnswer
 	kamran.call("GET", "/api/v1/inbox", nil, &seen, 200)
 	waitForNotice := func(what string) {
