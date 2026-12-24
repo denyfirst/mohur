@@ -1,0 +1,10 @@
+[
+  {
+    "pin": "govulncheck",
+    "stays": "v1.9.0",
+    "against": "v1.11.0",
+    "decided": "2026-12-24",
+    "again": "2027-01-20",
+    "reason": "Built with Go 1.27.5, govulncheck 1.11.0 cannot load the standard library's math/rand/v2 for Linux ('generic method requires go1.27 or later') and ends with exit 1 before it reads anything of Mohur. 1.9.0 reads the same code. A scanner that stops would leave every pull request, every night and every release without a look. Move when a release reads a Go 1.27 module."
+  }
+]

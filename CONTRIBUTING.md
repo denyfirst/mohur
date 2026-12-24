@@ -25,6 +25,11 @@ real change happened. Prefer removing a feature to adding a step.
 - Dependencies stay few: bbolt and the Go x/ modules on the server; Electron
   and libsignal in the app. A new one needs a reason, an exact version and its
   licence in `docs/third-party/`.
+- Every version is written down exactly, and none moves by itself. Once a week
+  the issue "Pinned versions are behind" says which have a newer one. Read what
+  changed, then move it in a pull request, or hold it in
+  `scripts/pins-held.json` with the reason and the day to look again, within
+  100 days.
 - No third-party action in a workflow: every step is a shell command. Runners
   and tools are named by version, each job asks only for the rights it needs,
   and a job that runs on every pull request is required on `main`.

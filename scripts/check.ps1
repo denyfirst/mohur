@@ -1,7 +1,8 @@
 param([switch]$Analysis)
 # Mohur's local gates: Go format, module check, vet, shuffled tests and build;
-# then the app's end-to-end test, which builds mohur-lab and runs two real
-# servers with real libsignal. -Analysis adds staticcheck, gosec and govulncheck.
+# the pinned versions; then the app's end-to-end test, which builds mohur-lab
+# and runs two real servers with real libsignal. -Analysis adds staticcheck,
+# gosec and govulncheck.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
@@ -25,6 +26,8 @@ try {
         node --check $script
         if ($LASTEXITCODE -ne 0) { throw "syntax error in $script" }
     }
+    node scripts/pins-test.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'a pinned version cannot be read' }
     Push-Location client
     try {
         node --test test/

@@ -668,6 +668,11 @@
   its own Go; it makes every look also after one that found something; a find,
   a scanner that stops, a release that does not come or a name that is no
   release's ends it as failed; and what reads the code never holds the token.
+  The weekly look at the pinned versions, with answers of its own: each kind
+  of pin behind, withdrawn or given up; a hold before, on and after its day,
+  and against another version; pins, holds and answers that cannot be read,
+  each of which stops it; and the issue opened, left alone, changed and
+  closed, and somebody else's of the same title left alone.
   Backups: a copy is made only after setup and then once a day, while the
   server keeps working, and a copy named after now, from a clock once ahead,
   does not stop them; it checks out only with its own instance key; it
@@ -766,7 +771,8 @@
   a build takes from its machine and says in `BUILD`, 11 more of what
   `release.ps1` signs, 6 of the release check, 9 of the install lines, 14 of
   the statements that push a tag, 19 of what a release is signed for, and
-  47 of the nightly look and the workflow that starts it.
+  47 of the nightly look and the workflow that starts it. So were 103 of the
+  weekly look at the pinned versions.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
   A sabotage that no longer builds is not counted. The 5 domain-name checks
