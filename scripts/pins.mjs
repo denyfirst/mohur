@@ -171,7 +171,7 @@ const fetched = async (address, accept = '*/*', tries = 3) => {
 export const upstream = {
   go: () => fetched('https://go.dev/VERSION?m=text'),
   node: () => fetched('https://nodejs.org/dist/index.json'),
-  npm: (name) => fetched(`https://registry.npmjs.org/${name.replace('/', '%2F')}`, 'application/vnd.npm.install-v1+json'),
+  npm: (name) => fetched(`https://registry.npmjs.org/${encodeURIComponent(name)}`, 'application/vnd.npm.install-v1+json'),
   module: async (path, version) => (await promisify(execFile)('go', ['list', '-m', '-u', '-json', `${path}@${version}`],
     { cwd: repo, env: { ...process.env, GOFLAGS: '', GOWORK: 'off' }, timeout: 60000 })).stdout,
 };
