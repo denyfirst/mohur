@@ -102,6 +102,9 @@ function make(change = () => {}) {
   return problems(payload, source);
 }
 
+// manifest makes one whose manifest has `to` in place of `from`.
+const manifest = (from, to) => make((p) => { assert.equal(MANIFEST.split(from).length, 2, from); p.around['AppxManifest.xml'] = MANIFEST.replace(from, () => to); });
+
 test('a package with the app, the three packages it runs and the right switches passes', () => {
   assert.deepEqual(make(), []);
 });
@@ -138,10 +141,9 @@ test('around the app are its pictures and Windows’ own files, and no other', (
 });
 
 test('the package asks Windows for what it needs and nothing else', () => {
-  const manifest = (from, to) => make((p) => { assert.equal(MANIFEST.split(from).length, 2, from); p.around['AppxManifest.xml'] = MANIFEST.replace(from, () => to); });
   const right = '<rescap:Capability Name="runFullTrust"/>';
   const wrong = ['the package must ask Windows for runFullTrust and nothing else'];
-  for (const more of ['<Capability Name="internetClient"/>', '<uap:Capability Name="documentsLibrary" />', '<DeviceCapability Name="webcam"/>', '<rescap:Capability\n Name="allowElevation"/>']) {
+  for (const more of ['<Capability Name="internetClient"/>', '<uap:Capability Name="documentsLibrary" />', '<DeviceCapability Name="webcam"/>', '<rescap:Capability\n Name="allowElevation"/>', '<my-own.x:Capability Name="allowElevation"/>']) {
     assert.deepEqual(manifest(right, right + more), wrong, more);
   }
   assert.deepEqual(manifest(right, ''), wrong);
@@ -150,6 +152,20 @@ test('the package asks Windows for what it needs and nothing else', () => {
   assert.deepEqual(manifest('app\\Mohur.exe', 'app\\other.exe'), start);
   assert.deepEqual(manifest('  </Applications>', '<Application Id="B" Executable="b.exe"></Application></Applications>'), start);
   assert.deepEqual(manifest('0.2.0.0', '0.1.0.0'), ['the package does not have the app\'s version, 0.2.0']);
+});
+
+test('nothing in the manifest hides an element from the check, or shows it one that Windows does not see', () => {
+  const wrong = 'the manifest must hold no comment but the builder’s own', more = '<rescap:Capability Name="allowElevation"/>';
+  const end = '</Capabilities>', asks = 'the package must ask Windows for runFullTrust and nothing else';
+  // Windows reads what stands between two CDATA sections; a check that takes
+  // comments out first does not.
+  assert.deepEqual(manifest(end, `<![CDATA[<!--]]>${more}<![CDATA[-->]]>${end}`), [wrong, asks]);
+  const right = '<rescap:Capability Name="runFullTrust"/>';
+  assert.deepEqual(manifest(right, `<!-- ${right} -->`), [wrong]);
+  assert.deepEqual(manifest(right, `<my-own.x:Capability Name="allowElevation"/><!-- ${right} -->`), [wrong, asks]);
+  assert.deepEqual(manifest(end, `<!---->${end}`), [wrong]);
+  assert.deepEqual(manifest('<Package ', '<!DOCTYPE Package [<!ENTITY a "b">]><Package '), [wrong]);
+  assert.deepEqual(manifest('<!--suppress XmlUnusedNamespaceDeclaration -->', ''), []);
 });
 
 test('a file that is missing is named', () => {

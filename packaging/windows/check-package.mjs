@@ -22,6 +22,11 @@ const INSIDE = [
 // What the package holds besides the app in app/, and the pictures in assets/.
 const AROUND = ['AppxBlockMap.xml', 'AppxManifest.xml', '[Content_Types].xml', 'resources.pri', 'resources.scale-200.pri'];
 
+// The one comment the builder writes into the manifest. Another, a CDATA section
+// or a DOCTYPE could keep an element out of this check's sight, or show it one
+// that Windows does not see.
+const COMMENT = '<!--suppress XmlUnusedNamespaceDeclaration -->';
+
 // Electron's files that the builder gives another name.
 const RENAMED = { 'LICENSE.electron.txt': 'LICENSE', 'Mohur_wer.dll': 'electron_wer.dll' };
 
@@ -84,8 +89,9 @@ function around(dir, source) {
   }
   for (const f of [...AROUND, ...filesUnder(art).map((f) => 'assets/' + f)]) if (!files.includes(f)) wrong.push(`${f} is missing`);
   if (!files.includes('AppxManifest.xml')) return wrong;
-  const manifest = fs.readFileSync(path.join(dir, 'AppxManifest.xml'), 'utf8').replace(/<!--.*?-->/gs, '');
-  const all = (tag) => [...manifest.matchAll(new RegExp(`<(?:\\w+:)?${tag}\\b[^>]*>`, 'g'))].map((m) => m[0]);
+  const manifest = fs.readFileSync(path.join(dir, 'AppxManifest.xml'), 'utf8');
+  if (manifest.split('<!').length !== manifest.split(COMMENT).length) wrong.push('the manifest must hold no comment but the builder’s own');
+  const all = (tag) => [...manifest.matchAll(new RegExp(`<(?:[^\\s<>/:]+:)?${tag}\\b[^>]*>`, 'g'))].map((m) => m[0]);
   const { version } = JSON.parse(fs.readFileSync(path.join(source, 'client', 'package.json'), 'utf8'));
   if (!all('Identity').join().includes(` Version="${version}.0"`)) wrong.push(`the package does not have the app's version, ${version}`);
   if (all('(?:\\w*Capability)').join() !== '<rescap:Capability Name="runFullTrust"/>') wrong.push('the package must ask Windows for runFullTrust and nothing else');

@@ -165,7 +165,8 @@ jobs:
             --output mohur-node.zip
           printf '%s  %s\n' d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e \
             mohur-node.zip | sha256sum -c -
-          unzip -q mohur-node.zip
+          # Windows' own tar: Git's cannot read a zip, and unzip is not there.
+          "${SYSTEMROOT}/System32/tar.exe" -xf mohur-node.zip
           cygpath -w "${PWD}/node-v26.15.1-win-x64" >> "${GITHUB_PATH}"
 
       # The dry run is the same build without a tag's check, which the first

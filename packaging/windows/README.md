@@ -61,8 +61,10 @@ build fails when a file is there that does not belong, is missing, or differs
 from the one it was built from, Electron's own files among them; when one of
 Electron's switches in `Mohur.exe` is not as Mohur wants it; and when the
 package asks Windows for more than `runFullTrust` or would start anything but
-`Mohur.exe`. A new Electron that has another switch fails too, until someone has
-looked at it. [ARCHITECTURE.md](../../docs/ARCHITECTURE.md#what-the-installed-app-takes-from-outside)
+`Mohur.exe`. The manifest may hold no comment but the one the builder writes,
+since another could hide an element from this check. A new Electron that has
+another switch fails too, until someone has looked at it.
+[ARCHITECTURE.md](../../docs/ARCHITECTURE.md#what-the-installed-app-takes-from-outside)
 says what the switches are for.
 
 The package declares `runFullTrust`, as every Electron app must, and needs
