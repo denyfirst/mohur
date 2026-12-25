@@ -36,12 +36,12 @@ electron-builder). The default older bundle cannot sign MSIX on Windows 11.
 `package.json` lifts three of the build tools' dependencies past published
 advisories:
 
-- **`minimatch`**: copies from 7.x to 11.0.7 become 11.0.10, which fixes
+- **`minimatch`**: copies from 7.x to 11.0.7 become 11.0.22, which fixes
   denials of service through crafted glob patterns and a wrong `escape()`. The
   older 3.x and 5.x copies are not affected and stay as they are.
 - **`cross-spawn`**: 7.1.2, which fixes command injection through batch files
   on Windows. It is in the range its callers ask for.
-- **`tar`**: 8.1.0. Every 7.x release has advisories that are fixed only in
+- **`tar`**: 8.2.0. Every 7.x release has advisories that are fixed only in
   8.x. Version 8 is a new API and needs Node.js 22 or later.
   - electron-builder calls tar only in two ways, which work the same in
     version 8:
@@ -51,8 +51,9 @@ advisories:
   - node-gyp uses the old stream API, but it never runs here, because
     `npmRebuild` and `nodeGypRebuild` are off.
 
-On 3 December 2026 the package was built before and after this change. Its 78
-files were byte for byte the same.
+On 25 December 2026 the package was built with the versions before these and
+with these. Every file of the app in it was byte for byte the same. Only the
+order in `AppxBlockMap.xml`, the package's own list, differed.
 
 One advisory has no fix that this build can take, and the build never reaches
 it:
