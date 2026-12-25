@@ -17,7 +17,7 @@ Everything that keeps it safe happens on its own:
    to read aloud.
 
 Then people write to each other. Messages use the official libsignal library
-(PQXDH with ML-KEM and the Double Ratchet), unchanged.
+(PQXDH with Kyber and the Double Ratchet), unchanged.
 
 How it works and what it protects: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 Where it stands: [docs/STATUS.md](docs/STATUS.md).

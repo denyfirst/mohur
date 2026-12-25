@@ -35,14 +35,16 @@ async function until(ok, ms = 3000) {
 
 // device is one of someone's devices, certified by alpha, with real keys.
 // Each ask for its keys hands out a new signed pair, as a server would; a bad
-// one does not check out.
+// one does not check out. One out of range has a post-quantum key whose first
+// number is 3329, one more than such a key can hold, signed as it is.
 function device(address, name, id) {
   const identity = Signal.PrivateKey.generate();
   const c = { address, name, device: id, identityKey: b64(identity.getPublicKey().serialize()), authKey: b64(crypto.randomBytes(32)), issued: 1001 };
   const cert = { ...c, sig: sign(alpha.privateKey, ContextDevice, c.address, c.name, String(c.device), c.identityKey, c.authKey, String(c.issued)) };
-  const bundle = (bad) => {
+  const bundle = (bad, outOfRange) => {
     const spk = Signal.PrivateKey.generate().getPublicKey().serialize();
     const kem = Signal.KEMKeyPair.generate().getPublicKey().serialize();
+    if (outOfRange) [kem[1], kem[2]] = [0x01, (kem[2] & 0xf0) | 0x0d];
     const signed = bad ? { id: 1, pub: 'AA', sig: 'AA' } : { id: 1, pub: b64(spk), sig: b64(identity.sign(spk)) };
     return { cert, registrationId: 7, signedPreKey: signed, kyberPreKey: { id: 1, pub: b64(kem), sig: b64(identity.sign(kem)) } };
   };
@@ -60,7 +62,7 @@ function app() {
   const spk = Signal.PrivateKey.generate();
   const kem = Signal.KEMKeyPair.generate();
   const w = {
-    now: Date.now(), saved: [], logged: [], asks: [], sends: [], posts: [], held: [], signed: 1, bad: new Set(), waits: 0,
+    now: Date.now(), saved: [], logged: [], asks: [], sends: [], posts: [], held: [], signed: 1, bad: new Set(), outOfRange: new Set(), waits: 0,
     // heldAnswer and postAnswer, when set, answer in the server's place.
     heldAnswer: null, postAnswer: null,
   };
@@ -96,7 +98,7 @@ function app() {
           const named = u.searchParams.getAll('device').map(Number);
           w.asks.push([address, named]);
           return { bundles: devices[address].filter((d) => !named.length || named.includes(d.cert.device))
-            .map((d) => d.bundle(w.bad.has(`${address}.${d.cert.device}`))) };
+            .map((d) => d.bundle(w.bad.has(`${address}.${d.cert.device}`), w.outOfRange.has(`${address}.${d.cert.device}`))) };
         }
         case '/api/v1/prekeys': return prekeys(method, opts.body);
         case '/api/v1/inbox':
@@ -167,6 +169,22 @@ test('keys are asked for only for the devices with no session, and one whose key
   w.now += MIN;
   await w.e.sendText(nigar, 'A minute later.');
   assert.deepEqual(w.asks.slice(n + 1), [[nigar, [2]], [nigar, [2]]]);
+});
+
+test('a post-quantum key out of range starts no session, though its device signed it, and the other devices get the message', async () => {
+  const w = app();
+  await w.e.syncContacts();
+  w.outOfRange.add(`${nigar}.2`);
+  await w.e.sendText(nigar, 'One.');
+  assert.deepEqual([w.to(nigar), w.to(me)], [[1, 3], [2, 3]]);
+  assert.equal(w.e.vault.data.signal.sessions[`${nigar}.2`], undefined);
+  assert.deepEqual(w.logged.filter((l) => l.startsWith(`a device of ${nigar} has keys that do not check out`)).length, 1);
+
+  // It is asked for again as any other, and gets what comes once it is good.
+  w.outOfRange.clear();
+  w.now += MIN;
+  await w.e.sendText(nigar, 'Two.');
+  assert.deepEqual(w.to(nigar), [1, 2, 3]);
 });
 
 test('a device without keys waits as one whose keys did not check out does, and each device waits on its own', async () => {

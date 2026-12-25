@@ -1,5 +1,5 @@
 // What ARCHITECTURE.md claims about libsignal, checked against the installed
-// library: sessions start with a post-quantum (Kyber/ML-KEM) prekey, and later
+// library: sessions start with a post-quantum prekey, of Kyber-1024, and later
 // messages carry the post-quantum ratchet.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -57,6 +57,8 @@ class Mem {
 test('sessions use the PQ prekey and later messages carry the PQ ratchet', async () => {
   const a = new Mem('a@alpha.test');
   const b = new Mem('b@beta.test');
+  // libsignal's number for Kyber-1024, before the key. ML-KEM-1024 is 10.
+  assert.equal(S.KEMKeyPair.generate().getPublicKey().serialize()[0], 8, 'README.md and ARCHITECTURE.md say Kyber-1024');
   await S.processPreKeyBundle(await b.bundle(), b.addr, a.addr, a.sessions, a.identity);
   const first = await S.signalEncrypt(Buffer.from('hi'), b.addr, a.addr, a.sessions, a.identity);
   assert.equal(first.type(), S.CiphertextMessageType.PreKey);
