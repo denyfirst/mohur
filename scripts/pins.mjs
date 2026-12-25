@@ -88,7 +88,7 @@ export function readPins(files) {
       const rest = line.replaceAll('https://github.com/${GITHUB_REPOSITORY}.git', '')
         .replaceAll('http.https://github.com/.extraheader=', '');
       if (/https?:/.test(rest)) {
-        const [, folder, version] = /\shttps:\/\/nodejs\.org\/dist\/v([^/\s]+)\/node-v([^/\s]+)-linux-x64\.tar\.xz(\s|$)/.exec(rest) ?? [];
+        const [, folder, version] = /\shttps:\/\/nodejs\.org\/dist\/v([^/\s]+)\/node-v([^/\s]+)-(?:linux-x64\.tar\.xz|win-x64\.zip)(\s|$)/.exec(rest) ?? [];
         if (folder !== version || !exact.test(version ?? '')) refuse();
         add('node', 'Node.js', 'node', version, file);
       }

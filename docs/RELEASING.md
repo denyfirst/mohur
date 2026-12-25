@@ -33,6 +33,11 @@ would rebuild, so it could be seen, but nothing would stop it. After
 publication, **Reproduce** rebuilds the release once more in public and checks
 the signature as anyone would.
 
+The app has two parties too. The maintainer's machine builds the package from
+the signed tag and hands it to the Store, and Reproduce builds the same tag on
+GitHub. Both list the hash of every file in the package, and the package goes
+to the Store only when the two lists are the same.
+
 ## What a server trusts
 
 `mohurd` believes a release list only when `SHA256SUMS.sig` verifies with
@@ -270,6 +275,35 @@ gh run watch $id
 
 To run it again: `gh workflow run reproduce.yml -f tag=v0.1.0`.
 
+### The Store package
+
+Only for a release that changes the app, which then has the release's number.
+In the same folder, which holds the tag, with the Node.js version that
+[ci.yml](../.github/workflows/ci.yml) names:
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File .\packaging\windows\build.ps1 -Tag v0.1.0
+```
+
+It checks the tag as the other scripts do and builds what the tag holds, in an
+empty folder: nothing that lies in this one gets in. Every package is what the
+lockfiles name, by its hash. It ends with the hash of `FILES`, the list of
+every file in the package. Reproduce built the same commit and printed the
+hash of its own list. Compare them:
+
+```powershell
+$mine = 'SHA-256 of FILES: ' + (Get-FileHash .work\store\v0.1.0\FILES).Hash.ToLower()
+$theirs = @(gh run view $id --log | Select-String 'SHA-256 of FILES: [0-9a-f]{64}' | ForEach-Object { $_.Matches[0].Value } | Select-Object -Unique) -join ', '
+if ($mine -ceq $theirs) { 'The same files as on GitHub.' } else { Write-Host "STOP: not the same files, do not submit. Here: $mine. On GitHub: $theirs" }
+```
+
+After a `STOP`, look at the two lists for the files that differ: the run's
+summary shows GitHub's. Until somebody knows why, nothing goes to the Store.
+
+Then submit the `.appx` from `.work\store\v0.1.0` in Partner Center, before the
+folder is removed. Its version is the app's, with a fourth `.0`: `0.1.0.0` for
+app `0.1.0`. The Store signs it.
+
 ### Afterwards
 
 Remove the folder. "Permission denied" means that a window is still open in it.
@@ -290,10 +324,6 @@ git worktree remove ..\mohur-release
    Server page's **Check now** shows it, and `sudo mohurd upgrade` installs it
    and restarts the service. On one that runs the oldest release still in
    use, it does the same straight from there.
-3. Build the Store package from the same tag with
-   [packaging/windows](../packaging/windows/README.md) and submit it in
-   Partner Center. Its version is the app's, with a fourth `.0`: `0.1.0.0`
-   for app `0.1.0`.
 
 ## Between releases
 
@@ -337,6 +367,7 @@ Windows tools electron-builder brings. Those move by hand.
 | The publish block | What becomes public is what `release.ps1` checked and signed |
 | The signature | The list of hashes came from the key in `.allowed_signers` |
 | Reproduce | Someone other than the maintainer rebuilds the same bytes, and the published release is signed |
+| `build.ps1` and the comparison | The package for the Store holds what the tag and its lockfiles name, and GitHub built the same files |
 
 No one of these is enough alone.
 
@@ -350,9 +381,9 @@ No one of these is enough alone.
   has registered; `signed.ps1` in CI takes only ours. Required is every check
   that runs on each pull request: "Commits signed by our keys", "Build and
   test", "Static and vulnerability analysis", "Release build on Linux", "Same
-  release bytes on Windows", "Install on Linux", "Install on Linux arm64" and
-  "CodeQL". A new job in CI is added here and there: one that is not required
-  can fail and be merged all the same. Each names who reports it, GitHub
+  release bytes on Windows", "Windows package", "Install on Linux", "Install on
+  Linux arm64" and "CodeQL". A new job in CI is added here and there: one that
+  is not required can fail and be merged all the same. Each names who reports it, GitHub
   Actions, and code scanning for "CodeQL": with any source, whoever can write
   here could report a check as passed.
 - **Actions:** only selected ones may run, each pinned to a full commit; there

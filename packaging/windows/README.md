@@ -5,17 +5,41 @@ This folder builds the Mohur desktop app (`../../client`) into an MSIX package
 its tests never depend on the packaging tools.
 
 ```powershell
-.\build.ps1
+.\build.ps1 -DryRun       # the last commit, to look at
+.\build.ps1 -Tag v0.3.0   # a signed release tag, for the Store
 ```
 
-The package lands in `.work/dist/windows`. It is unsigned on purpose. The
+It needs git and the Node.js version that CI uses. The package lands in
+`.work/store/dry-run` or `.work/store/v0.3.0`. It is unsigned on purpose. The
 Microsoft Store signs what it publishes, so users see no SmartScreen warning
-and nobody has to buy a certificate. For a Store build, pass the identity that
-Partner Center shows for the app:
+and nobody has to buy a certificate.
 
-```powershell
-.\build.ps1 -IdentityName '<Package/Identity/Name>' -Publisher 'CN=<publisher id>'
-```
+## Where it comes from
+
+- **The commit, and no file of this checkout.** The commit is taken into an
+  empty folder and built there, so a change that is not committed, a file that
+  git ignores or an old `node_modules` cannot get in. With `-Tag` it is the
+  commit of a tag that [signed.ps1](../../scripts/signed.ps1) takes.
+- **The lockfiles.** `npm ci` installs what they name, by hash, and runs no
+  package's own scripts. With `-Tag` the build stops when npm knows a high or
+  critical fault in the app's packages.
+- **Electron** comes from the archive whose hash its npm package carries.
+- **No settings of the machine.** A registry, a mirror, a cache or a script
+  named in the environment, or in a file of settings of npm or git, is left
+  out.
+
+Beside the package lies `FILES`: the commit, the versions of the app and of
+Electron, and the SHA-256 of every file in the package. The same commit gives
+the same list in another folder and on another machine. CI builds each change
+this way and prints the list, and so does the Reproduce workflow for each
+release. The `.appx` itself differs each time: it is a zip, with the time of
+each file and in the order they came. Windows' own two lists in it,
+`AppxBlockMap.xml` and `[Content_Types].xml`, follow that order, so `FILES`
+leaves those out. To check a release's app, check out its tag, run
+`build.ps1 -DryRun` and compare the list with the one in Reproduce's run.
+
+The app's identity stands in `electron-builder.yml`. Partner Center gives it
+once the name is reserved, and it goes there by a pull request before the tag.
 
 ## What goes in
 
@@ -32,11 +56,13 @@ Partner Center shows for the app:
   `client/assets/mohur.svg` at each scale and target size, so Windows never
   stretches a small image.
 
-`build.ps1` ends with `check-package.mjs`, which fails the build when a file is
-there that does not belong, is missing, or differs from the one it was built
-from, and when one of Electron's switches in `Mohur.exe` is not as Mohur wants
-it. A new Electron that has another switch fails too, until someone has looked
-at it. [ARCHITECTURE.md](../../docs/ARCHITECTURE.md#what-the-installed-app-takes-from-outside)
+`build.ps1` unpacks the finished package and runs `check-package.mjs` on it. The
+build fails when a file is there that does not belong, is missing, or differs
+from the one it was built from, Electron's own files among them; when one of
+Electron's switches in `Mohur.exe` is not as Mohur wants it; and when the
+package asks Windows for more than `runFullTrust` or would start anything but
+`Mohur.exe`. A new Electron that has another switch fails too, until someone has
+looked at it. [ARCHITECTURE.md](../../docs/ARCHITECTURE.md#what-the-installed-app-takes-from-outside)
 says what the switches are for.
 
 The package declares `runFullTrust`, as every Electron app must, and needs
@@ -105,10 +131,14 @@ On 24 November 2026 this was done on Windows 11 (26200) with the lab:
   exchanged messages both ways.
 
 A build no longer takes the lab's DNS server and certificate authority. To try
-the packaged files against the lab, start them with the Electron that
-`npm ci` installs in `client`:
+the packaged files against the lab, pack this checkout's app without making a
+package, and start it with the Electron of `client`, where `npm ci` has run:
 
 ```powershell
+npm ci --ignore-scripts
+node ..\..\client\node_modules\electron\install.js
+npx electron-builder --projectDir ..\..\client --config ..\packaging\windows\electron-builder.yml --win --dir --x64
+Set-Location ..\..\client
 npx electron ..\.work\dist\windows\win-unpacked\resources\app.asar --profile=aylin
 ```
 
