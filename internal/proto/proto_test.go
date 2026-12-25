@@ -14,7 +14,12 @@ func TestDomainNormalizesAndRefuses(t *testing.T) {
 			t.Errorf("Domain(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "localhost", "example.com.", "127.0.0.1", "exa mple.com", "user@example.com", "example.com:443", "https://example.com", "-x.com", "x-.com", strings.Repeat("a", 64) + ".com"} {
+	// The last three hold a joiner and end in the middle of a character. The
+	// idna package never comes to an end with such a label where it checks
+	// joiners before it has refused the broken character (fixed in x/text
+	// 0.45.0, whose copy in x/net 0.65.0 is older).
+	for _, bad := range []string{"", "localhost", "example.com.", "127.0.0.1", "exa mple.com", "user@example.com", "example.com:443", "https://example.com", "-x.com", "x-.com", strings.Repeat("a", 64) + ".com",
+		"\u200d\xe2\x80", "a\u200d\xe2\x80.example.com", "example.a\u200c\xed"} {
 		if got, err := Domain(bad); err == nil {
 			t.Errorf("Domain(%q) = %q, want refusal", bad, got)
 		}
