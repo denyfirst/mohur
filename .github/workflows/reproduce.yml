@@ -11,6 +11,10 @@ name: Reproduce
 # The build is the tag's own scripts/release-build.ps1, the one the other two
 # use, so a mismatch means different bytes, not a different procedure. CI
 # builds with it on Linux and Windows on every change.
+#
+# The Windows app is not on the release: it goes to the Microsoft Store. It is
+# built here too, before it goes there, and the hash of each of its files is
+# printed. The maintainer submits a package only when its files are the same.
 
 on:
   release:
@@ -126,3 +130,58 @@ jobs:
           else
             echo "::warning::main has changed .allowed_signers since ${TAG}."
           fi
+
+  app:
+    name: Rebuild the Windows app
+    needs: tag
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      # By the commit that was checked, not by the tag's name.
+      - name: Check out the tagged source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKED: ${{ needs.tag.outputs.commit }}
+        run: |
+          set -eu
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            fetch -q --depth 1 origin "${CHECKED}"
+          unset auth
+          git checkout -q --detach "${CHECKED}"
+
+      - name: Install the pinned Node
+        shell: bash
+        run: |
+          set -eu
+          cd "${RUNNER_TEMP}"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.3 \
+            https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip \
+            --output mohur-node.zip
+          printf '%s  %s\n' d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e \
+            mohur-node.zip | sha256sum -c -
+          # Windows' own tar: Git's cannot read a zip, and unzip is not there.
+          "${SYSTEMROOT}/System32/tar.exe" -xf mohur-node.zip
+          cygpath -w "${PWD}/node-v26.15.1-win-x64" >> "${GITHUB_PATH}"
+
+      # The dry run is the same build without a tag's check, which the first
+      # job made, and without asking for vulnerabilities, which an old release
+      # may have by now.
+      - name: Build the app and list its files
+        shell: powershell
+        run: |
+          if (-not (Select-String -Quiet -SimpleMatch 'DryRun' packaging/windows/build.ps1)) {
+            Write-Host "::notice::$env:TAG is from before the package could be built twice and compared."
+            exit 0
+          }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build.ps1 -DryRun
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $list = [IO.File]::ReadAllText("$PWD/.work/store/dry-run/FILES")
+          Write-Host $list
+          $fence = '```'
+          [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "The files of the Windows app in $($env:TAG):`n`n$fence`n$list$fence`n")

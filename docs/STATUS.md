@@ -452,8 +452,16 @@
   other spelling; neither of Node's two settings makes the app trust a server
   whose certificate this computer does not; the window is given its own files
   and no other. The Windows package's own check, against a small package made
-  for it: each file too many, missing or changed is named, and each of
-  Electron's switches set the wrong way.
+  for it: each file too many, missing or changed is named, each of Electron's
+  switches set the wrong way, and each thing it asks of Windows beyond what it
+  needs.
+  The build of that package, in a repository of its own and with stand-ins for
+  npm and Node: a tag that is unsigned, a stranger's, not on `main` or not
+  there is not built; the files are the tag's although the checkout is further
+  on and holds changed, new and ignored files; no setting of npm, Node or
+  Electron reaches the build; each step that fails ends it and leaves nothing.
+  CI then builds the real package of every change on Windows and prints the
+  hash of each file in it.
   The real package was tried on 25 December 2026, before and after: nine ways
   to run other code in it, to debug it or to stop it with a setting were open
   and are closed. It starts, starts again on what it sealed before, and with a
@@ -866,7 +874,7 @@
 - A Microsoft Store listing. The Windows package (MSIX) builds and installs;
   see [packaging/windows](../packaging/windows/README.md). Updates will come
   from the Store. Still needed: the privacy page and terms on denyfirst's
-  website, a test organization for Microsoft's testers, and published hashes
-  of each release's files, so the Store build can be compared with a rebuild.
+  website, the identity that Partner Center gives, and a test organization for
+  Microsoft's testers.
 - Mobile apps, groups, and copying conversation history to a new device.
 - Independent security review.

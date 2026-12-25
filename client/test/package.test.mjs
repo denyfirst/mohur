@@ -23,9 +23,9 @@ function write(dir, files) {
 }
 
 // What the app is built from, with files that stay behind.
-const client = path.join(tmp, 'client');
+const source = path.join(tmp, 'source');
 const inside = {
-  'package.json': '{"name":"mohur-desktop"}',
+  'package.json': '{"name":"mohur-desktop","version":"0.2.0"}',
   'src/main.mjs': 'main', 'src/preload.cjs': 'preload', 'src/core/net.mjs': 'net', 'src/renderer/index.html': 'page',
   'assets/mohur-256.png': 'icon',
   'node_modules/@signalapp/libsignal-client/package.json': '{}', 'node_modules/@signalapp/libsignal-client/zkgroup.js': 'zk',
@@ -34,18 +34,40 @@ const inside = {
   [`${WIN32}/package.json`]: '{}', [`${WIN32}/index.js`]: 'load',
   'node_modules/node-gyp-build/package.json': '{}', 'node_modules/node-gyp-build/index.js': 'i', 'node_modules/node-gyp-build/node-gyp-build.js': 'n', 'node_modules/node-gyp-build/LICENSE': 'MIT',
 };
-write(client, {
+const electron = { 'ffmpeg.dll': 'dll', 'locales/en-US.pak': 'English', 'electron_wer.dll': 'reports', 'LICENSE': 'MIT' };
+const pictures = { 'StoreLogo.scale-100.png': 'logo', 'Square44x44Logo.targetsize-16.png': 'small' };
+write(path.join(source, 'packaging/windows/build/appx'), pictures);
+write(path.join(source, 'client/node_modules/electron/dist'), { ...electron, 'electron.exe': 'MZ', 'locales/az.pak': 'other language' });
+write(path.join(source, 'client'), {
   ...inside, [LIBRARY]: 'x64 library',
   'assets/mohur.svg': 'drawing', 'test/net.test.mjs': 'test', 'node_modules/zod/index.js': 'zod', 'node_modules/@signalapp/libsignal-client/dist/index.d.ts': 'types',
   'node_modules/node-gyp-build/bin.js': 'tool', [`${WIN32}/testing/prebuilds/win32-x64/@signalapp+libsignal-client.node`]: 'test library',
 });
 
-// make writes a package as electron-builder does. change may alter its parts.
+const MANIFEST = `<?xml version="1.0" encoding="utf-8"?>
+<!--suppress XmlUnusedNamespaceDeclaration -->
+<Package xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities">
+  <Identity Name="Denyfirst.Mohur"
+    Publisher="CN=Mohur Test"
+    Version="0.2.0.0" />
+  <Capabilities>
+  <rescap:Capability Name="runFullTrust"/>
+</Capabilities>
+  <Applications>
+    <Application Id="Mohur" Executable="app\\Mohur.exe" EntryPoint="Windows.FullTrustApplication">
+    </Application>
+  </Applications>
+</Package>`;
+
+// make writes a package as build.ps1 unpacks it. change may alter its parts.
 let n = 0;
 function make(change = () => {}) {
   const p = {
     inside: { ...inside }, outside: { [LIBRARY]: 'x64 library' }, fuses: '000011001', version: 1, sentinels: 1, entry: () => {}, exeHash: (h) => h,
-    beside: { 'licenses/LICENSE': 'AGPL', 'licenses/schibsted-grotesk-LICENSE.txt': 'OFL', 'policies/privacy.md': 'p', 'policies/terms.md': 't' }, top: {},
+    beside: { 'licenses/LICENSE': 'AGPL', 'licenses/schibsted-grotesk-LICENSE.txt': 'OFL', 'policies/privacy.md': 'p', 'policies/terms.md': 't' },
+    theirs: { 'ffmpeg.dll': 'dll', 'locales/en-US.pak': 'English', 'Mohur_wer.dll': 'reports', 'LICENSE.electron.txt': 'MIT' },
+    around: { 'AppxManifest.xml': MANIFEST, 'AppxBlockMap.xml': 'x', '[Content_Types].xml': 'x', 'resources.pri': 'x', 'resources.scale-200.pri': 'x',
+      ...Object.fromEntries(Object.entries(pictures).map(([name, text]) => ['assets/' + name, text])) },
   };
   change(p);
   const list = { files: {} }, data = [];
@@ -67,18 +89,21 @@ function make(change = () => {}) {
   for (const [name, text] of Object.entries(p.outside)) put(name, { size: text.length, unpacked: true, integrity: { algorithm: 'SHA256', hash: sha256(text) } });
   const json = Buffer.from(JSON.stringify(list)), room = Math.ceil(json.length / 4) * 4, head = Buffer.alloc(16);
   [4, room + 8, room + 4, json.length].forEach((v, i) => head.writeUInt32LE(v, i * 4));
-  const dir = path.join(tmp, `app${++n}`);
+  const payload = path.join(tmp, `package${++n}`), dir = path.join(payload, 'app');
   const wire = Buffer.concat([Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX'), Buffer.from([p.version, p.fuses.length]), Buffer.from(p.fuses)]);
   write(dir, {
     'Mohur.exe': Buffer.concat([Buffer.from('MZ'), ...Array(p.sentinels).fill(wire), Buffer.from(`[{"file":"resources\\\\app.asar","alg":"SHA256","value":"${p.exeHash(sha256(json))}"}]`)]),
-    'ffmpeg.dll': 'dll',
     'resources/app.asar': Buffer.concat([head, json, Buffer.alloc(room - json.length), ...data]),
     ...Object.fromEntries(Object.entries(p.outside).map(([name, text]) => [`resources/app.asar.unpacked/${name}`, text])),
     ...Object.fromEntries(Object.entries(p.beside).map(([name, text]) => [`resources/${name}`, text])),
-    ...p.top,
+    ...p.theirs,
   });
-  return problems(dir, client);
+  write(payload, p.around);
+  return problems(payload, source);
 }
+
+// manifest makes one whose manifest has `to` in place of `from`.
+const manifest = (from, to) => make((p) => { assert.equal(MANIFEST.split(from).length, 2, from); p.around['AppxManifest.xml'] = MANIFEST.replace(from, () => to); });
 
 test('a package with the app, the three packages it runs and the right switches passes', () => {
   assert.deepEqual(make(), []);
@@ -96,9 +121,51 @@ test('a file that does not belong in the package, or is not what it was built fr
   assert.deepEqual(make((p) => { p.outside[LIBRARY] = 'other library'; }), [`${LIBRARY} is not the file it was built from`]);
   assert.deepEqual(make((p) => { p.beside['default_app.asar'] = 'x'; }), ['resources/default_app.asar does not belong in the package']);
   assert.deepEqual(make((p) => { p.beside['app/package.json'] = 'x'; }), ['resources/app/package.json does not belong in the package']);
-  assert.deepEqual(make((p) => { p.top['other.node'] = 'x'; }), ['other.node is a library that does not belong in the package']);
   const testing = `${WIN32}/testing/prebuilds/win32-x64/@signalapp+libsignal-client.node`;
   assert.ok(make((p) => { p.outside[testing] = 'x'; }).includes(`${testing} does not belong in the package`));
+});
+
+test('Electron’s files are in the package as they came, and every one of them', () => {
+  assert.deepEqual(make((p) => { p.theirs['other.node'] = 'x'; }), ['other.node is not Electron\'s file']);
+  assert.deepEqual(make((p) => { p.theirs['ffmpeg.dll'] = 'changed'; }), ['ffmpeg.dll is not Electron\'s file']);
+  assert.deepEqual(make((p) => { p.theirs['Mohur_wer.dll'] = 'changed'; }), ['Mohur_wer.dll is not Electron\'s file']);
+  assert.deepEqual(make((p) => { delete p.theirs['ffmpeg.dll']; }), ['Electron\'s ffmpeg.dll is missing']);
+  assert.deepEqual(make((p) => { delete p.theirs['LICENSE.electron.txt']; }), ['Electron\'s LICENSE is missing']);
+});
+
+test('around the app are its pictures and Windows’ own files, and no other', () => {
+  assert.deepEqual(make((p) => { p.around['other.exe'] = 'x'; }), ['other.exe does not belong in the package']);
+  assert.deepEqual(make((p) => { p.around['assets/more.png'] = 'x'; }), ['assets/more.png is not the file it was built from']);
+  assert.deepEqual(make((p) => { p.around['assets/StoreLogo.scale-100.png'] = 'x'; }), ['assets/StoreLogo.scale-100.png is not the file it was built from']);
+  for (const name of ['assets/StoreLogo.scale-100.png', 'resources.pri', 'AppxManifest.xml']) assert.deepEqual(make((p) => { delete p.around[name]; }), [`${name} is missing`]);
+});
+
+test('the package asks Windows for what it needs and nothing else', () => {
+  const right = '<rescap:Capability Name="runFullTrust"/>';
+  const wrong = ['the package must ask Windows for runFullTrust and nothing else'];
+  for (const more of ['<Capability Name="internetClient"/>', '<uap:Capability Name="documentsLibrary" />', '<DeviceCapability Name="webcam"/>', '<rescap:Capability\n Name="allowElevation"/>', '<my-own.x:Capability Name="allowElevation"/>']) {
+    assert.deepEqual(manifest(right, right + more), wrong, more);
+  }
+  assert.deepEqual(manifest(right, ''), wrong);
+  assert.deepEqual(manifest('    </Application>', '<Extensions><desktop:Extension Category="windows.startupTask"/></Extensions></Application>'), ['the package must add nothing to Windows']);
+  const start = ['the package must start Mohur.exe and nothing else'];
+  assert.deepEqual(manifest('app\\Mohur.exe', 'app\\other.exe'), start);
+  assert.deepEqual(manifest('  </Applications>', '<Application Id="B" Executable="b.exe"></Application></Applications>'), start);
+  assert.deepEqual(manifest('0.2.0.0', '0.1.0.0'), ['the package does not have the app\'s version, 0.2.0']);
+});
+
+test('nothing in the manifest hides an element from the check, or shows it one that Windows does not see', () => {
+  const wrong = 'the manifest must hold no comment but the builder’s own', more = '<rescap:Capability Name="allowElevation"/>';
+  const end = '</Capabilities>', asks = 'the package must ask Windows for runFullTrust and nothing else';
+  // Windows reads what stands between two CDATA sections; a check that takes
+  // comments out first does not.
+  assert.deepEqual(manifest(end, `<![CDATA[<!--]]>${more}<![CDATA[-->]]>${end}`), [wrong, asks]);
+  const right = '<rescap:Capability Name="runFullTrust"/>';
+  assert.deepEqual(manifest(right, `<!-- ${right} -->`), [wrong]);
+  assert.deepEqual(manifest(right, `<my-own.x:Capability Name="allowElevation"/><!-- ${right} -->`), [wrong, asks]);
+  assert.deepEqual(manifest(end, `<!---->${end}`), [wrong]);
+  assert.deepEqual(manifest('<Package ', '<!DOCTYPE Package [<!ENTITY a "b">]><Package '), [wrong]);
+  assert.deepEqual(manifest('<!--suppress XmlUnusedNamespaceDeclaration -->', ''), []);
 });
 
 test('a file that is missing is named', () => {

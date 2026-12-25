@@ -1,6 +1,5 @@
 # Packages the Mohur desktop app (../../client) for Windows as an MSIX for
 # the Microsoft Store, which signs it. Paths are relative to the app folder.
-# The identity values come from Partner Center; build.ps1 passes them in.
 appId: dev.denyfirst.mohur
 productName: Mohur
 executableName: Mohur
@@ -60,12 +59,19 @@ electronFuses:
 npmRebuild: false
 # The window is English only; other Chromium languages would add about 40 MB.
 electronLanguages: [en-US]
+# The Electron that its npm package installed, after comparing it with the hash
+# it carries. By itself electron-builder would ask the server for the hash too.
+electronDist: node_modules/electron/dist
 nodeGypRebuild: false
 win:
   target:
     - target: appx
       arch: [x64]
   icon: assets/mohur-256.png
+# The identity comes from Partner Center, which gives it once the app's name is
+# reserved, and it is in every package the Store delivers. Until then these two
+# are stand-ins. They change here, before a tag, so that the tag says all of
+# what the package is.
 appx:
   applicationId: Mohur
   identityName: Denyfirst.Mohur

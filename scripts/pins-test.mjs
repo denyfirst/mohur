@@ -15,6 +15,20 @@ assert.deepEqual(real.map((pin) => pin.name), ['Go', 'go.etcd.io/bbolt', 'golang
   '@signalapp/libsignal-client', 'electron', 'zod (override)', 'uuid (override)', 'semver (override)',
   'electron-builder', 'minimatch (override)', 'tar (override)', 'cross-spawn (override)']);
 readHeld(repository, real, new Date().toISOString().slice(0, 10));
+// Every archive of Node.js that a workflow fetches is held to a hash, and the
+// same archive to the same one.
+const hashes = new Map();
+for (const name of repository.list('.github/workflows')) {
+  const text = repository.read(`.github/workflows/${name}`);
+  const fetched = [...text.matchAll(/\/(node-v\S+) \\\n\s+--output (\S+)\n\s+printf '%s {2}%s\\n' ([0-9a-f]{64}) \\\n\s+(\S+) \| sha256sum -c -\n/g)];
+  assert.equal(fetched.length, text.split('nodejs.org').length - 1, `${name}: an archive without its hash`);
+  for (const [, archive, saved, hash, checked] of fetched) {
+    assert.equal(saved, checked, `${name}: ${archive}`);
+    assert.equal(hashes.get(archive) ?? hash, hash, `${name}: ${archive} has another hash elsewhere`);
+    hashes.set(archive, hash);
+  }
+}
+assert.deepEqual([...hashes.keys()].map((one) => one.replace(/^node-v[0-9.]+-/, '')).sort(), ['linux-x64.tar.xz', 'win-x64.zip']);
 // And the files that can hold one: another package.json would not be read.
 assert.deepEqual(execFileSync('git', ['ls-files', '*go.mod', '*package.json', '*Dockerfile*', '*requirements*.txt'], { encoding: 'utf8' })
   .trim().split('\n'), ['client/package.json', 'go.mod', 'packaging/windows/package.json']);
@@ -26,8 +40,8 @@ for (const [a, b, says] of [
 ]) assert.equal(newer(a, b), says, `${a} after ${b}`);
 
 // A small repository, and an upstream where everything is current.
-const nodeLine = (version, folder = version) =>
-  `            https://nodejs.org/dist/v${folder}/node-v${version}-linux-x64.tar.xz \\\n`;
+const nodeLine = (version, folder = version, system = 'linux-x64.tar.xz') =>
+  `            https://nodejs.org/dist/v${folder}/node-v${version}-${system} \\\n`;
 const tree = {
   'go.mod': 'module example.test/m\n\ngo 1.27.5\n\nrequire (\n\texample.test/a v1.2.3\n)\n\nrequire example.test/b v0.0.0-20240726163527-a2c0da244d78 // indirect\n',
   '.github/workflows/ci.yml': `      # go install example.test/old/cmd/tool@v0.0.1
@@ -36,7 +50,7 @@ const tree = {
           go install example.test/t/v2/cmd/tool@v2.0.0
           go install ./cmd/own
           npm ci --ignore-scripts
-${nodeLine('26.13.1')}`,
+${nodeLine('26.13.1')}${nodeLine('26.13.1', '26.13.1', 'win-x64.zip')}`,
   '.github/workflows/release.yml': `          GOBIN="\${RUNNER_TEMP}/tools" go install example.test/t/v2/cmd/tool@v2.0.0\n${nodeLine('26.13.1')}`,
   'client/package.json': JSON.stringify({
     version: '0.2.0',
@@ -210,6 +224,8 @@ for (const [changed, why] of [
   [{ [ci]: `${tree[ci]}          curl -O https://github.com/a/b/releases/download/v1/b\n` }, 'without a version'],
   [{ [ci]: tree[ci].replace(nodeLine('26.13.1'), nodeLine('26.13.1', '26.13.0')) }, 'without a version'],
   [{ [ci]: tree[ci].replace(nodeLine('26.13.1'), nodeLine('26.13.0')) }, 'Node.js is 26.13.0 in .* and 26.13.1 in'],
+  [{ [ci]: `${tree[ci]}${nodeLine('26.13.0', '26.13.0', 'win-x64.zip')}` }, 'Node.js is 26.13.1 in .* and 26.13.0 in'],
+  [{ [ci]: `${tree[ci]}${nodeLine('26.13.1', '26.13.1', 'win-x64.msi')}` }, 'without a version'],
   [appWith({ dependencies: { '@scope/core': '^0.9.0' } }), 'without an exact version: @scope/core'],
   [appWith({ dependencies: { '@scope/core': 'latest' } }), 'without an exact version: @scope/core'],
   [appWith({ devDependencies: { shell: '45.4.1-beta.1' } }), 'without an exact version: shell'],

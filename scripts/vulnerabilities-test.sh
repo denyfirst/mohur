@@ -178,8 +178,8 @@ else
 	right=$((right + 1))
 fi
 # The scanner and Node are the ones CI uses: a version moved in one file only
-# would let the two answer differently.
-for pin in 'govulncheck@v[0-9.]*' 'node-v[0-9.]*-linux-x64.tar.xz' '[0-9a-f]\{64\}'; do
+# would let the two answer differently. pins-test.mjs holds Node's hash the same.
+for pin in 'govulncheck@v[0-9.]*' 'node-v[0-9.]*-linux-x64.tar.xz'; do
 	cases=$((cases + 1))
 	mine=$(grep -o "${pin}" "${watch}" | sort -u)
 	if [ -n "${mine}" ] && [ "${mine}" = "$(grep -o "${pin}" "${root}/.github/workflows/ci.yml" | sort -u)" ]; then

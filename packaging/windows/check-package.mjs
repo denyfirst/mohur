@@ -1,6 +1,6 @@
-// Holds a built Windows app against what it may carry and how it must be set.
-// build.ps1 runs it on every build, and it needs none of the build tools:
-//   node check-package.mjs <win-unpacked> <client>
+// Holds a built Windows package against what it may carry and how it must be
+// set. build.ps1 runs it on every build, and it needs none of the build tools:
+//   node check-package.mjs <unpacked .appx> <source it was built from>
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +19,18 @@ const INSIDE = [
   /^node_modules\/node-gyp-build\/(package\.json|index\.js|node-gyp-build\.js|LICENSE|SECURITY\.md)$/,
 ];
 
-// What lies beside it.
+// What the package holds besides the app in app/, and the pictures in assets/.
+const AROUND = ['AppxBlockMap.xml', 'AppxManifest.xml', '[Content_Types].xml', 'resources.pri', 'resources.scale-200.pri'];
+
+// The one comment the builder writes into the manifest. Another, a CDATA section
+// or a DOCTYPE could keep an element out of this check's sight, or show it one
+// that Windows does not see.
+const COMMENT = '<!--suppress XmlUnusedNamespaceDeclaration -->';
+
+// Electron's files that the builder gives another name.
+const RENAMED = { 'LICENSE.electron.txt': 'LICENSE', 'Mohur_wer.dll': 'electron_wer.dll' };
+
+// What lies beside app.asar.
 const BESIDE = ['app.asar', `app.asar.unpacked/${LIBRARY}`, 'licenses/LICENSE', 'licenses/schibsted-grotesk-LICENSE.txt', 'policies/privacy.md', 'policies/terms.md'];
 
 // Electron's switches in Mohur.exe, in their order: 1 is on, 0 is off. An
@@ -63,14 +74,50 @@ function readAsar(file) {
   return { hash: sha256(list), files };
 }
 
-// problems lists what is wrong with the app in dir, built from client.
-export function problems(dir, client) {
+const same = (a, b) => fs.existsSync(b) && fs.readFileSync(a).equals(fs.readFileSync(b));
+
+// around lists what is wrong with the package in dir outside app/, and with
+// what it asks of Windows.
+function around(dir, source) {
   const wrong = [];
+  const art = path.join(source, 'packaging', 'windows', 'build', 'appx');
+  const files = filesUnder(dir).filter((f) => !f.startsWith('app/'));
+  for (const f of files) {
+    if (f.startsWith('assets/')) {
+      if (!same(path.join(dir, f), path.join(art, f.slice(7)))) wrong.push(`${f} is not the file it was built from`);
+    } else if (!AROUND.includes(f)) wrong.push(`${f} does not belong in the package`);
+  }
+  for (const f of [...AROUND, ...filesUnder(art).map((f) => 'assets/' + f)]) if (!files.includes(f)) wrong.push(`${f} is missing`);
+  if (!files.includes('AppxManifest.xml')) return wrong;
+  const manifest = fs.readFileSync(path.join(dir, 'AppxManifest.xml'), 'utf8');
+  if (manifest.split('<!').length !== manifest.split(COMMENT).length) wrong.push('the manifest must hold no comment but the builder’s own');
+  const all = (tag) => [...manifest.matchAll(new RegExp(`<(?:[^\\s<>/:]+:)?${tag}\\b[^>]*>`, 'g'))].map((m) => m[0]);
+  const { version } = JSON.parse(fs.readFileSync(path.join(source, 'client', 'package.json'), 'utf8'));
+  if (!all('Identity').join().includes(` Version="${version}.0"`)) wrong.push(`the package does not have the app's version, ${version}`);
+  if (all('(?:\\w*Capability)').join() !== '<rescap:Capability Name="runFullTrust"/>') wrong.push('the package must ask Windows for runFullTrust and nothing else');
+  if (all('Extension').length) wrong.push('the package must add nothing to Windows');
+  if (all('Application').join() !== '<Application Id="Mohur" Executable="app\\Mohur.exe" EntryPoint="Windows.FullTrustApplication">') wrong.push('the package must start Mohur.exe and nothing else');
+  return wrong;
+}
+
+// problems lists what is wrong with the package unpacked in payload, built
+// from the source tree in source.
+export function problems(payload, source) {
+  const wrong = around(payload, source);
+  const dir = path.join(payload, 'app');
+  const client = path.join(source, 'client');
+  // Electron's own files are in it as they are, and all of them.
+  const electron = path.join(client, 'node_modules', 'electron', 'dist');
+  const theirs = filesUnder(electron).filter((f) => f !== 'electron.exe' && (!f.startsWith('locales/') || f === 'locales/en-US.pak'));
+  const ours = filesUnder(dir).filter((f) => f !== 'Mohur.exe' && !f.startsWith('resources/'));
+  for (const f of ours) if (!same(path.join(dir, f), path.join(electron, RENAMED[f] ?? f))) wrong.push(`${f} is not Electron's file`);
+  const named = ours.map((f) => RENAMED[f] ?? f);
+  for (const f of theirs) if (!named.includes(f)) wrong.push(`Electron's ${f} is missing`);
+
   const resources = path.join(dir, 'resources');
   const beside = filesUnder(resources);
   for (const f of beside) if (!BESIDE.includes(f)) wrong.push(`resources/${f} does not belong in the package`);
   for (const f of BESIDE) if (!beside.includes(f)) wrong.push(`resources/${f} is missing`);
-  for (const f of filesUnder(dir)) if (f.endsWith('.node') && f !== `resources/app.asar.unpacked/${LIBRARY}`) wrong.push(`${f} is a library that does not belong in the package`);
   if (!beside.includes('app.asar')) return wrong;
 
   const { hash, files } = readAsar(path.join(resources, 'app.asar'));

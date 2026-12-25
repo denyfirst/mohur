@@ -265,6 +265,56 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 
+  # What the Microsoft Store gets is built from a tag with the same script, on
+  # the maintainer's machine. Here it builds each change, to the last file.
+  windows-package:
+    name: Windows package
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the exact event commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            fetch -q --depth 1 origin "${GITHUB_SHA}"
+          unset auth
+          git checkout -q FETCH_HEAD
+
+      - name: Install the pinned Node
+        shell: bash
+        run: |
+          set -eu
+          cd "${RUNNER_TEMP}"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.3 \
+            https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip \
+            --output mohur-node.zip
+          printf '%s  %s\n' d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e \
+            mohur-node.zip | sha256sum -c -
+          # Windows' own tar: Git's cannot read a zip, and unzip is not there.
+          "${SYSTEMROOT}/System32/tar.exe" -xf mohur-node.zip
+          cygpath -w "${PWD}/node-v26.15.1-win-x64" >> "${GITHUB_PATH}"
+
+      - name: Check that the package is built only from what a signed tag holds
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-test.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Build the package and list its files
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build.ps1 -DryRun
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Content .work/store/dry-run/FILES
+
   analysis:
     name: Static and vulnerability analysis
     runs-on: ubuntu-24.04
