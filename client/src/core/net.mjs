@@ -1,6 +1,9 @@
-// HTTPS and DNS for the app. Certificates are always verified. A lab or a
-// company with a private certificate authority can add CAs and choose a DNS
-// server; nothing here can turn verification off.
+// HTTPS and DNS for the app. Certificates are always verified, against the
+// authorities that come with the app and the ones Windows trusts, which is
+// where a company adds its own. The lab can add one more and choose a DNS
+// server. Nothing here turns verification off, and nor does the environment:
+// Node by itself also takes NODE_EXTRA_CA_CERTS and
+// NODE_TLS_REJECT_UNAUTHORIZED (S64).
 import dns from 'node:dns';
 import https from 'node:https';
 import tls from 'node:tls';
@@ -27,14 +30,10 @@ export class Unreachable extends Error {
 
 export class Net {
   constructor({ resolver, extraCA } = {}) {
-    let ca;
-    try {
-      ca = [...tls.getCACertificates('default'), ...tls.getCACertificates('system')];
-    } catch {
-      ca = [...tls.rootCertificates];
-    }
+    const ca = [...tls.rootCertificates];
+    try { ca.push(...tls.getCACertificates('system')); } catch { /* the app's own are enough to start */ }
     if (extraCA) ca.push(extraCA);
-    this.agent = new https.Agent({ ca, keepAlive: true, maxSockets: 8, minVersion: 'TLSv1.2' });
+    this.agent = new https.Agent({ ca, rejectUnauthorized: true, keepAlive: true, maxSockets: 8, minVersion: 'TLSv1.2' });
     this.resolver = new dns.promises.Resolver({ timeout: 5000, tries: 2 });
     if (resolver) {
       this.resolver.setServers([resolver]);

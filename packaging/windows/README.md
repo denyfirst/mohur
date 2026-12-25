@@ -19,14 +19,25 @@ Partner Center shows for the app:
 
 ## What goes in
 
-- `src`, `assets` and `package.json` from the app, and the app's production
-  dependencies.
+- `src`, the icon and `package.json` from the app.
+- Of third-party packages, the three the app runs: `libsignal-client`, its
+  Windows library, and `node-gyp-build`, which loads that library. libsignal
+  names more, such as `zod`, but only for its types. They were 843 of the
+  1,010 files in `app.asar`, and none of them ever ran.
 - One libsignal library, the x64 one. libsignal also ships one for arm64 and
-  two for its own tests; `build.ps1` fails when any of them is in the package.
+  two for its own tests.
+- The licences of Mohur and of its typeface, the privacy page and the terms.
 - Only English Chromium resources, because the window is English only.
 - Tile and taskbar images from `build/appx`. They are made from
   `client/assets/mohur.svg` at each scale and target size, so Windows never
   stretches a small image.
+
+`build.ps1` ends with `check-package.mjs`, which fails the build when a file is
+there that does not belong, is missing, or differs from the one it was built
+from, and when one of Electron's switches in `Mohur.exe` is not as Mohur wants
+it. A new Electron that has another switch fails too, until someone has looked
+at it. [ARCHITECTURE.md](../../docs/ARCHITECTURE.md#what-the-installed-app-takes-from-outside)
+says what the switches are for.
 
 The package declares `runFullTrust`, as every Electron app must, and needs
 Windows 10 1809 or later. electron-builder uses its current Windows SDK tools
@@ -92,6 +103,14 @@ On 24 November 2026 this was done on Windows 11 (26200) with the lab:
 - It started from its package and sealed its key with the operating system.
 - The same build, outside the package, joined a lab organization and
   exchanged messages both ways.
+
+A build no longer takes the lab's DNS server and certificate authority. To try
+the packaged files against the lab, start them with the Electron that
+`npm ci` installs in `client`:
+
+```powershell
+npx electron ..\.work\dist\windows\win-unpacked\resources\app.asar --profile=aylin
+```
 
 ## What the Store asks of Mohur
 

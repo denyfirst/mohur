@@ -1,16 +1,18 @@
 // Mohur desktop app, main process. It owns the engine and the keys; the
 // window is sandboxed, has no Node, loads only the app's own files and
 // reaches the engine through the few calls preload.cjs exposes.
-import { app, BrowserWindow, crashReporter, dialog, ipcMain, Menu, nativeTheme, safeStorage, session, shell } from 'electron';
+import './installed.mjs';
+import { app, BrowserWindow, crashReporter, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell } from 'electron';
 import { rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { dropReports, Reopener } from './core/crashes.mjs';
 import { Engine, NotSent } from './core/engine.mjs';
 import { canRun, cleanFileName, nameToSave } from './core/files.mjs';
 import { Net } from './core/net.mjs';
+import { PAGE, SCHEME, servePage } from './core/page.mjs';
 import { Picked } from './core/picked.mjs';
 import { parsePolicy, POLICIES } from './core/policy.mjs';
 import { saveFile } from './core/saving.mjs';
@@ -18,7 +20,7 @@ import { KeyFile, Vault } from './core/vault.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const rendererDir = path.join(here, 'renderer');
-const indexURL = pathToFileURL(path.join(rendererDir, 'index.html')).href;
+protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true } }]);
 // The privacy page and terms of use ship with the app (docs/policies).
 const policyDir = app.isPackaged ? path.join(process.resourcesPath, 'policies') : path.join(here, '..', '..', 'docs', 'policies');
 
@@ -106,7 +108,7 @@ async function askOpenAgain() {
 }
 
 function openPage() {
-  win.loadURL(indexURL).catch((e) => console.log('[mohur] the window\'s page did not open:', e.message));
+  win.loadURL(PAGE).catch((e) => console.log('[mohur] the window\'s page did not open:', e.message));
 }
 
 // openEngine opens the vault and the engine on it, or gives null when the
@@ -119,11 +121,11 @@ async function openEngine() {
     log: (m) => console.log('[mohur]', m),
   });
   if (!vault) return null;
-  // MOHUR_RESOLVER and MOHUR_EXTRA_CA exist for a company's private DNS or CA
-  // and for the local lab. Certificates are verified either way.
-  let extraCA;
-  if (process.env.MOHUR_EXTRA_CA) extraCA = await fs.readFile(process.env.MOHUR_EXTRA_CA, 'utf8');
-  const net = new Net({ resolver: process.env.MOHUR_RESOLVER || undefined, extraCA });
+  // MOHUR_RESOLVER and MOHUR_EXTRA_CA are for the local lab, and only when the
+  // app runs from its source. Certificates are verified either way.
+  const lab = app.isPackaged ? {} : process.env;
+  const extraCA = lab.MOHUR_EXTRA_CA ? await fs.readFile(lab.MOHUR_EXTRA_CA, 'utf8') : undefined;
+  const net = new Net({ resolver: lab.MOHUR_RESOLVER || undefined, extraCA });
   const e = new Engine(vault, net, { label: os.hostname().slice(0, 60) || 'Computer', log: (m) => console.log('[mohur]', m), appVersion: app.getVersion() });
   e.on('update', () => win && !win.isDestroyed() && win.webContents.send('update'));
   // A computer answered the code this one shows.
@@ -132,7 +134,7 @@ async function openEngine() {
 }
 
 function fromApp(event) {
-  return event.senderFrame && event.senderFrame.url === indexURL;
+  return event.senderFrame && event.senderFrame.url === PAGE;
 }
 
 function handle(name, fn) {
@@ -258,6 +260,7 @@ function wire() {
 }
 
 function harden() {
+  protocol.handle(SCHEME, servePage(rendererDir, fs.readFile));
   session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   app.on('web-contents-created', (_e, contents) => {

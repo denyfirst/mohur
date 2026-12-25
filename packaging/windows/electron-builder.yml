@@ -8,28 +8,55 @@ copyright: "Copyright © denyfirst. AGPL-3.0-only."
 directories:
   output: ../.work/dist/windows
   buildResources: ../packaging/windows/build
+# check-package.mjs holds what is built against the same rules.
 files:
   - package.json
   - src/**
-  - assets/**
-  - "!test/**"
+  - assets/*.png
+  # Of the third-party packages, only the three the app runs. libsignal names
+  # others, such as zod, for its types alone.
+  - "!node_modules/!(@signalapp|node-gyp-build)/**"
+  - "!node_modules/@signalapp/!(libsignal-client|libsignal-client-win32)/**"
+  - "!node_modules/@signalapp/*/node_modules/**"
+  # node-gyp-build's tools for building a library.
+  - "!node_modules/node-gyp-build/{bin,build-test,optional}.js"
   # One processor per package: the x64 build carries only the x64 library.
   - "!node_modules/@signalapp/libsignal-client-win32/prebuilds/win32-arm64/**"
   # Nor the libraries for libsignal's own tests, which it loads in place of the
-  # real one when LIBSIGNAL_TESTING is set. build.ps1 checks what is left.
+  # real one when LIBSIGNAL_TESTING is set.
   - "!node_modules/@signalapp/libsignal-client-win32/testing/**"
-# The privacy page and terms of use, which the app shows from these files.
+  - "!**/*.{ts,mts,cts,map}"
+# The privacy page and terms of use, which the app shows from these files, and
+# the licences of the app and its typeface.
 extraResources:
   - from: ../docs/policies
     to: policies
     filter: [privacy.md, terms.md]
+  - from: ../LICENSE
+    to: licenses/LICENSE
+  - from: ../docs/third-party/schibsted-grotesk-LICENSE.txt
+    to: licenses/schibsted-grotesk-LICENSE.txt
 # The current Windows SDK tools (10.0.26100); the default bundle is too old to
 # sign MSIX on Windows 11. Checksums are pinned inside electron-builder.
 toolsets:
   winCodeSign: "1.1.0"
-asar: true
+# Only the library itself lies outside app.asar, as Windows loads it from a
+# file. What loads it stays inside, where Electron checks each file it reads.
+asar:
+  smartUnpack: false
 asarUnpack:
   - "**/*.node"
+# Electron's switches for people who build apps, set in Mohur.exe itself. Off:
+# running as plain Node, NODE_OPTIONS and NODE_EXTRA_CA_CERTS, --inspect, and
+# more rights for file: pages than a browser gives them. On: only app.asar is
+# run, and only while each file in it has the hash that Mohur.exe holds.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  grantFileProtocolExtraPrivileges: false
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
 npmRebuild: false
 # The window is English only; other Chromium languages would add about 40 MB.
 electronLanguages: [en-US]

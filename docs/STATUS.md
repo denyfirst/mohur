@@ -91,8 +91,9 @@
   privacy page and terms of use shown in the app (joining accepts them),
   crash reports that stay on the computer and go right after a crash of the
   window, or at the next start, a window that is opened again when its page
-  crashes, and a colleague or partner who left: the conversation stays
-  readable, says so and takes no new message. An app whose organization
+  crashes, an installed app that takes no setting from the environment and no
+  switch on its command line, and a colleague or partner who left: the
+  conversation stays readable, says so and takes no new message. An app whose organization
   removed it says so, stops and keeps its conversations, unless the
   organization chose that it deletes them. An app deletes messages older than its organization keeps them,
   counted from when they reached it, and says so in every conversation; a
@@ -445,6 +446,18 @@
   asked, once, yes beginning the count again and no quitting; one that ends
   now and then is never asked about, and a closed window is not opened. The
   crash reports go, and nothing else of the crash reporter's.
+  The installed app: every setting that the shipped libraries read is taken
+  out of the environment, before any of them is loaded, and what Windows gives
+  each program stays; only a profile's name passes on the command line, in no
+  other spelling; neither of Node's two settings makes the app trust a server
+  whose certificate this computer does not; the window is given its own files
+  and no other. The Windows package's own check, against a small package made
+  for it: each file too many, missing or changed is named, and each of
+  Electron's switches set the wrong way.
+  The real package was tried on 25 December 2026, before and after: nine ways
+  to run other code in it, to debug it or to stop it with a setting were open
+  and are closed. It starts, starts again on what it sealed before, and with a
+  switch says why it does not.
   Files without servers: a file going up or coming down holds up no message
   and nothing queued; someone blocked before is not uploaded to, someone
   blocked while it went up gets no message, an app that set its

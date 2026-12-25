@@ -1,0 +1,117 @@
+// Holds a built Windows app against what it may carry and how it must be set.
+// build.ps1 runs it on every build, and it needs none of the build tools:
+//   node check-package.mjs <win-unpacked> <client>
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const LIBRARY = 'node_modules/@signalapp/libsignal-client-win32/prebuilds/win32-x64/@signalapp+libsignal-client.node';
+
+// What app.asar holds: the app's own files, and of three third-party packages
+// what runs, with their licences.
+const INSIDE = [
+  /^package\.json$/,
+  /^src\/([a-z-]+\/)*[a-z-]+\.(mjs|cjs|html|css|woff2)$/,
+  /^assets\/[a-z0-9-]+\.png$/,
+  /^node_modules\/@signalapp\/libsignal-client\/(package\.json|zkgroup\.js|dist\/([\w.-]+\/)*[\w.-]+\.js|dist\/acknowledgments\.md)$/,
+  /^node_modules\/@signalapp\/libsignal-client-win32\/(package\.json|index\.js)$/,
+  /^node_modules\/node-gyp-build\/(package\.json|index\.js|node-gyp-build\.js|LICENSE|SECURITY\.md)$/,
+];
+
+// What lies beside it.
+const BESIDE = ['app.asar', `app.asar.unpacked/${LIBRARY}`, 'licenses/LICENSE', 'licenses/schibsted-grotesk-LICENSE.txt', 'policies/privacy.md', 'policies/terms.md'];
+
+// Electron's switches in Mohur.exe, in their order: 1 is on, 0 is off. An
+// Electron with another switch does not pass until someone has looked at it.
+const FUSES = [
+  ['runs as plain Node', '0'],
+  ['encrypts cookies, of which there are none', '0'],
+  ['takes NODE_OPTIONS and NODE_EXTRA_CA_CERTS', '0'],
+  ['takes --inspect', '0'],
+  ['checks the files in app.asar', '1'],
+  ['runs app.asar only', '1'],
+  ['has a V8 snapshot of its own', '0'],
+  ['gives file: pages more rights', '0'],
+  ['guards WebAssembly memory with trap handlers', '1'],
+];
+const SENTINEL = 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX';
+
+const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
+
+function filesUnder(dir, below = '') {
+  return fs.readdirSync(path.join(dir, below), { withFileTypes: true }).flatMap((e) => {
+    const name = below + e.name;
+    return e.isDirectory() ? filesUnder(dir, name + '/') : [name];
+  }).sort();
+}
+
+// readAsar gives the hash of the archive's list, and each file's name with its
+// entry in that list and, unless it lies outside, its bytes.
+function readAsar(file) {
+  const all = fs.readFileSync(file);
+  const list = all.subarray(16, 16 + all.readUInt32LE(12));
+  const start = 8 + all.readUInt32LE(4);
+  const files = new Map();
+  const walk = (dir, below) => {
+    for (const [name, e] of Object.entries(dir.files)) {
+      if (e.files) walk(e, below + name + '/');
+      else files.set(below + name, { ...e, data: e.unpacked || e.link ? null : all.subarray(start + Number(e.offset), start + Number(e.offset) + e.size) });
+    }
+  };
+  walk(JSON.parse(list.toString('utf8')), '');
+  return { hash: sha256(list), files };
+}
+
+// problems lists what is wrong with the app in dir, built from client.
+export function problems(dir, client) {
+  const wrong = [];
+  const resources = path.join(dir, 'resources');
+  const beside = filesUnder(resources);
+  for (const f of beside) if (!BESIDE.includes(f)) wrong.push(`resources/${f} does not belong in the package`);
+  for (const f of BESIDE) if (!beside.includes(f)) wrong.push(`resources/${f} is missing`);
+  for (const f of filesUnder(dir)) if (f.endsWith('.node') && f !== `resources/app.asar.unpacked/${LIBRARY}`) wrong.push(`${f} is a library that does not belong in the package`);
+  if (!beside.includes('app.asar')) return wrong;
+
+  const { hash, files } = readAsar(path.join(resources, 'app.asar'));
+  for (const [name, f] of files) {
+    if (name === LIBRARY) {
+      if (!f.unpacked) wrong.push(`${name} must lie outside app.asar`);
+      continue;
+    }
+    if (!INSIDE.some((r) => r.test(name))) wrong.push(`${name} does not belong in the package`);
+    if (!f.data) {
+      wrong.push(`${name} must be a file inside app.asar`);
+      continue;
+    }
+    if (f.integrity?.algorithm !== 'SHA256' || f.integrity.hash !== sha256(f.data)) wrong.push(`${name} does not have the hash that app.asar gives it`);
+    // The builder shortens each package.json; every other file goes in as it is.
+    if (name.endsWith('package.json')) continue;
+    const from = path.join(client, name);
+    if (!fs.existsSync(from) || !fs.readFileSync(from).equals(f.data)) wrong.push(`${name} is not the file it was built from`);
+  }
+  const wanted = ['package.json', ...['src', 'assets', 'node_modules/@signalapp/libsignal-client', 'node_modules/@signalapp/libsignal-client-win32', 'node_modules/node-gyp-build']
+    .flatMap((d) => filesUnder(client, d + '/'))].filter((name) => INSIDE.some((r) => r.test(name)));
+  for (const name of [...wanted, LIBRARY]) if (!files.has(name)) wrong.push(`${name} is missing from the package`);
+  const library = `app.asar.unpacked/${LIBRARY}`;
+  if (beside.includes(library) && !fs.readFileSync(path.join(resources, library)).equals(fs.readFileSync(path.join(client, LIBRARY)))) wrong.push(`${LIBRARY} is not the file it was built from`);
+
+  const exe = fs.readFileSync(path.join(dir, 'Mohur.exe'));
+  if (!exe.includes(`"file":"resources\\\\app.asar","alg":"SHA256","value":"${hash}"`)) wrong.push('Mohur.exe does not hold the hash of app.asar');
+  const at = exe.indexOf(SENTINEL) + SENTINEL.length;
+  if (at < SENTINEL.length || exe.indexOf(SENTINEL, at) >= 0 || exe[at] !== 1) {
+    wrong.push('Electron’s switches cannot be read in Mohur.exe');
+  } else {
+    const set = exe.subarray(at + 2, at + 2 + exe[at + 1]).toString('latin1');
+    if (set.length !== FUSES.length) wrong.push(`Electron has ${set.length} switches, and this check knows ${FUSES.length}`);
+    FUSES.forEach(([what, want], i) => { if (set[i] !== want) wrong.push(`the switch "${what}" must be ${want === '1' ? 'on' : 'off'}`); });
+  }
+  return wrong;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const wrong = problems(process.argv[2], process.argv[3]);
+  for (const w of wrong) console.error(w);
+  if (wrong.length) process.exit(1);
+  console.log('the package holds what it should, and nothing else');
+}
