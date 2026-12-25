@@ -65,7 +65,7 @@ func partnersLab(t *testing.T, domains ...string) (l *lab, alpha *org, partners 
 // any point of what a test does next: it says that its sender runs this
 // version, it fills a list the test has just emptied, a Refresh joins the
 // older read it began, and a side whose connection has just ended is told so.
-func quiet(t *testing.T, orgs ...*org) {
+func quiet(t testing.TB, orgs ...*org) {
 	t.Helper()
 	for _, o := range orgs {
 		o.srv.tellWork.Wait()

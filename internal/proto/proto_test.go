@@ -26,6 +26,24 @@ func TestDomainNormalizesAndRefuses(t *testing.T) {
 	}
 }
 
+// A URL leads such a name to an IPv4 address, or takes it for a wrong one.
+// The app refuses the same names (client/test/proto.test.mjs).
+func TestDomainRefusesWhatURLsTakeForAnAddress(t *testing.T) {
+	for _, bad := range []string{"127.1", "10.1", "0.0000", "0x7f.1", "1.0x7f000001", "example.0x", "example.0XfF", "example.123", "a.b.0", "example.１２３"} {
+		if got, err := Domain(bad); err == nil {
+			t.Errorf("Domain(%q) = %q, want refusal", bad, got)
+		}
+		if got, err := ServerName("mohur."+bad, bad); err == nil {
+			t.Errorf("ServerName under %q = %q, want refusal", bad, got)
+		}
+	}
+	for _, good := range []string{"127.example", "1.2.3.example", "0x7f.example", "example.0xg", "example.x0", "example.1a", "example.xn--p1ai", "123.az"} {
+		if got, err := Domain(good); err != nil || got != good {
+			t.Errorf("Domain(%q) = %q, %v", good, got, err)
+		}
+	}
+}
+
 func TestServerMustBeUnderTheDomain(t *testing.T) {
 	for _, s := range []string{"example.com", "mohur.example.com", "a.b.example.com:8443"} {
 		if _, err := ServerName(s, "example.com"); err != nil {

@@ -668,6 +668,20 @@
   its own Go; it makes every look also after one that found something; a find,
   a scanner that stops, a release that does not come or a name that is no
   release's ends it as failed; and what reads the code never holds the token.
+  Random input, in CI for ten seconds each (`scripts/fuzz.sh`). Any request to
+  a server with people and a partner, from a stranger, from a person's app or
+  signed by the partner, is answered, never with 500, and the log still does
+  not say who writes with whom; what only a signed-in admin can ask is not
+  tried. Whatever a partner answers, an app waiting for it hears its own
+  server, with no more keys than a person has devices. Of the people a
+  partner signs for, only those under its own domain are kept, each device
+  once. Names, DNS records, an organization's document, signed fields, lists,
+  envelopes and lists of releases are read one way or refused, and the release
+  key's signature holds for nothing but what it signed. The run fails when it
+  finds no test, when one got no input and when one fails, whose input it
+  keeps out of a public log.
+  A domain that a URL takes for an IP address, such as 127.1 or 0x7f.1, is
+  refused by the server and by the app.
   The weekly look at the pinned versions, with answers of its own: each kind
   of pin behind, withdrawn or given up; a hold before, on and after its day,
   and against another version; pins, holds and answers that cannot be read,
@@ -772,7 +786,7 @@
   `release.ps1` signs, 6 of the release check, 9 of the install lines, 14 of
   the statements that push a tag, 19 of what a release is signed for, and
   47 of the nightly look and the workflow that starts it. So were 103 of the
-  weekly look at the pinned versions.
+  weekly look at the pinned versions, and 13 of what random input finds.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
   A sabotage that no longer builds is not counted. The 5 domain-name checks

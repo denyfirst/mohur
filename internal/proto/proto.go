@@ -119,6 +119,8 @@ var profile = idna.New(idna.MapForLookup(), idna.StrictDomainName(true), idna.Tr
 // Domain returns the lowercase ASCII form of a domain name a person typed,
 // or ErrInvalid. Internationalized names become their xn-- form. A domain
 // needs at least two labels; IP addresses, ports and trailing dots are refused.
+// So is a name whose last label is a number, which no domain on the internet
+// has: a URL with 127.1 or 0x7f.1 in it leads to 127.0.0.1.
 func Domain(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" || len(s) > 253 || strings.HasSuffix(s, ".") || strings.ContainsAny(s, ":/@ ") {
@@ -134,7 +136,20 @@ func Domain(s string) (string, error) {
 			return "", ErrInvalid
 		}
 	}
+	if number(ascii[strings.LastIndexByte(ascii, '.')+1:]) {
+		return "", ErrInvalid
+	}
 	return ascii, nil
+}
+
+// number reports whether URLs take a host's last label for a number, and the
+// host for an IPv4 address: decimal digits, or 0x and any hexadecimal ones.
+func number(label string) bool {
+	digits := "0123456789"
+	if hex, ok := strings.CutPrefix(label, "0x"); ok {
+		label, digits = hex, "0123456789abcdef"
+	}
+	return strings.Trim(label, digits) == ""
 }
 
 func label63(l string) bool {
