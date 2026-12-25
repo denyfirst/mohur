@@ -25,8 +25,7 @@ test('a URL with a domain in it leads to that domain', () => {
   // Labels of digits, of 0x and hexadecimal, and of letters, by chance.
   const letters = '0123456789abcdefx-';
   for (let i = 0; i < 20000; i++) {
-    const random = [...crypto.randomBytes(8)];
-    const d = random.map((n, at) => (at && n % 4 === 0 ? '.' : letters[n % letters.length])).join('');
+    const d = Array.from({ length: 8 }, (_, at) => (at && crypto.randomInt(4) === 0 ? '.' : letters[crypto.randomInt(letters.length)])).join('');
     if (!domainOK(d)) continue;
     let host = 'no URL';
     try { host = new URL(`https://${d}/`).hostname; } catch { /* the name is not one a URL takes */ }
