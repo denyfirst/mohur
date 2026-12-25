@@ -574,8 +574,9 @@ copied it, and a saved file stays where it was saved.
 ## Messages
 
 - Sessions use libsignal unchanged: PQXDH for the first message (X25519 with
-  ML-KEM-1024) and the Double Ratchet with its post-quantum extension after.
-  Mohur adds no cryptography of its own.
+  Kyber-1024, which NIST made ML-KEM-1024 with small changes) and the Double
+  Ratchet with its post-quantum extension after. Mohur adds no cryptography
+  of its own.
 - Every week the app makes a new signed prekey and a new post-quantum
   prekey under one id, both signed with its identity key, and gives them to
   its server. Only once the server takes the pair does the app count the old
@@ -599,7 +600,9 @@ copied it, and a saved file stays where it was saved.
   full, keys go without one-time prekeys and the journal says so.
 - A device whose keys do not check out, or that its server hands out no
   keys for, is asked for again after a minute, then twice as long each
-  time, at most an hour, while the app runs.
+  time, at most an hour, while the app runs. A post-quantum key that holds
+  a number out of range is such a key too, even when its device signed it:
+  libsignal refuses it, as section 7.2 of FIPS 203 asks.
 - The app tops up its one-time prekeys, 100 at a time, when its server holds
   fewer than 20, and its server tells it which it holds. One no longer held
   was handed out: the app keeps its private half 63 days from when it first

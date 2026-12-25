@@ -21,7 +21,8 @@ Partner Center shows for the app:
 
 - `src`, `assets` and `package.json` from the app, and the app's production
   dependencies.
-- Only the x64 libsignal library.
+- One libsignal library, the x64 one. libsignal also ships one for arm64 and
+  two for its own tests; `build.ps1` fails when any of them is in the package.
 - Only English Chromium resources, because the window is English only.
 - Tile and taskbar images from `build/appx`. They are made from
   `client/assets/mohur.svg` at each scale and target size, so Windows never

@@ -15,4 +15,9 @@ try {
     npx electron-builder --projectDir ../../client --config ../packaging/windows/electron-builder.yml --win appx --x64 `
         "-c.appx.identityName=$IdentityName" "-c.appx.publisher=$Publisher"
     if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
+    # libsignal also ships a library for arm64 and two for its own tests.
+    $libraries = @(Get-ChildItem ../../.work/dist/windows/win-unpacked -Recurse -File -Filter *.node | ForEach-Object FullName)
+    if ($libraries.Count -ne 1 -or -not $libraries[0].EndsWith('\@signalapp\libsignal-client-win32\prebuilds\win32-x64\@signalapp+libsignal-client.node')) {
+        throw "the package must hold the x64 libsignal library and no other: $($libraries -join ', ')"
+    }
 } finally { Pop-Location }

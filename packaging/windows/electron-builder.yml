@@ -15,6 +15,9 @@ files:
   - "!test/**"
   # One processor per package: the x64 build carries only the x64 library.
   - "!node_modules/@signalapp/libsignal-client-win32/prebuilds/win32-arm64/**"
+  # Nor the libraries for libsignal's own tests, which it loads in place of the
+  # real one when LIBSIGNAL_TESTING is set. build.ps1 checks what is left.
+  - "!node_modules/@signalapp/libsignal-client-win32/testing/**"
 # The privacy page and terms of use, which the app shows from these files.
 extraResources:
   - from: ../docs/policies
