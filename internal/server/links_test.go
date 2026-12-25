@@ -15,7 +15,7 @@ import (
 // computer is a new computer being added to someone's account: the keys its
 // app makes, and nothing else yet.
 type computer struct {
-	t    *testing.T
+	t    testing.TB
 	auth ed25519.PrivateKey
 	keys map[string]any
 	app  *device // asks as an app with no session

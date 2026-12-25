@@ -40,7 +40,7 @@ import (
 // lab is two or more organizations on this computer: a test CA, a DNS server
 // and one real HTTPS mohurd per organization.
 type lab struct {
-	t     *testing.T
+	t     testing.TB
 	ca    *x509.Certificate
 	caKey *ecdsa.PrivateKey
 	dns   *labdns.Server
@@ -131,7 +131,7 @@ const (
 	gateDocCut
 )
 
-func newLab(t *testing.T) *lab {
+func newLab(t testing.TB) *lab {
 	t.Helper()
 	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Mohur test CA"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
@@ -382,7 +382,7 @@ func saysTraffic(line string) bool {
 // namesNoTraffic checks, at the end of every test that runs a server, that
 // its log never said who writes with whom: no address, and no person here
 // beside a partner (C133).
-func (b *logBuffer) namesNoTraffic(t *testing.T, domain string) {
+func (b *logBuffer) namesNoTraffic(t testing.TB, domain string) {
 	t.Helper()
 	for line := range strings.Lines(b.String()) {
 		if saysTraffic(line) {
@@ -580,7 +580,7 @@ func (d *device) inbox() []proto.Envelope {
 	return res.Envelopes
 }
 
-func connect(t *testing.T, a, b *org) {
+func connect(t testing.TB, a, b *org) {
 	t.Helper()
 	var preview map[string]any
 	a.adminCall("partners/preview", map[string]any{"domain": b.domain}, &preview, 200)

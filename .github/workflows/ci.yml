@@ -312,3 +312,12 @@ jobs:
 
       - name: Check that the nightly look reads all it should and hides nothing
         run: sh scripts/vulnerabilities-test.sh
+
+      # Here and not beside the other tests, which take longer than this job.
+      - name: Feed random input to what reads data from outside
+        run: |
+          set -eu
+          GOTOOLCHAIN="go$(sed -n 's/^go //p' go.mod)"
+          export GOTOOLCHAIN
+          sh scripts/fuzz-test.sh
+          sh scripts/fuzz.sh 10s

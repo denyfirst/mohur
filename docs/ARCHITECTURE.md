@@ -31,13 +31,15 @@ server.
 
    The admin adds it once and presses **Check**. The server name must be the
    domain itself or a name under it, so a spoofed answer that points elsewhere
-   is refused. Exactly one record may start `v=mohur1`: with two, such as an
-   old one left after Mohur was set up again, partners refuse the domain
-   rather than let whoever answers DNS choose. Check, and a partner's
-   Connect, say which is wrong: no record, more than one, one that cannot be
-   read (such as one pasted with quotes), or DNS that did not answer. A check
-   DNS gave no answer to changes nothing, so a resolver failing for a while
-   does not mark a right domain as unverified.
+   is refused. A domain has at least two labels, the last of them no number:
+   `127.1` or `0x7f.1` in a URL is the address 127.0.0.1. Exactly one record
+   may start `v=mohur1`: with two, such as an old one left after Mohur was
+   set up again, partners refuse the domain rather than let whoever answers
+   DNS choose. Check, and a partner's Connect, say which is wrong: no record,
+   more than one, one that cannot be read (such as one pasted with quotes),
+   or DNS that did not answer. A check DNS gave no answer to changes nothing,
+   so a resolver failing for a while does not mark a right domain as
+   unverified.
 
 2. **Organization.** `https://<server>/.well-known/mohur` returns the domain,
    display name, server and key, signed by that key, over verified TLS. Mohur

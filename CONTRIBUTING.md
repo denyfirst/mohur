@@ -45,6 +45,11 @@ real change happened. Prefer removing a feature to adding a step.
   break that nothing catches gets a test, or a comment that says why the code
   is right.
 - A sentence that promises something in a document has a test behind it.
+- What reads data from outside has a fuzz test beside its other tests, with
+  examples of what it takes and refuses. CI runs each for a few seconds; run
+  yours for longer before it is pushed: `sh scripts/fuzz.sh 5m FuzzName`.
+  An input that fails is written into `testdata/fuzz`: commit it with the fix.
+  CI's log is public, so it names a test that fails and not the input.
 - Run `scripts/check.ps1` before a commit, with `-Analysis` when staticcheck,
   gosec and govulncheck are installed.
 

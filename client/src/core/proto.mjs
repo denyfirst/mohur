@@ -58,8 +58,11 @@ export function sign(privateKey, context, ...fields) {
 
 const label = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 
+// domainOK mirrors proto.Domain for a name in its lowercase ASCII form. One
+// whose last label is a number is refused: a URL takes it for an IPv4 address.
 export function domainOK(d) {
-  return typeof d === 'string' && d.length <= 253 && d.includes('.') && d.split('.').every((l) => label.test(l));
+  return typeof d === 'string' && d.length <= 253 && d.includes('.') && d.split('.').every((l) => label.test(l)) &&
+    !/\.(?:[0-9]+|0x[0-9a-f]*)$/.test(d);
 }
 
 export function parseAddress(a) {
