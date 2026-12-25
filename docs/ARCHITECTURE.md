@@ -1115,6 +1115,40 @@ something was not sent, or a file not saved, is said where it belongs and
 stays there: under the message or the file, or above the message box when no
 message was left (`client/src/renderer/drafts.mjs`).
 
+## What the installed app takes from outside
+
+Electron, Node, Chromium and libsignal take many settings from the environment
+and the command line, for people who build software with them. In an installed
+app each is a way to run other code as Mohur, to read its window or to make it
+trust another server, so the installed app takes none of them:
+
+- **The program itself** (`electronFuses` in
+  `packaging/windows/electron-builder.yml`). `Mohur.exe` does not run as plain
+  Node and takes no `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS` or `--inspect`. It
+  runs `app.asar` and nothing in its place, and every file in there must have
+  the hash that `Mohur.exe` holds. libsignal's library is the one file outside:
+  Windows loads it from the disk, where the Store's signature protects it.
+- **The environment** (`client/src/installed.mjs`). Before anything else of the
+  app is run, the settings of Node, Electron, npm, libsignal and its loader are
+  taken out. One of them named a folder to load another libsignal from. A test
+  reads the shipped libraries, and fails when one of them reads a new setting.
+- **The command line.** A profile's name is all it may hold. With anything
+  else, such as `--remote-debugging-port`, which gives every program on the
+  computer the open conversations, the app says so and ends.
+- **Certificates.** The app trusts the authorities that come with it and those
+  that Windows trusts, which is where a company adds its own. It checks every
+  certificate, whatever `NODE_TLS_REJECT_UNAUTHORIZED` says. The lab's DNS
+  server and authority work only when the app runs from its source.
+- **The window.** Its page has an address of the app's own, `mohur://app/`,
+  which holds the page's files and nothing else. As a `file:` page it could
+  have named any file on the computer or on a Windows share.
+
+This keeps Mohur from being used by a setting. It does not protect a person
+from a program that already runs as that person: Windows lets it read what
+they can read. One setting of Node's stays, for the same reason: a program that
+sets `NODE_COMPILE_CACHE` and prepares the folder it names has its compiled
+code run in place of the app's, before the app's first line could refuse it.
+
 ## Updates
 
 denyfirst signs each release's `SHA256SUMS` with its release key, as

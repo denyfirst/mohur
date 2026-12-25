@@ -1061,3 +1061,25 @@ test('a server certificate this computer does not trust is told apart from the n
   await assert.rejects(bare.request('POST', aylin.url('/api/v1/session/challenge'), { body: {} }),
     (e) => e instanceof Unreachable && e.code !== '' && troubleOf(e).kind === 'certificate');
 });
+
+// S64: Node takes further authorities from NODE_EXTRA_CA_CERTS, and checks no
+// certificate at all with NODE_TLS_REJECT_UNAUTHORIZED=0. The app takes neither.
+test('no setting of Node’s makes the app trust a server that this computer does not', async () => {
+  const url = aylin.url('/api/v1/session/challenge');
+  const script = `
+    import https from 'node:https';
+    import { Net, Unreachable } from ${JSON.stringify(new URL('../src/core/net.mjs', import.meta.url).href)};
+    const [url, resolver] = process.argv.slice(1);
+    const net = new Net({ resolver });
+    const node = await new Promise((r) => https.get(url, { lookup: net.lookup }, () => r('taken')).on('error', (e) => r(e.code)));
+    const app = await net.request('GET', url).then(() => 'taken', (e) => (e instanceof Unreachable ? e.code : 'taken'));
+    console.log(JSON.stringify({ node, app }));
+    process.exit();`;
+  const ask = (env) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script, url, lab.resolver], { encoding: 'utf8', env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'ignore'] }));
+  const plain = ask({});
+  assert.equal(plain.node, plain.app);
+  assert.notEqual(plain.app, 'taken');
+  for (const env of [{ NODE_EXTRA_CA_CERTS: lab.ca }, { NODE_TLS_REJECT_UNAUTHORIZED: '0' }]) {
+    assert.deepEqual(ask(env), { node: 'taken', app: plain.app }, Object.keys(env)[0]);
+  }
+});

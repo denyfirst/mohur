@@ -1,0 +1,136 @@
+// The check that every build of the Windows package must pass
+// (packaging/windows/check-package.mjs), held against a small package made
+// here: a good one passes, and each way to go wrong is named.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { problems } from '../../packaging/windows/check-package.mjs';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mohur-package-'));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+const WIN32 = 'node_modules/@signalapp/libsignal-client-win32';
+const LIBRARY = `${WIN32}/prebuilds/win32-x64/@signalapp+libsignal-client.node`;
+const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
+
+function write(dir, files) {
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), text);
+  }
+}
+
+// What the app is built from, with files that stay behind.
+const client = path.join(tmp, 'client');
+const inside = {
+  'package.json': '{"name":"mohur-desktop"}',
+  'src/main.mjs': 'main', 'src/preload.cjs': 'preload', 'src/core/net.mjs': 'net', 'src/renderer/index.html': 'page',
+  'assets/mohur-256.png': 'icon',
+  'node_modules/@signalapp/libsignal-client/package.json': '{}', 'node_modules/@signalapp/libsignal-client/zkgroup.js': 'zk',
+  'node_modules/@signalapp/libsignal-client/dist/index.js': 'index', 'node_modules/@signalapp/libsignal-client/dist/zkgroup/a.js': 'a',
+  'node_modules/@signalapp/libsignal-client/dist/acknowledgments.md': 'thanks',
+  [`${WIN32}/package.json`]: '{}', [`${WIN32}/index.js`]: 'load',
+  'node_modules/node-gyp-build/package.json': '{}', 'node_modules/node-gyp-build/index.js': 'i', 'node_modules/node-gyp-build/node-gyp-build.js': 'n', 'node_modules/node-gyp-build/LICENSE': 'MIT',
+};
+write(client, {
+  ...inside, [LIBRARY]: 'x64 library',
+  'assets/mohur.svg': 'drawing', 'test/net.test.mjs': 'test', 'node_modules/zod/index.js': 'zod', 'node_modules/@signalapp/libsignal-client/dist/index.d.ts': 'types',
+  'node_modules/node-gyp-build/bin.js': 'tool', [`${WIN32}/testing/prebuilds/win32-x64/@signalapp+libsignal-client.node`]: 'test library',
+});
+
+// make writes a package as electron-builder does. change may alter its parts.
+let n = 0;
+function make(change = () => {}) {
+  const p = {
+    inside: { ...inside }, outside: { [LIBRARY]: 'x64 library' }, fuses: '000011001', version: 1, sentinels: 1, entry: () => {}, exeHash: (h) => h,
+    beside: { 'licenses/LICENSE': 'AGPL', 'licenses/schibsted-grotesk-LICENSE.txt': 'OFL', 'policies/privacy.md': 'p', 'policies/terms.md': 't' }, top: {},
+  };
+  change(p);
+  const list = { files: {} }, data = [];
+  let offset = 0;
+  const put = (name, entry) => {
+    const parts = name.split('/');
+    let dir = list;
+    for (const part of parts.slice(0, -1)) dir = dir.files[part] ??= { files: {} };
+    dir.files[parts.at(-1)] = entry;
+  };
+  for (const [name, text] of Object.entries(p.inside)) {
+    const bytes = Buffer.from(text);
+    const e = { size: bytes.length, offset: String(offset), integrity: { algorithm: 'SHA256', hash: sha256(bytes), blockSize: 4194304, blocks: [sha256(bytes)] } };
+    p.entry(name, e);
+    put(name, e);
+    data.push(bytes);
+    offset += bytes.length;
+  }
+  for (const [name, text] of Object.entries(p.outside)) put(name, { size: text.length, unpacked: true, integrity: { algorithm: 'SHA256', hash: sha256(text) } });
+  const json = Buffer.from(JSON.stringify(list)), room = Math.ceil(json.length / 4) * 4, head = Buffer.alloc(16);
+  [4, room + 8, room + 4, json.length].forEach((v, i) => head.writeUInt32LE(v, i * 4));
+  const dir = path.join(tmp, `app${++n}`);
+  const wire = Buffer.concat([Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX'), Buffer.from([p.version, p.fuses.length]), Buffer.from(p.fuses)]);
+  write(dir, {
+    'Mohur.exe': Buffer.concat([Buffer.from('MZ'), ...Array(p.sentinels).fill(wire), Buffer.from(`[{"file":"resources\\\\app.asar","alg":"SHA256","value":"${p.exeHash(sha256(json))}"}]`)]),
+    'ffmpeg.dll': 'dll',
+    'resources/app.asar': Buffer.concat([head, json, Buffer.alloc(room - json.length), ...data]),
+    ...Object.fromEntries(Object.entries(p.outside).map(([name, text]) => [`resources/app.asar.unpacked/${name}`, text])),
+    ...Object.fromEntries(Object.entries(p.beside).map(([name, text]) => [`resources/${name}`, text])),
+    ...p.top,
+  });
+  return problems(dir, client);
+}
+
+test('a package with the app, the three packages it runs and the right switches passes', () => {
+  assert.deepEqual(make(), []);
+});
+
+test('a file that does not belong in the package, or is not what it was built from, is named', () => {
+  const extra = (name) => make((p) => { p.inside[name] = 'x'; });
+  for (const name of ['test/net.test.mjs', 'assets/mohur.svg', 'src/main.mjs.map', 'src/.env', 'node_modules/zod/index.js', 'node_modules/node-gyp-build/bin.js',
+    'node_modules/@signalapp/libsignal-client/dist/index.d.ts', 'node_modules/@signalapp/libsignal-client/node_modules/type-fest/index.js']) {
+    assert.ok(extra(name).includes(`${name} does not belong in the package`), name);
+  }
+  // A name that may be there, but is not in the app's own folder.
+  assert.deepEqual(extra('src/core/added.mjs'), ['src/core/added.mjs is not the file it was built from']);
+  assert.deepEqual(make((p) => { p.inside['src/core/net.mjs'] = 'other'; }), ['src/core/net.mjs is not the file it was built from']);
+  assert.deepEqual(make((p) => { p.outside[LIBRARY] = 'other library'; }), [`${LIBRARY} is not the file it was built from`]);
+  assert.deepEqual(make((p) => { p.beside['default_app.asar'] = 'x'; }), ['resources/default_app.asar does not belong in the package']);
+  assert.deepEqual(make((p) => { p.beside['app/package.json'] = 'x'; }), ['resources/app/package.json does not belong in the package']);
+  assert.deepEqual(make((p) => { p.top['other.node'] = 'x'; }), ['other.node is a library that does not belong in the package']);
+  const testing = `${WIN32}/testing/prebuilds/win32-x64/@signalapp+libsignal-client.node`;
+  assert.ok(make((p) => { p.outside[testing] = 'x'; }).includes(`${testing} does not belong in the package`));
+});
+
+test('a file that is missing is named', () => {
+  for (const name of ['src/preload.cjs', 'src/renderer/index.html', 'node_modules/@signalapp/libsignal-client/dist/zkgroup/a.js', `${WIN32}/index.js`]) {
+    assert.deepEqual(make((p) => { delete p.inside[name]; }), [`${name} is missing from the package`]);
+  }
+  assert.deepEqual(make((p) => { delete p.outside[LIBRARY]; }), [`resources/app.asar.unpacked/${LIBRARY} is missing`, `${LIBRARY} is missing from the package`]);
+  assert.deepEqual(make((p) => { delete p.beside['licenses/LICENSE']; }), ['resources/licenses/LICENSE is missing']);
+});
+
+test('what loads the library lies inside app.asar, and every file there has its hash', () => {
+  const name = `${WIN32}/index.js`;
+  const out = make((p) => { delete p.inside[name]; p.outside[name] = 'load'; });
+  assert.deepEqual(out, [`resources/app.asar.unpacked/${name} does not belong in the package`, `${name} must be a file inside app.asar`]);
+  const wrong = ['src/main.mjs does not have the hash that app.asar gives it'];
+  assert.deepEqual(make((p) => { p.entry = (f, e) => { if (f === 'src/main.mjs') delete e.integrity; }; }), wrong);
+  assert.deepEqual(make((p) => { p.entry = (f, e) => { if (f === 'src/main.mjs') e.integrity.hash = sha256('x'); }; }), wrong);
+  assert.deepEqual(make((p) => { p.exeHash = () => sha256('x'); }), ['Mohur.exe does not hold the hash of app.asar']);
+});
+
+test('each of Electron’s switches must be as Mohur wants it, and an unknown one is not let through', () => {
+  const good = '000011001';
+  for (let i = 0; i < good.length; i++) {
+    const other = good.slice(0, i) + (good[i] === '1' ? '0' : '1') + good.slice(i + 1);
+    const wrong = make((p) => { p.fuses = other; });
+    assert.equal(wrong.length, 1, other);
+    assert.match(wrong[0], good[i] === '1' ? /must be on$/ : /must be off$/);
+  }
+  assert.deepEqual(make((p) => { p.fuses = good + '0'; }), ['Electron has 10 switches, and this check knows 9']);
+  assert.match(make((p) => { p.fuses = 'r' + good.slice(1); })[0], /plain Node" must be off/);
+  const unreadable = ['Electron’s switches cannot be read in Mohur.exe'];
+  assert.deepEqual(make((p) => { p.sentinels = 0; }), unreadable);
+  assert.deepEqual(make((p) => { p.sentinels = 2; }), unreadable);
+  assert.deepEqual(make((p) => { p.version = 2; }), unreadable);
+});
