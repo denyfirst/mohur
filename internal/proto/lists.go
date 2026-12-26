@@ -22,7 +22,8 @@ var (
 // fields an element does not have. null is an empty list; anything after
 // the list is refused.
 func EachOf(data []byte, max int, strict bool, each func(*json.Decoder) error) error {
-	if string(bytes.TrimSpace(data)) == "null" {
+	// JSON's four spaces only: TrimSpace takes others too, such as \v.
+	if string(bytes.Trim(data, " \t\r\n")) == "null" {
 		return nil
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
