@@ -455,6 +455,11 @@
   for it: each file too many, missing or changed is named, each of Electron's
   switches set the wrong way, and each thing it asks of Windows beyond what it
   needs.
+  Licences: what `mohurd` links and what `mohurd licences` prints are the same,
+  each text is the one its version came with, and docs/third-party has a line
+  for each; the same holds for the packages that ship in the app, which carries
+  the texts where people can read them. The app's packages that are installed
+  are those the lock file names.
   The build of that package, in a repository of its own and with stand-ins for
   npm and Node: a tag that is unsigned, a stranger's, not on `main` or not
   there is not built; nor is one that a script changed here would check, or a

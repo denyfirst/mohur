@@ -61,4 +61,6 @@ npx electron . --profile=aylin
 
 ## Licence
 
-AGPL-3.0-only, as libsignal requires. By denyfirst.
+AGPL-3.0-only, as libsignal requires. By denyfirst. What ships besides
+Mohur's own code, and each licence: [docs/third-party](docs/third-party/README.md).
+`mohurd licences` prints the server's.

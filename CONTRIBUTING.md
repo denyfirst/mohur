@@ -23,8 +23,9 @@ real change happened. Prefer removing a feature to adding a step.
   when the database opens, from what every older release wrote, and never
   assumes the releases between ran.
 - Dependencies stay few: bbolt and the Go x/ modules on the server; Electron
-  and libsignal in the app. A new one needs a reason, an exact version and its
-  licence in `docs/third-party/`.
+  and libsignal in the app. A new one needs a reason, an exact version and,
+  when it ships, its licence in `docs/third-party/`. Tests hold that folder to
+  what ships.
 - Every version is written down exactly, and none moves by itself. Once a week
   the issue "Pinned versions are behind" says which have a newer one. Read what
   changed, then move it in a pull request, or hold it in

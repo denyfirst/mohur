@@ -17,6 +17,8 @@ files:
   - "!node_modules/!(@signalapp|node-gyp-build)/**"
   - "!node_modules/@signalapp/!(libsignal-client|libsignal-client-win32)/**"
   - "!node_modules/@signalapp/*/node_modules/**"
+  # It lies beside app.asar, below.
+  - "!node_modules/@signalapp/libsignal-client/dist/acknowledgments.md"
   # node-gyp-build's tools for building a library.
   - "!node_modules/node-gyp-build/{bin,build-test,optional}.js"
   # One processor per package: the x64 build carries only the x64 library.
@@ -26,15 +28,18 @@ files:
   - "!node_modules/@signalapp/libsignal-client-win32/testing/**"
   - "!**/*.{ts,mts,cts,map}"
 # The privacy page and terms of use, which the app shows from these files, and
-# the licences of the app and its typeface.
+# the licences of everything in the package, where people can read them.
 extraResources:
   - from: ../docs/policies
     to: policies
     filter: [privacy.md, terms.md]
   - from: ../LICENSE
     to: licenses/LICENSE
-  - from: ../docs/third-party/schibsted-grotesk-LICENSE.txt
-    to: licenses/schibsted-grotesk-LICENSE.txt
+  - from: ../docs/third-party
+    to: licenses
+    filter: [README.md, electron-LICENSE.txt, node-gyp-build-LICENSE.txt, schibsted-grotesk-LICENSE.txt]
+  - from: node_modules/@signalapp/libsignal-client/dist/acknowledgments.md
+    to: licenses/libsignal-acknowledgments.md
 # The current Windows SDK tools (10.0.26100); the default bundle is too old to
 # sign MSIX on Windows 11. Checksums are pinned inside electron-builder.
 toolsets:

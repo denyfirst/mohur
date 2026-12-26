@@ -108,6 +108,11 @@ MOHUR_LAB_URL="${url}" MOHUR_LAB_CA="${work}/cert.pem" MOHUR_LAB_CODE="${code}" 
 grep -q -- '--- PASS: TestInstalledServer' "${work}/flow.out" || { cat "${work}/flow.out" >&2; fail 'the setup flow did not run'; }
 sudo test ! -e /var/lib/mohur/setup-code || fail 'the setup code file stayed after setup'
 
+echo '--- the licences come with the program'
+/usr/local/bin/mohurd licences > "${work}/licences"
+grep -q 'GNU Affero General Public License' "${work}/licences" && grep -q '^Copyright 2009 The Go Authors' "${work}/licences" \
+  || fail 'mohurd licences does not show them'
+
 echo '--- upgrade keeps keys and data'
 before_key="$(sudo sha256sum /etc/mohur/instance.key)"
 # The install lines pasted again: nothing changes, and it says what to do instead.
