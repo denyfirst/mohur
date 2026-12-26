@@ -495,7 +495,9 @@
   it before writing anything; restore refuses a copy of data a newer
   release opened and a database a newer release opened, even one with no
   organization yet, and what it puts back keeps the newest; install.sh
-  refuses an older release and leaves the program in place; a development
+  refuses an older release, and a program that does not run on the server, and
+  leaves the program in place; it restarts each service that runs the program,
+  and names one that does not come back; a development
   build neither checks nor moves it, and a value that is no release name
   holds nothing back. Tested in Go, and in the install lab on systemd.
   Certificates: a test ACME server issues the certificate end to end, checking
