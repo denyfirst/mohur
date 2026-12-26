@@ -1163,7 +1163,9 @@ and none of the machine's own Go settings. A build of the tag on any
 machine therefore gives the same files. CI builds a release on Linux and on
 Windows on every change, also with other settings in the way, and requires the
 same bytes. It builds only from a clean commit: a file nobody committed stops
-it, one that git was told to ignore included.
+it, one that git was told to ignore included, and so does a changed file that
+git was told to say nothing of. The scripts ask with a list of files made anew
+from the commit, because git's own list can carry such marks.
 
 Two parties make each release, as in Porch, so neither alone can.
 `build-release.yml` builds the signed tag on a GitHub runner, in a public log.
@@ -1186,14 +1188,14 @@ an annotated tag, signed under its own name by a key in `main`'s
 `.github/commit-signers`, on a commit of `main`. Both workflows run `main`'s
 copy of it, in a job without a token, before anything of the tag runs;
 `release.ps1` runs the tag's copy, in a checkout with nothing changed, added
-or hidden by `.gitignore`, and takes only the keys and the history from
-`main`. The same script
-checks in CI that a pull request's commits are signed by a key its base
-branch trusts. A pull request can change that check, as it can all of CI, but
-only where its review sees it. On a pushed tag GitHub runs the tag's own
-workflow, so these checks catch a maintainer's mistakes; that nobody else
-pushes a release tag is a setting of the repository, listed with the others
-at the end of `docs/RELEASING.md`.
+or hidden from git, and takes only the keys and the history from `main`.
+`build.ps1` runs the copy of the folder it is started in, which has to be as
+it was committed there. The same script checks in CI that a pull request's
+commits are signed by a key its base branch trusts. A pull request can change
+that check, as it can all of CI, but only where its review sees it. On a
+pushed tag GitHub runs the tag's own workflow, so these checks catch a
+maintainer's mistakes; that nobody else pushes a release tag is a setting of
+the repository, listed with the others at the end of `docs/RELEASING.md`.
 
 `build-release.yml` is four jobs, each with no more rights than it needs. One
 checks the tag. One reads GitHub (`scripts/release-ready.ps1`): CI passed on
@@ -1233,13 +1235,16 @@ page and installed by nothing but the operator's `sudo mohurd upgrade`.
 A signature says who made a release, not that it is the newest: every list
 ever signed verifies for ever, and whoever controls the GitHub account can
 name any of them as the latest. So the newest release that a verified list
-named is kept, under `newest-release` in `meta`, and never goes down. When
-GitHub names an older one, the Server page says so in red and in the log, the
-newer one stays announced, and `mohurd upgrade` on a server that runs a newer
-one ends with an error. A server that never saw the newer release cannot
-notice; the install lines in `docs/INSTALL.md` name the release they install.
-The release key signs denyfirst's other products as well; a list that names
-no `mohurd` for Linux is no release of Mohur, whatever its signature.
+named is kept, under `newest-release` in `meta`, and never goes down. It is
+kept with the key that verified the list: a server whose release carries
+another key forgets it, since whoever holds a stolen key can name a release
+that never was. When GitHub names an older one, the Server page says so in red
+and in the log, the newer one stays announced, and `mohurd upgrade` on a
+server that runs a newer one ends with an error. A server that never saw the
+newer release cannot notice; the install lines in `docs/INSTALL.md` name the
+release they install. The release key signs denyfirst's other products as
+well; a list that names no `mohurd` for Linux is no release of Mohur, whatever
+its signature.
 
 A signature also says what it is for. Up to v0.3.0 every denyfirst product
 signs its list for the same purpose, `file`, and servers up to v0.2.0 take

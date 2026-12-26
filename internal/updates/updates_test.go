@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -245,6 +246,38 @@ func TestEveryPlaceNamesTheSamePurpose(t *testing.T) {
 	}
 }
 
+// A page that shows another key, or the fingerprint of another, sends people to
+// check against it. What is not in the list below names none.
+func TestThePagesNameTheReleaseKey(t *testing.T) {
+	blob, err := base64.StdEncoding.DecodeString(ReleaseKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(blob)
+	want := map[string][]string{filepath.FromSlash("docs/INSTALL.md"): {ReleaseKey, "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])}}
+	names := regexp.MustCompile(`AAAA[A-Za-z0-9+/]{20,}=*|SHA256:[A-Za-z0-9+/]{20,}=*`)
+	for _, dir := range []string{"", "docs", "docs/*", "packaging/windows"} {
+		found, err := filepath.Glob(filepath.Join("..", "..", dir, "*.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range found {
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := strings.TrimPrefix(file, filepath.Join("..", "..")+string(filepath.Separator))
+			if got := names.FindAllString(string(raw), -1); !slices.Equal(got, want[page]) {
+				t.Errorf("%s names the keys %q, want %q", page, got, want[page])
+			}
+			delete(want, page)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("not found: %v", want)
+	}
+}
+
 func TestNewerComparesReleaseNamesOnly(t *testing.T) {
 	for _, tc := range []struct {
 		running, latest string
@@ -330,17 +363,25 @@ type memSettings struct {
 	mu     sync.Mutex
 	on     bool
 	newest string
-	full   bool // takes no writes
+	by     string // the key that newest is kept with
+	full   bool   // takes no writes
 }
 
-func (m *memSettings) NewestRelease() string { m.mu.Lock(); defer m.mu.Unlock(); return m.newest }
-func (m *memSettings) SetNewestRelease(v string) error {
+func (m *memSettings) NewestRelease(key string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.by != key {
+		return ""
+	}
+	return m.newest
+}
+func (m *memSettings) SetNewestRelease(key, v string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.full {
 		return errors.New("no space left on device")
 	}
-	m.newest = v
+	m.newest, m.by = v, key
 	return nil
 }
 
@@ -444,13 +485,13 @@ func TestAnOlderListTakesNothingBack(t *testing.T) {
 	is("nothing can be kept", check(s), "v0.2.10", true, "")
 	name("v0.2.0")
 	is("and it is known all the same", check(s), "v0.2.10", true, "v0.2.0")
-	*set = memSettings{full: true, newest: "v0.1.6"}
+	*set = memSettings{full: true, newest: "v0.1.6", by: sshsigtest.KeyText(pub)}
 	s = start("v0.2.0")
 	name("v0.2.10")
 	is("only an old one is kept", check(s), "v0.2.10", true, "")
 	name("v0.2.0")
 	is("and the newer one is known", check(s), "v0.2.10", true, "v0.2.0")
-	*set = memSettings{newest: "v99.x"}
+	*set = memSettings{newest: "v99.x", by: sshsigtest.KeyText(pub)}
 	s = start("v0.2.0")
 	is("an odd value", s.State(), "", false, "")
 	is("does not stand in the way", check(s), "v0.2.0", false, "")
@@ -460,6 +501,40 @@ func TestAnOlderListTakesNothingBack(t *testing.T) {
 	is("a development build", check(s), "v0.2.1", false, "")
 	name("v0.2.0")
 	is("hears of an older list too", check(s), "v0.2.1", false, "v0.2.0")
+}
+
+// Whoever stole the release key can name a release that never was. A server that
+// carries a new key does not believe it any more, nor call ours older than it.
+func TestWhatAnotherKeyVouchedForIsForgotten(t *testing.T) {
+	stolen, thief := newKey(t)
+	pub, priv := newKey(t)
+	set := &memSettings{}
+	h := newHost(t)
+	h.publish(thief, "v9.9.9", map[string][]byte{BinaryName("v9.9.9", "amd64"): []byte("theirs")})
+	old := &Service{Checker: h.checker(stolen), Settings: set, Running: "v0.3.0"}
+	if st := old.CheckNow(context.Background()); st.Latest != "v9.9.9" || !st.Newer {
+		t.Fatalf("the list the stolen key signed: %+v", st)
+	}
+
+	// Updated by hand to our next release, which carries the new key.
+	s := &Service{Checker: h.checker(pub), Settings: set, Running: "v0.4.0"}
+	if st := s.State(); st.Latest != "" || st.Newer || st.Older != "" {
+		t.Errorf("before a check: %+v", st)
+	}
+	if st := s.CheckNow(context.Background()); !st.Tampered || st.Latest != "" || st.Newer {
+		t.Errorf("the thief's list is still up: %+v", st)
+	}
+	ours := newHost(t)
+	ours.publish(priv, "v0.4.1", map[string][]byte{BinaryName("v0.4.1", "amd64"): []byte("ours")})
+	for _, what := range []string{"our list", "and after a restart"} {
+		s = &Service{Checker: ours.checker(pub), Settings: set, Running: "v0.4.0"}
+		if what == "our list" {
+			s.CheckNow(context.Background())
+		}
+		if st := s.State(); st.Latest != "v0.4.1" || !st.Newer || st.Older != "" || st.Tampered {
+			t.Errorf("%s: %+v", what, st)
+		}
+	}
 }
 
 // The upgrade says what GitHub named, and takes an older list for no answer.

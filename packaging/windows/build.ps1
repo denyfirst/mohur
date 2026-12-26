@@ -58,6 +58,21 @@ function Invoke-Step([string]$what, [scriptblock]$run) {
   if ($LASTEXITCODE) { throw "$what failed." }
 }
 
+# What differs here from HEAD, in these files or in all of them, asked with a
+# list of files made anew: scripts/release.ps1 says why.
+function Get-Changes([string[]]$files = @()) {
+  $index = Join-Path ([IO.Path]::GetTempPath()) "mohur-index-$([guid]::NewGuid())"
+  $before = $env:GIT_INDEX_FILE
+  $env:GIT_INDEX_FILE = $index
+  try {
+    git read-tree HEAD
+    if (-not $LASTEXITCODE) { git -c core.fsmonitor=false status --porcelain --untracked-files=all -- $files }
+  } finally {
+    Set-Item Env:GIT_INDEX_FILE $before
+    Remove-Item -Force $index -ErrorAction SilentlyContinue
+  }
+}
+
 function Get-Sha([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower() }
 
 # Unpacks the package as Windows will, to look at what is uploaded and not at
@@ -92,11 +107,16 @@ try {
   }
   if ($DryRun) {
     $name = 'dry-run'
-    $changes = @(git status --porcelain --untracked-files=all)
+    $changes = @(Get-Changes)
     if ($LASTEXITCODE) { throw 'git could not say whether the working tree has changes.' }
     if ($changes.Count) { throw "The working tree has changes, and a dry run builds the last commit: $($changes -join ', ')" }
     $ref = 'HEAD'
   } else {
+    # What decides whether the tag is ours runs from here, so it has to be as
+    # it was committed. The rest of this folder is not built, and may differ.
+    $changes = @(Get-Changes 'packaging/windows/build.ps1', 'scripts/signed.ps1')
+    if ($LASTEXITCODE) { throw 'git could not say whether the scripts here were changed.' }
+    if ($changes.Count) { throw "The scripts that check the tag were changed here: $($changes -join ', ')" }
     & (Join-Path $root 'scripts/signed.ps1') -Tag $Tag -Main refs/remotes/origin/main
     $name = $Tag
     $ref = "refs/tags/$Tag"

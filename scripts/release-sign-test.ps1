@@ -22,7 +22,9 @@ $release = Join-Path $PSScriptRoot 'release.ps1'
 $signedDir = Join-Path $root '.work/signed'
 $added = Join-Path $root 'cmd/mohurd/zz_release_sign_test.go'
 $hidden = Join-Path $root 'cmd/mohurd/zz_release_sign_test.log'
-$global:MohurMark = Join-Path $tmp 'main-ran'
+$global:MohurMark = Join-Path $tmp 'other-ran'
+# Files of this checkout that a case changes and hides from git, as they were.
+$altered = @{}
 
 function Invoke-Program([scriptblock]$Run) {
   $saved = $ErrorActionPreference
@@ -32,6 +34,21 @@ function Invoke-Program([scriptblock]$Run) {
 function New-Key([string]$path) {
   $p = Start-Process ssh-keygen -NoNewWindow -Wait -PassThru -ArgumentList "-q -t ed25519 -N `"`" -C test -f `"$path`""
   if ($p.ExitCode) { throw "ssh-keygen could not make $path" }
+}
+# Changes a file of this checkout and tells git to say nothing of it.
+function Set-HiddenChange([string]$file, [string]$mark, [string]$text) {
+  $path = Join-Path $root $file
+  $altered[$file] = [IO.File]::ReadAllBytes($path)
+  Invoke-Program { git update-index $mark -- $file }
+  Write-Lf $path $text
+  if (git status --porcelain -- $file) { throw "git shows the change of $file after $mark, so this tests nothing." }
+}
+function Restore-Files {
+  foreach ($file in @($altered.Keys)) {
+    [IO.File]::WriteAllBytes((Join-Path $root $file), $altered[$file])
+    foreach ($off in '--no-assume-unchanged', '--no-skip-worktree') { Invoke-Program { git update-index $off -- $file } }
+    $altered.Remove($file)
+  }
 }
 function Write-Lf([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text) }
 function Get-Sha([string]$path) { (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower() }
@@ -199,6 +216,12 @@ try {
       Set = { $global:MohurDraft = New-Draft late; $global:MohurDuring = { Write-Lf $added "package main`n" } } }
     'latehid'   = @{ Why = 'and one that git ignores'; Refuse = 'The working tree has changes: !! cmd/mohurd/zz_release_sign_test.log'
       Set = { $global:MohurDraft = New-Draft latehid; $global:MohurDuring = { Write-Lf $hidden "x`n" } } }
+    'assumed'   = @{ Why = 'a changed script that git was told to take as unchanged'; Refuse = "The checkout of $tag has changes:  M scripts/signed.ps1"
+      Set = { Set-HiddenChange 'scripts/signed.ps1' '--assume-unchanged' ([IO.File]::ReadAllText("$tmp/marks")); $global:MohurDraft = New-Draft assumed } }
+    'skipped'   = @{ Why = 'a changed script that git was told to skip'; Refuse = "The checkout of $tag has changes:  M scripts/signed.ps1"
+      Set = { Set-HiddenChange 'scripts/signed.ps1' '--skip-worktree' ([IO.File]::ReadAllText("$tmp/marks")); $global:MohurDraft = New-Draft skipped } }
+    'latemark'  = @{ Why = 'and a source file, changed and hidden after the first look'; Refuse = 'The working tree has changes:  M cmd/mohurd/main.go'
+      Set = { $global:MohurDraft = New-Draft latemark; $global:MohurDuring = { Set-HiddenChange 'cmd/mohurd/main.go' '--assume-unchanged' "package main`n" } } }
     'stranger'  = @{ Why = 'a signature .allowed_signers does not accept'; Refuse = 'does not verify'; Signers = $strangers
       Set = { $global:MohurDraft = New-Draft stranger } }
   }
@@ -211,6 +234,7 @@ try {
     $t = $tag; if ($c.ContainsKey('Tag')) { $t = $c.Tag }
     $with = $signers; if ($c.ContainsKey('Signers')) { $with = $c.Signers }
     $why = Invoke-Release $t $with
+    Restore-Files
     Remove-Item -Force $added, $hidden -ErrorAction SilentlyContinue
     $left = @(Get-ChildItem $signedDir -Recurse -Filter '*.sig' -ErrorAction SilentlyContinue)
     if ($c.ContainsKey('Refuse')) {
@@ -224,11 +248,13 @@ try {
       elseif ((Get-Sha $signedList) -ne (Get-Sha "$good/SHA256SUMS")) { $wrong = 'it signed another list' }
       else { $wrong = '' }
     }
-    if (-not $wrong -and (Test-Path $global:MohurMark)) { $wrong = "main's own copy of a script ran" }
+    if (-not $wrong -and $env:GIT_INDEX_FILE) { $wrong = "it left git with another list of files: $env:GIT_INDEX_FILE" }
+    if (-not $wrong -and (Test-Path $global:MohurMark)) { $wrong = 'a script ran that is not the tag''s' }
     if ($wrong) { Write-Host "WRONG $($c.Why): $wrong" -ForegroundColor Red; $failed++ }
     else { Write-Host "ok    $($c.Why)" -ForegroundColor Green }
   }
 } finally {
+  Restore-Files
   Remove-Item function:global:gh -ErrorAction SilentlyContinue
   Remove-Variable -Scope Global MohurDraft, MohurIsDraft, MohurDuring, MohurMark -ErrorAction SilentlyContinue
   Remove-Item -Force $added, $hidden -ErrorAction SilentlyContinue

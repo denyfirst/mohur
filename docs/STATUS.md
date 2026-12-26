@@ -457,11 +457,12 @@
   needs.
   The build of that package, in a repository of its own and with stand-ins for
   npm and Node: a tag that is unsigned, a stranger's, not on `main` or not
-  there is not built; the files are the tag's although the checkout is further
-  on and holds changed, new and ignored files; no setting of npm, Node or
-  Electron reaches the build; each step that fails ends it and leaves nothing.
-  CI then builds the real package of every change on Windows and prints the
-  hash of each file in it.
+  there is not built; nor is one that a script changed here would check, or a
+  dry run with a change, whether git shows it or was told not to; the files are
+  the tag's although the checkout is further on and holds changed, new and
+  ignored files; no setting of npm, Node or Electron reaches the build; each
+  step that fails ends it and leaves nothing. CI then builds the real package
+  of every change on Windows and prints the hash of each file in it.
   The real package was tried on 25 December 2026, before and after: nine ways
   to run other code in it, to debug it or to stop it with a setting were open
   and are closed. It starts, starts again on what it sealed before, and with a
@@ -655,13 +656,15 @@
   byte-order mark in front, which a text comparison would miss; a `BUILD` that
   is missing, not on the list, of another tag, commit, Go or build script, or
   with a line more or a character a terminal would act on; a published
-  release; a checkout that is not the tag, or holds a file nobody committed or
-  one that git ignores, there from the start or added before the rebuild; a
-  tag a stranger signed; and a signature `.allowed_signers` does not accept.
-  Nothing `main` holds runs there. It runs in Windows PowerShell and on Linux.
-  It refuses to sign a release after v0.3.0 for `file`. A server reads a list
-  only when it is signed for the purpose of the release it names: `file` up to
-  v0.3.0, Mohur's own after it, never another product's.
+  release; a checkout that is not the tag, or holds a file nobody committed,
+  one that git ignores, or a changed one that git was told to say nothing of,
+  there from the start or added before the rebuild; a tag a stranger signed;
+  and a signature `.allowed_signers` does not accept. Nothing `main` holds
+  runs there, and no script of the checkout before it was compared. It runs in
+  Windows PowerShell and on Linux. It refuses to sign a release after v0.3.0
+  for `file`. A server reads a list only when it is signed for the purpose of
+  the release it names: `file` up to v0.3.0, Mohur's own after it, never
+  another product's.
   Release tags, in a throwaway repository with throwaway keys: taken when
   signed by a key `main` lists, under their own name, on `main`; refused with
   a name that is none (a line break or another script's digits in it), as a

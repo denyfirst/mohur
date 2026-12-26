@@ -85,6 +85,23 @@ function Test-ReleaseSignature([string]$signers, [string]$list) {
   return ($LASTEXITCODE -eq 0)
 }
 
+# What this checkout holds besides HEAD, or otherwise than it. The question is
+# asked with a list of files made anew from HEAD: git's own can be told to pass
+# over a change (update-index --assume-unchanged, --skip-worktree, a sparse
+# checkout, a program that answers for the disk), and says nothing of it.
+function Get-Changes {
+  $index = Join-Path ([IO.Path]::GetTempPath()) "mohur-index-$([guid]::NewGuid())"
+  $before = $env:GIT_INDEX_FILE
+  $env:GIT_INDEX_FILE = $index
+  try {
+    git read-tree HEAD
+    if (-not $LASTEXITCODE) { git -c core.fsmonitor=false status --porcelain --untracked-files=all --ignored=matching }
+  } finally {
+    Set-Item Env:GIT_INDEX_FILE $before
+    Remove-Item -Force $index -ErrorAction SilentlyContinue
+  }
+}
+
 # A file's bytes, one character each, so that nothing in it is lost or hidden:
 # read as text, a byte-order mark in front would vanish.
 function Read-Bytes([string]$path) { [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($path)) }
@@ -108,8 +125,9 @@ try {
 
   # Everything below runs from this checkout, and the build compiles a file
   # nobody committed as readily as one somebody did, whether git shows it or
-  # was told to ignore it. Only .work, where this writes, may lie here.
-  $changes = @(Invoke-Program { git status --porcelain --untracked-files=all --ignored=matching })
+  # was told to ignore it. Only .work, where this writes, may lie here. Until
+  # this has passed, no other file of the checkout runs.
+  $changes = @(Invoke-Program { Get-Changes })
   if ($LASTEXITCODE) { throw 'git could not say whether the checkout has changes. Nothing was signed.' }
   $changes = @($changes | Where-Object { $_ -cne '!! .work/' })
   if ($changes.Count) { throw "The checkout of $Tag has changes: $($changes -join ', '). It has to hold the tag and nothing else; a line with !! is a file git ignores. Sign in a folder of its own, as docs/RELEASING.md says. Nothing was signed." }
