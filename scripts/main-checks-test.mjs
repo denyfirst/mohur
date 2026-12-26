@@ -216,7 +216,10 @@ class Hub {
   // Pastes a statement, and a line after it, which nothing may swallow.
   async makes(statement = statements[1], tag = tags[1]) {
     const shell = process.platform === 'win32' ? 'powershell.exe' : process.env.PWSH || 'pwsh';
-    const { out, err } = await this.start(shell, ['-NoProfile', '-NonInteractive', '-Command', '-'], `${statement}\nWrite-Host 'the next line'\n`);
+    const raw = await this.start(shell, ['-NoProfile', '-NonInteractive', '-Command', '-'], `${statement}\nWrite-Host 'the next line'\n`);
+    // On Linux PowerShell switches the cursor keys of a terminal around each
+    // program it starts, also where there is none.
+    const [out, err] = [raw.out, raw.err].map((text) => text.replace(/\x1b\[\?1[hl]/g, ''));
     const said = `${out}\n${err}`;
     const [made] = git(this.dir, 'tag', '-l', '--format=%(refname:short) %(objectname) %(*objectname)').split('\n');
     assert.match(out, /^the next line$/m, said);
