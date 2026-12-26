@@ -655,7 +655,12 @@
   no signature or a missing file prints STOP, removes the download and
   installs nothing; and the key in them must be the one in `.allowed_signers`.
   The install lab runs on x86-64 and on arm64, and `install.sh` refuses a
-  program built for the other processor. Signing: `release.ps1`, run against a
+  program built for the other processor.
+  `scripts/check.ps1`, which CI and a contributor both run: 21 faults, one at a
+  time in a copy, each stop it with that as the reason, among them one in code
+  for Linux, for Windows or for a Mac alone, another version of Go, Node or an
+  analysis tool, and a page script that does not parse. Not shown: a package
+  with a known weakness, which would have to be fetched. Signing: `release.ps1`, run against a
   stand-in for GitHub with a test key, signs a draft that is what the tag
   builds, even one that carries a signature already. It refuses, and leaves no
   signature from this or an earlier run, for:
