@@ -1210,7 +1210,14 @@ what is wrong with them may be published long after. `security-watch.yml`
 therefore reads `main` and the newest release for known vulnerabilities every
 night (`scripts/vulnerabilities.sh`). It can only read, and a look that did
 not work counts as a find. A red run tells the maintainers; it tells no
-server and no admin. It knows only published faults, so `pinned-versions.yml`
+server and no admin. How it tells them: nobody waits for what runs on `main`
+by itself, so `main-checks.yml` reads, each time such a run ends, the newest
+answer of every job of CI, CodeQL and the scheduled workflows, and keeps one
+issue open while one is not green (`scripts/main-checks.sh`). The token that
+writes it is beside `main`'s own two scripts and nothing else. The statement
+that makes a release's tag asks the same script about the commit to be tagged,
+and the one that pushes the tag asks again: without `green` there is neither.
+Security watch knows only published faults, so `pinned-versions.yml`
 says once a week, in one issue, which pinned versions have a newer one
 (`scripts/pins.mjs`). What a registry answers reaches that issue only when it
 has the form of a version, and the token that writes it is not there while the

@@ -104,11 +104,16 @@ used stays used: the next dry run takes the next free number in every line.
 ```powershell
 git checkout main
 git pull
+gh workflow run security-watch.yml
+if ("$(git -c 'alias.checks=!sh scripts/main-checks.sh' checks HEAD)" -ceq 'green') {
 git tag -s v0.1.0-rc1 -m "Dry run of the release procedure. Not a release."
+} else { Write-Host 'STOP: a check on main is not green, or gave no answer; no tag was made' }
 if ("$(git remote get-url --push --all origin)" -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)denyfirst/mohur(\.git)?$') {
 Write-Host "STOP: this is not mohur's repository; nothing was pushed. Take the tag away here: git tag -d v0.1.0-rc1"
 } elseif ("$(git ls-remote origin refs/heads/main)" -cne "$(git rev-parse 'v0.1.0-rc1^{commit}')`trefs/heads/main") {
 Write-Host "STOP: v0.1.0-rc1 is not on the commit GitHub's main is on; nothing was pushed. Take the tag away here: git tag -d v0.1.0-rc1"
+} elseif ("$(git -c 'alias.checks=!sh scripts/main-checks.sh' checks v0.1.0-rc1 now)" -cne 'green') {
+Write-Host "STOP: a check on the commit of v0.1.0-rc1 is not green, or gave no answer; nothing was pushed. If one was only still running, paste this statement again once it has ended. Otherwise take the tag away here: git tag -d v0.1.0-rc1"
 } else { git push origin v0.1.0-rc1 }
 do { Start-Sleep 5; $id = gh run list --workflow=build-release.yml --limit 1 --branch v0.1.0-rc1 --json databaseId --jq '.[].databaseId' } until ($id)
 gh run watch $id
@@ -117,7 +122,9 @@ Set-Location ..\mohur-release
 powershell.exe -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Tag v0.1.0-rc1
 ```
 
-After a `STOP`, end the wait for a build with Ctrl+C: there will be none.
+It is the release's own procedure, the look at the checks on `main` too: "The
+release" below says what a `STOP` there means. After one, end the wait for a
+build with Ctrl+C: there will be none.
 
 It has to end with `Signed`. Stop there: do not upload or publish. Delete the
 draft, without `--cleanup-tag`, and the folder: left there, it makes the next
@@ -135,19 +142,14 @@ release's.
 
 ## The release
 
-First, what is known today: this starts the nightly look, and waits for it.
+First, the nightly look once more, for what became known today. The statement
+that makes the tag waits for it.
 
 ```powershell
 $was = gh run list --workflow=security-watch.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[].databaseId'
 gh workflow run security-watch.yml
 do { Start-Sleep 5; $id = gh run list --workflow=security-watch.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[].databaseId' } until ($id -and $id -ne $was)
-gh run watch $id
 ```
-
-"Known vulnerabilities (main)" has to pass. If it does not, stop: repair
-`main` first, then start again here. If only "Known vulnerabilities
-(release)" fails, the newest release has something that `main` no longer has:
-that is a reason for this release, and its notes say so.
 
 Then what is behind: `gh workflow run pinned-versions.yml`, and a minute later
 the issue "Pinned versions are behind", if there is one. It stops nothing by
@@ -164,25 +166,45 @@ git pull
 gh pr list --state open --limit 1000 --json number,title,isCrossRepository --jq '.[] | [.number, .title, .isCrossRepository] | @tsv'
 
 git log --oneline -1              # the commit this will release
+
+# No tag while a check on this commit is not green. It waits for what still
+# runs, about twenty minutes and forty at most, and names what is red.
+if ("$(git -c 'alias.checks=!sh scripts/main-checks.sh' checks HEAD)" -ceq 'green') {
 git tag -s v0.1.0 -m "Mohur v0.1.0"
+} else { Write-Host 'STOP: a check on main is not green, or gave no answer; no tag was made' }
 
 # Pushed only to this repository, and only on the commit GitHub's main is on:
 # a pushed tag stays for ever, one meant for another product once went where
 # the window happened to be open, and a commit made on the main here by
-# mistake is on no branch of GitHub, which git pull does not say.
+# mistake is on no branch of GitHub, which git pull does not say. The checks
+# are asked once more, for a tag made by hand after a STOP.
 if ("$(git remote get-url --push --all origin)" -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)denyfirst/mohur(\.git)?$') {
 Write-Host "STOP: this is not mohur's repository; nothing was pushed. Take the tag away here: git tag -d v0.1.0"
 } elseif ("$(git ls-remote origin refs/heads/main)" -cne "$(git rev-parse 'v0.1.0^{commit}')`trefs/heads/main") {
 Write-Host "STOP: v0.1.0 is not on the commit GitHub's main is on; nothing was pushed. Take the tag away here: git tag -d v0.1.0"
+} elseif ("$(git -c 'alias.checks=!sh scripts/main-checks.sh' checks v0.1.0 now)" -cne 'green') {
+Write-Host "STOP: a check on the commit of v0.1.0 is not green, or gave no answer; nothing was pushed. If one was only still running, paste this statement again once it has ended. Otherwise take the tag away here: git tag -d v0.1.0"
 } else { git push origin v0.1.0 }
 do { Start-Sleep 5; $id = gh run list --workflow=build-release.yml --limit 1 --branch v0.1.0 --json databaseId --jq '.[].databaseId' } until ($id)
 gh run watch $id
 ```
 
-After a `STOP`, end the wait for a build with Ctrl+C. The statement names
-GitHub, reads every address a push would go to, and asks GitHub, not the
-`main` here, which commit `main` is on. It guards against a mistake, not
-against an attacker. CI runs it from this repository and from others
+**The tag** is made only when `scripts/main-checks.sh` says `green` for this
+commit: CI and CodeQL after the merge, and Security watch. After a `STOP`, the
+lines above it name each check that is not green and link to it. Find out why:
+if "Known vulnerabilities (main)" is red, repair `main` first and start again
+here. A run that failed for a reason outside the code is run again, and the
+statement is pasted again: the newest answer counts. Two things do not stop a
+tag. When "Known vulnerabilities (release)" is red, the newest release has
+something that `main` no longer has: that is a reason for this release, and its
+notes say so. And a pinned version that is only behind is no fault of it. CI
+runs both statements that make a tag (`scripts/main-checks-test.mjs`).
+
+**The push:** after a `STOP`, end the wait for a build with Ctrl+C. The
+statement names GitHub, reads every address a push would go to, asks GitHub,
+not the `main` here, which commit `main` is on, and asks about the checks
+again, this time without waiting. It guards against a mistake, not against an
+attacker. CI runs it from this repository and from others
 (`scripts/release-push-test.sh`). Keep the quotes around `"$(...)"` in it:
 without them a folder with no address gives PowerShell nothing to compare, and
 the push goes on. The `` `t `` in it is the tab that `git ls-remote` prints.
@@ -335,14 +357,14 @@ app's packages with `npm audit`. CI asks the same, but only when something is
 pushed, and what is published a week later would find nobody. A release keeps
 what it was built with, so an update on `main` repairs none.
 
-A red run is the message, and GitHub mails it to whoever last changed the
-schedule. In the server, what counts is what its code can reach. In the app it
-is anything known for `main`, and what is high or critical for the release,
-since only the next release can repair that. The rest is only printed.
+A red run opens the issue of **Main checks**, below. In the server, what counts
+is what its code can reach. In the app it is anything known for `main`, and
+what is high or critical for the release, since only the next release can
+repair that. The rest is only printed.
 
-GitHub stops a schedule after 60 days without a change in the repository.
-`gh workflow enable security-watch.yml` starts it again. To read another
-release: `gh workflow run security-watch.yml -f tag=v0.1.0`.
+To read another release, on Linux, with Go, npm and the `govulncheck` that
+[security-watch.yml](../.github/workflows/security-watch.yml) names:
+`GITHUB_REPOSITORY=denyfirst/mohur sh scripts/vulnerabilities.sh release v0.1.0`.
 
 **Pinned versions** (`pinned-versions.yml`) compares every version this
 repository pins with the newest one, once a week: Go and its modules, the
@@ -357,11 +379,27 @@ It does not see a new major version of a Go module, which is another module to
 Go, or of a package that is only overridden; nor the runners' versions and the
 Windows tools electron-builder brings. Those move by hand.
 
+**Main checks** (`main-checks.yml`) says when a check on `main` is not green.
+A pull request waits for its checks; nobody waits for those that run on `main`
+after the merge, or by a schedule. On 26 December 2026 CI was red there, and it
+was seen only because somebody looked. Each time CI, Security watch or Pinned
+versions ends on `main`, it reads the newest answer of every job of theirs and
+of CodeQL's, and keeps one issue open, "A check on main is not green", while
+one is not: failed, cut off, switched off, or silent for nine days. The issue
+names the check and links to it, and says nothing of what was found, because
+it is public. A comment comes only when what is red has changed, so a mail
+means news. It closes by itself.
+
+GitHub stops every schedule after 60 days without a change in the repository,
+and then nothing starts this one either: `gh workflow enable` with the file's
+name starts each again. The look before a tag finds it all the same.
+
 ## What each step is for
 
 | Step | What it establishes |
 |---|---|
 | Security watch | Nothing is known today against what `main` builds |
+| The look before the tag | CI, CodeQL and Security watch passed on `main` for the commit that is tagged |
 | Signed tag | Which commit is released, and by whom: `signed.ps1` checks it in both workflows and on the maintainer's machine |
 | `build-release.yml` | The files come from that commit, built in a log anyone can read; the commit is on `main` and passed CI there, nothing of ours waited to be merged, the tests pass and no vulnerability is known |
 | `BUILD` | Which commit, Go, build script and workflow run made the files; the signature covers it |

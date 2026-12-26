@@ -203,6 +203,9 @@ jobs:
           pwsh -NoProfile -File scripts/signed-test.ps1
           pwsh -NoProfile -File scripts/release-ready-test.ps1
 
+      - name: Check that a red check on main is told, and stops a tag
+        run: node scripts/main-checks-test.mjs
+
       - name: Check that a release tag is pushed only from this repository
         run: sh scripts/release-push-test.sh
 
@@ -253,9 +256,12 @@ jobs:
           echo "Windows and Linux built the same bytes."
 
       # Windows PowerShell, where the maintainer tags, signs and publishes.
-      - name: Check that a release tag is pushed only from this repository
+      - name: Check that a tag is made only on a green commit, and pushed only from this repository
         shell: bash
-        run: sh scripts/release-push-test.sh
+        run: |
+          set -eu
+          node scripts/main-checks-test.mjs -only tag
+          sh scripts/release-push-test.sh
 
       - name: Check that only the tag's own bytes are signed, and only what was signed is published
         shell: powershell

@@ -6,6 +6,8 @@
 # removed again. Main is a stand-in too: a commit after HEAD that trusts the
 # throwaway key. It needs a checkout with nothing in it that git ignores but
 # .work, as release.ps1 does: a worktree of its own.
+# Each stop of release.ps1 has a case here that fails once that stop alone is
+# taken out: it is signed then, or refused for another reason.
 # It runs in Windows PowerShell and in PowerShell on Linux; CI runs it on both.
 #
 #   ./scripts/release-sign-test.ps1                    # every case
@@ -25,6 +27,8 @@ $hidden = Join-Path $root 'cmd/mohurd/zz_release_sign_test.log'
 $global:MohurMark = Join-Path $tmp 'other-ran'
 # Files of this checkout that a case changes and hides from git, as they were.
 $altered = @{}
+# And settings of the shell.
+$shell = @{}
 
 function Invoke-Program([scriptblock]$Run) {
   $saved = $ErrorActionPreference
@@ -50,6 +54,12 @@ function Restore-Files {
     $altered.Remove($file)
   }
 }
+function Set-Shell([hashtable]$to) {
+  foreach ($k in $to.Keys) { $shell[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $to[$k] }
+}
+function Restore-Shell {
+  foreach ($k in @($shell.Keys)) { Set-Item "Env:$k" $shell[$k]; $shell.Remove($k) }
+}
 function Write-Lf([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text) }
 function Get-Sha([string]$path) { (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower() }
 # The shell opens the list as ssh-keygen's stdin, as in release.ps1, so its
@@ -68,6 +78,7 @@ function Test-Signature([string]$signers, [string]$list) {
 $global:MohurDraft = $null
 $global:MohurIsDraft = 'true'
 $global:MohurDuring = $null
+$global:MohurDrops = $false
 function global:gh {
   if ($args[0] -ne 'release') { throw "gh $args is not stood in for" }
   if (-not $global:MohurDraft) { $global:LASTEXITCODE = 1; return }
@@ -78,6 +89,7 @@ function global:gh {
       $dir = $args[[array]::IndexOf($args, '--dir') + 1]
       Copy-Item (Join-Path $global:MohurDraft '*') $dir -Force
       if ($global:MohurDuring) { & $global:MohurDuring }
+      if ($global:MohurDrops) { $global:LASTEXITCODE = 1 }
     }
     default { throw "gh $args is not stood in for" }
   }
@@ -150,8 +162,18 @@ try {
     return $d
   }
   # Runs release.ps1; returns '' when it signed, or why it refused.
-  function Invoke-Release([string]$t = $tag, [string]$with = $signers) {
-    try { & $release -Tag $t -SigningKey "$tmp/key" -AllowedSigners $with -Main $main | Out-Null; return '' } catch { return "$_" }
+  function Invoke-Release([string]$t = $tag, [string]$with = $signers, [string]$key = "$tmp/key", [string]$from = $main) {
+    try { & $release -Tag $t -SigningKey $key -AllowedSigners $with -Main $from | Out-Null; return '' } catch { return "$_" }
+  }
+  # In place of ssh-keygen where release.ps1 signs. It leaves half a signature
+  # or none, and ends as it is told to; whoever only checks one gets the real
+  # program, which git and the shell start by themselves.
+  function Set-Signer([string]$leaves, [int]$code) {
+    $global:MohurLeaves = $leaves; $global:MohurCode = $code
+    function global:ssh-keygen {
+      if ($global:MohurLeaves) { [IO.File]::WriteAllText("$($args[-1]).sig", $global:MohurLeaves) }
+      $global:LASTEXITCODE = $global:MohurCode
+    }
   }
   $signature = Join-Path $signedDir "$tag/SHA256SUMS.sig"
   $signedList = Join-Path $signedDir "$tag/SHA256SUMS"
@@ -204,6 +226,22 @@ try {
       Set = { $global:MohurDraft = New-Draft published; $global:MohurIsDraft = 'false' } }
     'purpose'   = @{ Why = 'a release that servers take only when it is signed for Mohur alone'; Refuse = 'No server would take v0.3.1-rc0 signed for "file"'; Tag = 'v0.3.1-rc0'
       Set = { $global:MohurDraft = New-Draft purpose } }
+    'nokey'     = @{ Why = 'a machine without the release key'; Refuse = "There is no signing key at $tmp/none"; Key = "$tmp/none"
+      Set = { $global:MohurDraft = New-Draft nokey } }
+    'notag'     = @{ Why = 'a tag that is not here'; Refuse = 'There is no tag v0.0.0-rc9 here'; Tag = 'v0.0.0-rc9'
+      Set = { $global:MohurDraft = New-Draft notag } }
+    'mute'      = @{ Why = 'a git that cannot say what is changed'; Refuse = 'git could not say whether the checkout has changes'
+      Set = { $global:MohurDraft = New-Draft mute; Set-Shell @{ TMP = "$tmp/none"; TEMP = "$tmp/none"; TMPDIR = "$tmp/none" } } }
+    'offline'   = @{ Why = "main that cannot be fetched, with an older one here"; Refuse = 'Fetching main failed'; Main = ''
+      Set = {
+        $global:MohurDraft = New-Draft offline
+        Set-Shell @{ GIT_CONFIG_COUNT = '1'; GIT_CONFIG_KEY_0 = "url.$tmp/none.insteadOf"; GIT_CONFIG_VALUE_0 = "$(git remote get-url origin)" } } }
+    'dropped'   = @{ Why = 'a download that broke off after the last file'; Refuse = "Downloading the draft $tag failed"
+      Set = { $global:MohurDraft = New-Draft dropped; $global:MohurDrops = $true } }
+    'half'      = @{ Why = 'a signing that fails, and its half signature is left nowhere'; Refuse = 'Signing failed'
+      Set = { $global:MohurDraft = New-Draft half; Set-Signer 'half a signature' 255 } }
+    'none'      = @{ Why = 'a signing that says it is done and leaves nothing'; Refuse = 'Signing failed'
+      Set = { $global:MohurDraft = New-Draft none; Set-Signer '' 0 } }
     'elsewhere' = @{ Why = 'a checkout that is not the tag'; Refuse = 'Check out the tag first'; Tag = $other
       Set = { $global:MohurDraft = New-Draft elsewhere } }
     'untrusted' = @{ Why = 'a tag that a stranger signed'; Refuse = "is not signed by a key in main's"; Tag = $strange
@@ -229,11 +267,15 @@ try {
   foreach ($name in $cases.Keys) {
     if ($Only.Count -and $Only -notcontains $name) { continue }
     $c = $cases[$name]
-    $global:MohurIsDraft = 'true'; $global:MohurDuring = $null
+    $global:MohurIsDraft = 'true'; $global:MohurDuring = $null; $global:MohurDrops = $false
     & $c.Set
     $t = $tag; if ($c.ContainsKey('Tag')) { $t = $c.Tag }
     $with = $signers; if ($c.ContainsKey('Signers')) { $with = $c.Signers }
-    $why = Invoke-Release $t $with
+    $key = "$tmp/key"; if ($c.ContainsKey('Key')) { $key = $c.Key }
+    $from = $main; if ($c.ContainsKey('Main')) { $from = $c.Main }
+    $why = Invoke-Release $t $with $key $from
+    Restore-Shell
+    Remove-Item function:ssh-keygen -ErrorAction SilentlyContinue
     Restore-Files
     Remove-Item -Force $added, $hidden -ErrorAction SilentlyContinue
     $left = @(Get-ChildItem $signedDir -Recurse -Filter '*.sig' -ErrorAction SilentlyContinue)
@@ -254,9 +296,11 @@ try {
     else { Write-Host "ok    $($c.Why)" -ForegroundColor Green }
   }
 } finally {
+  Restore-Shell
   Restore-Files
-  Remove-Item function:global:gh -ErrorAction SilentlyContinue
-  Remove-Variable -Scope Global MohurDraft, MohurIsDraft, MohurDuring, MohurMark -ErrorAction SilentlyContinue
+  # By the plain name: "function:global:gh" finds the function and leaves it.
+  Remove-Item function:gh, function:ssh-keygen -ErrorAction SilentlyContinue
+  Remove-Variable -Scope Global MohurDraft, MohurIsDraft, MohurDuring, MohurDrops, MohurLeaves, MohurCode, MohurMark -ErrorAction SilentlyContinue
   Remove-Item -Force $added, $hidden -ErrorAction SilentlyContinue
   foreach ($t in $tag, $other, $strange) { Invoke-Program { git tag -d $t 2>&1 } | Out-Null }
   foreach ($p in $tmp, $signedDir, (Join-Path $root ".work/release/$tag")) {

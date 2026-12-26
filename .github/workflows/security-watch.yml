@@ -2,9 +2,11 @@ name: Security watch
 
 # Every night, main and the newest release are looked up for known
 # vulnerabilities. CI and build-release.yml ask the same, but only when
-# something is pushed: what is published a week later would find nobody. A red
-# run is the message, and GitHub sends it to whoever last changed the schedule.
-# scripts/vulnerabilities.sh says what is read; nothing here can write.
+# something is pushed: what is published a week later would find nobody.
+# main-checks.yml opens an issue when a run is red, and no release is tagged
+# while main is; its job "release" does not stop a tag, because the next
+# release is the cure. scripts/vulnerabilities.sh says what is read; nothing
+# here can write.
 #
 # GitHub stops a schedule after 60 days without a change in the repository, and
 # says so by mail. The release steps start this look too.
@@ -12,10 +14,6 @@ on:
   schedule:
     - cron: "37 3 * * *"
   workflow_dispatch:
-    inputs:
-      tag:
-        description: A release tag to read instead of the newest release
-        required: false
 
 permissions: {}
 
@@ -69,11 +67,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WHERE: ${{ matrix.where }}
-          TAG: ${{ inputs.tag }}
         run: |
           set -eu
           if [ "${WHERE}" = main ]; then
             sh scripts/vulnerabilities.sh main
           else
-            sh scripts/vulnerabilities.sh release "${TAG}"
+            sh scripts/vulnerabilities.sh release
           fi
