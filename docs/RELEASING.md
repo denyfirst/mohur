@@ -213,10 +213,11 @@ powershell.exe -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Tag v0.1.0
 ```
 
 The checkout has to be the tag with nothing changed or added, and files that
-git ignores count too, since a build reads those as well. The folder somebody
-works in gathers them; a worktree of the tag holds the tag and nothing else.
-The script checks the tag first, as the workflow does; it fetches `main` for
-its keys and its history, and runs nothing that `main` holds.
+git ignores, or was told to say nothing of, count too, since a build reads
+those as well. The folder somebody works in gathers them; a worktree of the
+tag holds the tag and nothing else. The script checks the tag first, as the
+workflow does; it fetches `main` for its keys and its history, and runs
+nothing that `main` holds.
 
 It asks for the key's passphrase only after every check has passed. It must
 end with `Good "file" signature for releases@denyfirst.dev` and `Signed`.
@@ -286,10 +287,11 @@ powershell.exe -ExecutionPolicy Bypass -File .\packaging\windows\build.ps1 -Tag 
 ```
 
 It checks the tag as the other scripts do and builds what the tag holds, in an
-empty folder: nothing that lies in this one gets in. Every package is what the
-lockfiles name, by its hash. It ends with the hash of `FILES`, the list of
-every file in the package. Reproduce built the same commit and printed the
-hash of its own list. Compare them:
+empty folder: nothing that lies in this one gets in. Only the two scripts that
+do so run from here, and it stops when one of them was changed. Every package
+is what the lockfiles name, by its hash. It ends with the hash of `FILES`, the
+list of every file in the package. Reproduce built the same commit and printed
+the hash of its own list. Compare them:
 
 ```powershell
 $mine = 'SHA-256 of FILES: ' + (Get-FileHash .work\store\v0.1.0\FILES).Hash.ToLower()

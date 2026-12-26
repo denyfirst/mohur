@@ -41,16 +41,17 @@ func TestTheDailyUpdateCheckIsOffUntilChosen(t *testing.T) {
 }
 
 func TestTheNewestReleaseIsKeptOverARestart(t *testing.T) {
+	const key, other = "AAAAkey+/=", "AAAAother"
 	dir := t.TempDir()
 	keyFile := filepath.Join(dir, "instance.key")
 	s, err := Open(dir, keyFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := s.NewestRelease(); v != "" {
+	if v := s.NewestRelease(key); v != "" {
 		t.Fatalf("a new server knows %q", v)
 	}
-	if err := s.SetNewestRelease("v0.2.1"); err != nil {
+	if err := s.SetNewestRelease(key, "v0.2.1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -60,7 +61,19 @@ func TestTheNewestReleaseIsKeptOverARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	if v := s.NewestRelease(); v != "v0.2.1" {
+	if v := s.NewestRelease(key); v != "v0.2.1" {
 		t.Fatalf("after a restart it knows %q", v)
+	}
+	// Only for the key that vouched for it, and the last one alone is kept.
+	for _, k := range []string{other, "", "AAAA"} {
+		if v := s.NewestRelease(k); v != "" {
+			t.Fatalf("for the key %q it knows %q", k, v)
+		}
+	}
+	if err := s.SetNewestRelease(other, "v0.1.6"); err != nil {
+		t.Fatal(err)
+	}
+	if v, w := s.NewestRelease(other), s.NewestRelease(key); v != "v0.1.6" || w != "" {
+		t.Fatalf("after a list signed with another key: %q for it, %q for the first", v, w)
 	}
 }

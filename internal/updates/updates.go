@@ -174,12 +174,16 @@ func (c *Checker) File(ctx context.Context, r Release, name string) ([]byte, err
 	return data, nil
 }
 
-func (c *Checker) list(ctx context.Context, base string) (Release, error) {
-	keyText := c.Key
-	if keyText == "" {
-		keyText = ReleaseKey
+// keyText is the key that lists have to be signed with.
+func (c *Checker) keyText() string {
+	if c.Key != "" {
+		return c.Key
 	}
-	key, err := sshsig.ParseKey(keyText)
+	return ReleaseKey
+}
+
+func (c *Checker) list(ctx context.Context, base string) (Release, error) {
+	key, err := sshsig.ParseKey(c.keyText())
 	if err != nil {
 		return Release{}, ErrUnreadable
 	}
@@ -337,12 +341,16 @@ func IsRelease(v string) bool { return release.Is(v) }
 func Newer(running, latest string) bool { return release.Newer(running, latest) }
 
 // Settings keeps whether to check daily, and the newest release that a
-// verified list named so far.
+// verified list named so far. That one is kept with the key that verified the
+// list and given back only for the same key: once a server carries another, the
+// old one may be in a stranger's hands, and what it vouched for counts for
+// nothing. A release that a stranger made up would otherwise be announced for
+// ever, and ours called older than it.
 type Settings interface {
 	UpdatesDaily() bool
 	SetUpdatesDaily(on bool) error
-	NewestRelease() string
-	SetNewestRelease(v string) error
+	NewestRelease(key string) string
+	SetNewestRelease(key, v string) error
 }
 
 // State is what the admin page is told.
@@ -425,7 +433,7 @@ func (s *Service) State() State {
 // known is the newest release that a verified list named, now or before a
 // restart, or "". It needs s.mu.
 func (s *Service) known() string {
-	kept := s.Settings.NewestRelease()
+	kept := s.Settings.NewestRelease(s.Checker.keyText())
 	if !IsRelease(kept) || Newer(kept, s.newest) {
 		return s.newest
 	}
@@ -461,7 +469,7 @@ func (s *Service) CheckNow(ctx context.Context) State {
 			if known := s.known(); known == "" || Newer(known, r.Version) {
 				// Kept in memory whether or not the store takes it.
 				s.newest = r.Version
-				_ = s.Settings.SetNewestRelease(r.Version)
+				_ = s.Settings.SetNewestRelease(s.Checker.keyText(), r.Version)
 			}
 		}
 		s.mu.Unlock()

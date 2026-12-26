@@ -32,6 +32,20 @@ Push-Location $root
 # the last four, which only matter while a module or the Go is downloaded.
 $vars = 'GOENV', 'GOROOT', 'GOTOOLCHAIN', 'GOWORK', 'GO111MODULE', 'GOFLAGS', 'CGO_ENABLED', 'GO_EXTLINK_ENABLED', 'GOOS', 'GOARCH', 'GOAMD64', 'GOARM64',
   'GOEXPERIMENT', 'GOFIPS140', 'GODEBUG', 'GOSUMDB', 'GONOSUMDB', 'GOPRIVATE', 'GOINSECURE'
+# What this checkout holds besides HEAD, or otherwise than it, asked with a list
+# of files made anew: release.ps1 says why.
+function Get-Changes {
+  $index = Join-Path ([IO.Path]::GetTempPath()) "mohur-index-$([guid]::NewGuid())"
+  $before = $env:GIT_INDEX_FILE
+  $env:GIT_INDEX_FILE = $index
+  try {
+    git read-tree HEAD
+    if (-not $LASTEXITCODE) { git -c core.fsmonitor=false status --porcelain --untracked-files=all --ignored=matching }
+  } finally {
+    Set-Item Env:GIT_INDEX_FILE $before
+    Remove-Item -Force $index -ErrorAction SilentlyContinue
+  }
+}
 $saved = @{}
 foreach ($k in $vars) { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {
@@ -39,7 +53,7 @@ try {
   # and one that .gitignore or this machine's own excludes hide as readily as
   # one git shows. Only .work, where this writes, may lie here; a dry run
   # passes over hidden files, such as the app's node_modules.
-  $changes = @(git status --porcelain --untracked-files=all --ignored=matching)
+  $changes = @(Get-Changes)
   if ($LASTEXITCODE) { throw 'git could not say whether the working tree has changes.' }
   $changes = @($changes | Where-Object { $_ -cne '!! .work/' -and -not ($DryRun -and $_ -clike '!! *') })
   if ($changes.Count) { throw "The working tree has changes: $($changes -join ', '). A release is built from a clean commit; a line with !! is a file git ignores." }

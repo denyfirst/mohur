@@ -89,11 +89,13 @@ New-Item -ItemType Directory $tmp, $fake, "$tmp/temp" | Out-Null
 try {
   New-Key ours
   New-Key stranger
-  # A person's own settings for git, which run a program at every checkout.
+  # A person's own settings for git, which run a program at every checkout and
+  # whenever git looks for changes.
+  Write-Lf "$tmp/watch" "#!/bin/sh`necho ran >> '$($tmp.Replace('\', '/'))/hook-ran'`nexit 1`n"
   Write-Lf "$tmp/hooks/post-checkout" "#!/bin/sh`necho ran >> '$($tmp.Replace('\', '/'))/hook-ran'`n"
   Write-Lf "$tmp/template/hooks/post-checkout" "#!/bin/sh`necho ran >> '$($tmp.Replace('\', '/'))/hook-ran'`n"
   $where = $tmp.Replace('\', '/')
-  Write-Lf "$tmp/.gitconfig" "[gpg]`n`tformat = ssh`n[user]`n`tname = test`n`temail = test@example.invalid`n`tsigningkey = $where/ours`n[init]`n`tdefaultBranch = main`n`ttemplateDir = $where/template`n[core]`n`tautocrlf = true`n`thooksPath = $where/hooks`n[advice]`n`tdetachedHead = false`n"
+  Write-Lf "$tmp/.gitconfig" "[gpg]`n`tformat = ssh`n[user]`n`tname = test`n`temail = test@example.invalid`n`tsigningkey = $where/ours`n[init]`n`tdefaultBranch = main`n`ttemplateDir = $where/template`n[core]`n`tautocrlf = true`n`thooksPath = $where/hooks`n`tfsmonitor = `"'$where/watch'`"`n[advice]`n`tdetachedHead = false`n"
   # npm writes down where it was run, the environment and the files there.
   Write-Lf "$fake/npm.cmd" ("@echo off`r`necho npm %* in %CD%>> `"%~dp0calls`"`r`nset > `"%~dp0env`"`r`nif `"%~1`"==`"ci`" dir /s /b /a-d >> `"%~dp0files`"`r`n" +
     "if exist `"%~dp0fail-npm-%1`" exit /b 1`r`nexit /b 0`r`n")
@@ -146,6 +148,27 @@ try {
         @{ why = 'a dry run with changes nobody committed'; with = @{ DryRun = $true }; words = 'The working tree has changes.*main\.mjs.*new\.mjs' })) {
       Show "refuses $($case.why)" (Test-Refused $case.with $case.words -Early)
     }
+
+    # A script that was changed here decides nothing, whether git shows the
+    # change or was told not to. This one takes every tag.
+    New-Package 'app/Mohur.exe'
+    $signed = [IO.File]::ReadAllText("$repo/scripts/signed.ps1")
+    foreach ($mark in '', '--assume-unchanged', '--skip-worktree') {
+      if ($mark) { Invoke-Git update-index $mark scripts/signed.ps1 | Out-Null }
+      Write-Lf "$repo/scripts/signed.ps1" "param([string]`$Tag, [string]`$Main)`n[IO.File]::WriteAllText('$where/other-ran', 'x')`n"
+      $wrong = Test-Refused @{ Tag = 'v1.0.2' } 'The scripts that check the tag were changed here:  M scripts/signed\.ps1' -Early
+      if (-not $wrong -and (Test-Path "$tmp/other-ran")) { $wrong = 'it ran first' }
+      Show "refuses to check a tag with a script changed here$(if ($mark) { " and hidden with $mark" })" $wrong
+      Write-Lf "$repo/scripts/signed.ps1" $signed
+      if ($mark) { Invoke-Git update-index $mark.Replace('--', '--no-') scripts/signed.ps1 | Out-Null }
+      Remove-Item -Force "$tmp/other-ran" -ErrorAction SilentlyContinue
+    }
+    Invoke-Git update-index --assume-unchanged packaging/windows/build.ps1 | Out-Null
+    [IO.File]::AppendAllText("$repo/packaging/windows/build.ps1", "# changed here`n")
+    Show 'and with build.ps1 itself changed here' (Test-Refused @{ Tag = 'v1.0.0' } 'changed here:  M packaging/windows/build\.ps1' -Early)
+    Write-Lf "$repo/packaging/windows/build.ps1" ([IO.File]::ReadAllText("$root/packaging/windows/build.ps1"))
+    Invoke-Git update-index --no-assume-unchanged packaging/windows/build.ps1 | Out-Null
+    Remove-Item -Force "$tmp/hook-ran" -ErrorAction SilentlyContinue
 
     # The tag, from a checkout that is further on and has changes.
     New-Package 'app/Mohur.exe', 'app/%40a%2Bb.node', 'assets/Z.png', 'assets/a.png', 'AppxManifest.xml', 'AppxBlockMap.xml', '[Content_Types].xml'
@@ -204,6 +227,13 @@ try {
     New-Package 'app/Mohur.exe'
     Invoke-Git checkout -q -- client/main.mjs | Out-Null
     Remove-Item "$repo/client/new.mjs"
+    foreach ($mark in '--assume-unchanged', '--skip-worktree') {
+      Invoke-Git update-index $mark client/later.mjs | Out-Null
+      Write-Lf "$repo/client/later.mjs" "changed here`n"
+      Show "refuses a dry run with a change hidden with $mark" (Test-Refused @{ DryRun = $true } 'The working tree has changes.*: +M client/later\.mjs$' -Early)
+      Invoke-Git update-index $mark.Replace('--', '--no-') client/later.mjs | Out-Null
+      Invoke-Git checkout -q -- client/later.mjs | Out-Null
+    }
     $why = Invoke-Build @{ DryRun = $true }
     $built = if (-not $why) { @(Get-Content "$repo/.work/store/dry-run/FILES")[0] }
     Show 'a dry run builds the last commit' $(if ($why -or $built -cne "commit $later" -or (Get-Content "$fake/files") -match 'hidden') { "$why $built" })
