@@ -22,6 +22,11 @@ func TestAListIsReadOnlyUpToItsLimit(t *testing.T) {
 		{`[]`, 3, []int{}, nil},
 		{`[]`, 0, []int{}, nil},
 		{`null`, 3, []int{}, nil},
+		{" \t\r\nnull\n\r\t ", 3, []int{}, nil},
+		{"null\v", 3, nil, errNotList}, // spaces elsewhere, not in JSON
+		{"\fnull", 3, nil, errNotList},
+		{"\u00a0null", 3, nil, errNotList},
+		{`null null`, 3, nil, errNotList},
 		{`[1,2,3,4]`, 3, nil, ErrTooMany},
 		{`[1]`, 0, nil, ErrTooMany},
 		{`{}`, 3, nil, errNotList},
