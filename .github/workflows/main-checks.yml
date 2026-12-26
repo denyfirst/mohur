@@ -1,0 +1,61 @@
+name: Main checks
+
+# Opens an issue while a check on main is not green, and closes it when all
+# are. A pull request waits for its own checks. Then main runs them again, and
+# two workflows run by a schedule, and nobody waits for any of it: on
+# 2026-12-26 CI on main was red, and it was seen only because somebody looked.
+#
+# This looks each time one of them ends. scripts/main-checks.sh reads how all
+# of them stand, so an ending that never arrived here is read with the next.
+# scripts/main-checks-test.mjs holds the names below to the workflows.
+#
+# It holds a token that can write issues, so it is a workflow of its own: none
+# of the code that reads data from outside runs beside that token. What runs is
+# main's own two scripts, whatever started the run, and nothing is taken from
+# that run.
+on:
+  workflow_run:
+    workflows:
+      - CI
+      - Pinned versions
+      - Security watch
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: main-checks
+  cancel-in-progress: false
+
+jobs:
+  issue:
+    name: A red check on main has an issue
+    # A fork's branch can be called main too.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      # Without the token: the repository is public.
+      - name: Check out main
+        run: |
+          set -eu
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin main
+          git checkout -q FETCH_HEAD
+
+      - name: Read how the checks on main stand
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/main-checks.sh > "${RUNNER_TEMP}/report"
+
+      - name: Say it in an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/main-checks-issue.sh "${RUNNER_TEMP}/report"

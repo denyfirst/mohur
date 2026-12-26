@@ -75,6 +75,23 @@ try {
     if (Test-Path "$tmp/set") { Remove-Item -Recurse -Force "$tmp/set" }
   }
 
+  # These change no byte: they say whether what is downloaded is checked, or how
+  # a Go runs. So the go that the build starts is asked what it was given.
+  $unseen = @{ GOSUMDB = 'off'; GONOSUMDB = '*'; GOPRIVATE = '*'; GONOPROXY = '*'; GOINSECURE = '*'; GODEBUG = 'http2client=0' }
+  $global:MohurGo = @(Get-Command go -CommandType Application)[0].Source
+  $global:MohurAsked = @{}
+  function global:go {
+    foreach ($k in $global:MohurUnseen) { if ([Environment]::GetEnvironmentVariable($k)) { $global:MohurAsked["go $($args[0]) with $k"] = 1 } }
+    $global:MohurAsked["go $($args[0])"] = 1
+    & $global:MohurGo @args
+  }
+  $global:MohurUnseen = @($unseen.Keys)
+  $wrong = Invoke-Build unseen $unseen
+  Remove-Item function:go
+  $seen = @($global:MohurAsked.Keys | Sort-Object) -join ', '
+  if (-not $wrong -and $seen -cne 'go build, go env') { $wrong = "it ran $seen" }
+  Show 'whatever is fetched is checked, whatever the shell says' $wrong
+
   # What the build says about itself: four lines that every build of the
   # commit shares, and three more, and a place on the list, in the workflow.
   $go = (Select-String -Path (Join-Path $root 'go.mod') -Pattern '^go (\S+)').Matches[0].Groups[1].Value
@@ -92,6 +109,10 @@ try {
   Show "the workflow's build adds its run, and BUILD to the list" $wrong
   New-Item -ItemType Directory -Force (Split-Path -Parent $out) | Out-Null
   Copy-Item -Recurse "$tmp/plain" $out
-} finally { Remove-Item -Recurse -Force $tmp }
+} finally {
+  Remove-Item function:go -ErrorAction SilentlyContinue
+  Remove-Variable -Scope Global MohurGo, MohurAsked, MohurUnseen -ErrorAction SilentlyContinue
+  Remove-Item -Recurse -Force $tmp
+}
 if ($failed) { throw "release-build.ps1 did the wrong thing in $failed case(s)." }
 Write-Host 'The release is the same whatever the machine is set to.'

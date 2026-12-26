@@ -168,7 +168,8 @@ holds "and when a maintainer asks" 'workflow_dispatch:'
 holds "it reads main and the newest release" 'where: [main, release]'
 holds "what one finds does not stop the other" 'fail-fast: false'
 holds "main is read" 'sh scripts/vulnerabilities.sh main'
-holds "the release is read, or the one that was named" 'sh scripts/vulnerabilities.sh release "${TAG}"'
+# Any other release's answer would stand as the newest one's (main-checks.sh).
+holds "the newest release is read, and no other" 'sh scripts/vulnerabilities.sh release'
 holds "it has no rights but those it names" 'permissions: {}'
 cases=$((cases + 1))
 if grep -qE ': *write|continue-on-error|\|\| *true' "${watch}"; then

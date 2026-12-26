@@ -13,7 +13,10 @@
 #   - a tag that was there already, on an older commit, and one never made;
 #   - a tag on a commit that only the main here holds: made there by mistake,
 #     on no branch of GitHub, and git pull does not say so;
-#   - a tag made before somebody else's merge.
+#   - a tag made before somebody else's merge;
+#   - a tag on a commit whose checks are not green, made by hand after the
+#     statement before this one had said STOP. What answers for them here is a
+#     stand-in: main-checks-test.mjs has the real one.
 #
 #   sh scripts/release-push-test.sh
 #
@@ -79,12 +82,24 @@ ours=git@github.com:denyfirst/mohur.git
 work="${tmp}/work"
 git init -q "${work}"
 cd "${work}"
-git commit -q --allow-empty -m 'the release'
+mkdir scripts
+# What stands in for the look at the checks: it notes what it was asked, and
+# gives the answer there is.
+CHECKS="${tmp}/checks"
+export CHECKS
+cat >scripts/main-checks.sh <<'EOF'
+echo "$*" >>"${CHECKS}.asked"
+cat "${CHECKS}"
+EOF
+echo green >"${CHECKS}"
+git add scripts
+git commit -q -m 'the release'
 git remote add origin "${ours}"
 git push -q origin main
 
 failed=0
 try() { # $1 the statement, $2 its tag, $3 what, [$4 what it says when it stops]
+	: >"${CHECKS}.asked"
 	{ cat "${tmp}/$1" && echo; } | "${shell}" -NoProfile -NonInteractive -Command - >"${tmp}/out" 2>&1 || true
 	there=$(for r in "${hub}"/*/*.git; do git -C "${r}" tag; done)
 	good=no
@@ -93,10 +108,15 @@ try() { # $1 the statement, $2 its tag, $3 what, [$4 what it says when it stops]
 	elif [ "${there}" = "$2" ] && [ "$(git -C "${home}" tag)" = "$2" ] && ! grep -q STOP "${tmp}/out"; then
 		good=yes
 	fi
+	# The checks are asked about for this tag, without waiting, and only once
+	# all the rest is right.
+	asked=
+	case "${4-}" in '' | "${red} "*) asked="$2 now" ;; esac
+	if [ "$(cat "${CHECKS}.asked")" != "${asked}" ]; then good="no: it asked about the checks of '$(cat "${CHECKS}.asked")'"; fi
 	if [ "${good}" = yes ]; then
 		echo "ok    $3"
 	else
-		echo "WRONG: $3"
+		echo "WRONG: $3 (${good})"
 		sed 's/^/      /' "${tmp}/out"
 		echo
 		failed=1
@@ -105,11 +125,21 @@ try() { # $1 the statement, $2 its tag, $3 what, [$4 what it says when it stops]
 }
 elsewhere="this is not mohur's repository"
 another="is not on the commit GitHub's main is on"
+red='a check on the commit of'
 
 git tag -a -m dry "${dry}"
 git tag -a -m release "${release}"
 try push1 "${dry}" 'the dry run pushes its tag from this repository'
 try push2 "${release}" 'the release pushes its tag from this repository'
+printf 'CI: Build and test\tfailure\thttps://github.com/\n' >"${CHECKS}"
+try push2 "${release}" 'no release tag is pushed while a check on its commit is red' "${red} ${release} is not green"
+try push1 "${dry}" "nor the dry run's" "${red} ${dry} is not green"
+printf 'green\nCI: Build and test\tfailure\thttps://github.com/\n' >"${CHECKS}"
+try push2 "${release}" 'nor where green is not all it says' "${red} ${release} is not green"
+: >"${CHECKS}"
+try push2 "${release}" 'nor where there is no answer' "${red} ${release} is not green"
+echo green >"${CHECKS}"
+
 git remote set-url origin ssh://git@github.com/denyfirst/mohur
 try push2 "${release}" 'and by the other way to write its address'
 git remote set-url origin https://github.com/denyfirst/mohur.git

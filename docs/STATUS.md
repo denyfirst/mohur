@@ -628,8 +628,9 @@
   and spent, cancelled, replaced and foreign codes.
   Releases: CI builds the release on Linux and on Windows and requires the
   same bytes, on both also with a machine's own Go settings in the way: in the
-  shell, in the file `go env -w` writes, and in one `GOENV` names. The release
-  check accepts a signed release
+  shell, in the file `go env -w` writes, and in one `GOENV` names. No setting of
+  the machine takes what the build downloads from Go's checksum database. The
+  release check accepts a signed release
   that its tag builds and refuses one with no signature, signed by another
   key or for something other than files, with a file changed after signing,
   with an unlisted or a missing file, whose signed list is not what the
@@ -659,7 +660,10 @@
   release; a checkout that is not the tag, or holds a file nobody committed,
   one that git ignores, or a changed one that git was told to say nothing of,
   there from the start or added before the rebuild; a tag a stranger signed;
-  and a signature `.allowed_signers` does not accept. Nothing `main` holds
+  a signature `.allowed_signers` does not accept; no release key; a tag that is
+  not there; a git that cannot say what is changed; `main` that cannot be
+  fetched; a download that broke off; and a signing that fails or leaves
+  nothing. Nothing `main` holds
   runs there, and no script of the checkout before it was compared. It runs in
   Windows PowerShell and on Linux. It refuses to sign a release after v0.3.0
   for `file`. A server reads a list only when it is signed for the purpose of
@@ -685,7 +689,18 @@
   another product's or a fork, to another host or a folder, to another address
   that only a push takes, alone or beside ours, from a folder with no address,
   where GitHub does not answer, or when the tag is not there or not on the
-  commit GitHub's `main` is on, whatever the `main` here holds.
+  commit GitHub's `main` is on, whatever the `main` here holds, or has a check
+  that is not green. The look at those checks, with the real `gh` and a
+  stand-in for GitHub: it says green only when the newest answer of every job
+  of CI, CodeQL and the scheduled workflows is, and not when one failed, was
+  cut off, still runs, never ran, has said nothing for nine days, or GitHub is
+  silent at any of its questions; a red job is forgotten when it passes itself
+  on `main`, not when another does or it is skipped. One issue opens, is not
+  repeated, says what changed and closes; a stranger's under the same title is
+  not taken for it. The two statements that make a tag make one only on the
+  commit GitHub's `main` is on and only where that commit's checks are green;
+  a fault in the release before it, or a pinned version that is behind, does
+  not stop them.
   The nightly look for known vulnerabilities, with stand-ins for GitHub and
   the scanners: it reads `main` with every package of the server and of the
   app, and the newest release, no draft or candidate, from its tag and with
@@ -810,7 +825,9 @@
   `release.ps1` signs, 6 of the release check, 9 of the install lines, 14 of
   the statements that push a tag, 19 of what a release is signed for, and
   47 of the nightly look and the workflow that starts it. So were 103 of the
-  weekly look at the pinned versions, and 13 of what random input finds.
+  weekly look at the pinned versions, 13 of what random input finds, 60 of the
+  look at the checks on `main` and of the statements that ask it, and the 19
+  stops of `release.ps1`, each by itself.
   For a newer Go than `go.mod` names, `go.mod` was lowered in a
   throwaway copy with a newer Go on the path.
   A sabotage that no longer builds is not counted. The 5 domain-name checks

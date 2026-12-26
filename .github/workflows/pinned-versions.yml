@@ -3,7 +3,8 @@ name: Pinned versions
 # Once a week, every version this repository pins is compared with the newest
 # one. What is behind stands in one issue, which closes by itself. Nothing is
 # moved here: this job cannot write to the repository. Known vulnerabilities do
-# not wait for it, security-watch.yml looks every night.
+# not wait for it, security-watch.yml looks every night. So a version that is
+# only behind is no red run, and stops no release; a look that failed is one.
 on:
   schedule:
     - cron: "43 4 * * 1"

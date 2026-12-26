@@ -29,9 +29,9 @@ Push-Location $root
 # and the Go they are built with, is set here, not taken from the machine: its
 # shell, what `go env -w` stored, or a go.work in a folder above, which would
 # build other copies of the modules than go.sum names. No build shows GODEBUG or
-# the last four, which only matter while a module or the Go is downloaded.
+# the last five, which only matter while a module or the Go is downloaded.
 $vars = 'GOENV', 'GOROOT', 'GOTOOLCHAIN', 'GOWORK', 'GO111MODULE', 'GOFLAGS', 'CGO_ENABLED', 'GO_EXTLINK_ENABLED', 'GOOS', 'GOARCH', 'GOAMD64', 'GOARM64',
-  'GOEXPERIMENT', 'GOFIPS140', 'GODEBUG', 'GOSUMDB', 'GONOSUMDB', 'GOPRIVATE', 'GOINSECURE'
+  'GOEXPERIMENT', 'GOFIPS140', 'GODEBUG', 'GOSUMDB', 'GONOSUMDB', 'GOPRIVATE', 'GONOPROXY', 'GOINSECURE'
 # What this checkout holds besides HEAD, or otherwise than it, asked with a list
 # of files made anew: release.ps1 says why.
 function Get-Changes {

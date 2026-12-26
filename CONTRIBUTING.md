@@ -74,6 +74,9 @@ real change happened. Prefer removing a feature to adding a step.
   `gh pr merge N --merge --match-head-commit SHA`, and read `MERGED` back
   before a branch goes. Never squash, rebase, force-push, auto-merge or use an
   admin bypass. A check that is red on `main` too is fixed on `main` first.
+- A merge runs CI on `main` once more, and nobody waits for that. When a check
+  there is not green, the issue "A check on main is not green" says so: find
+  out why before the next change. It closes by itself.
 - A red check is a finding, not a reason to run it again until it is green. A
   new test that talks over a network or waits for something runs many times
   before it is pushed: `go test -run '^TestName$' -count=10 -cpu 1,2,4`. A
