@@ -13,6 +13,7 @@ ships with it, under which licence, and where that licence's text is:
 | `golang.org/x/sys` | `mohurd` | BSD-3-Clause | `golang-x-sys-LICENSE.txt` |
 | `golang.org/x/text` | `mohurd` | BSD-3-Clause | `golang-x-text-LICENSE.txt` |
 | `go.etcd.io/bbolt` | `mohurd` | MIT | `bbolt-LICENSE.txt` |
+| QR Code generator, by Project Nayuki, whose steps `internal/qrcode` follows | `mohurd` | MIT | `nayuki-qrcodegen-LICENSE.txt` |
 | Schibsted Grotesk, a typeface | `mohurd`, the app | OFL-1.1 | `schibsted-grotesk-LICENSE.txt` |
 | `@signalapp/libsignal-client`, from https://github.com/signalapp/libsignal/tree/v0.110.0 | the app | AGPL-3.0-only | `LICENSE`; of what it is built from, `libsignal-acknowledgments.md` |
 | `@signalapp/libsignal-client-win32`, from the same source | the app | AGPL-3.0-only | the same two |

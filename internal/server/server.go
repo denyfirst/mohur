@@ -251,6 +251,9 @@ func secureHeaders(h http.Handler) http.Handler {
 	})
 }
 
+// sweepEvery is how often tidy runs.
+const sweepEvery = 10 * time.Minute
+
 // tidy is the ten-minute sweep: old data, ended sessions and offered keys go,
 // and an expired setup code is replaced.
 func (s *Server) tidy() {
@@ -272,7 +275,7 @@ func (s *Server) Run(ctx context.Context) {
 		s.holdLoop(ctx)
 	}()
 	defer func() { <-held }()
-	sweep := time.NewTicker(10 * time.Minute)
+	sweep := time.NewTicker(sweepEvery)
 	// A restart starts the ticker again; partners not checked for as long are
 	// checked now.
 	s.recheckPartners(ctx, recheckEvery)

@@ -1043,9 +1043,17 @@ test('a partner between devices stays readable, and can be written to again once
   assert.equal(shown().name, 'Elvin Nəsirov');
   assert.deepEqual(texts(aylin, 'elvin@beta.e2e.test'), ['My laptop is acting up.']);
 
-  // On his new computer he is listed again, and can be written to.
+  // On his new computer he is listed again, and can be written to. It has
+  // nothing from before, and his old one deletes what it holds once it
+  // connects, as the privacy page says (C40).
   const next = await engine('elvin-new');
   await next.join(reset.invite);
+  assert.deepEqual(next.vault.data.convs, {});
+  await assert.rejects(elvin.pollOnce(), (e) => e.status === 410);
+  assert.deepEqual(elvin.vault.data.convs, {});
+  assert.equal(elvin.vault.data.held, undefined);
+  assert.equal(elvin.snapshot().held, 0);
+  assert.match(elvin.snapshot().removed, /^This computer was removed from your Mohur account on .*, and it deleted your conversations from this computer\.$/);
   await aylin.syncContacts(true);
   assert.equal(shown().away, false);
   await aylin.sendText('elvin@beta.e2e.test', 'Welcome back.');

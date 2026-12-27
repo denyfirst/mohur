@@ -5,8 +5,10 @@
 // penalty rules. There is no other mode, level or version, and no image: the
 // caller receives the modules and the browser draws them.
 //
-// It replaces a third-party encoder whose output it reproduces module for
-// module, so a code drawn before and after the change is the same.
+// It is Keybash's encoder, copied unchanged, and draws what Keybash's does,
+// which qrcode_test.go holds it to. The steps that draw the format and version
+// information, place the codewords and compute their error correction are those
+// of Project Nayuki's QR Code generator, whose licence is in docs/third-party.
 package qrcode
 
 import "errors"

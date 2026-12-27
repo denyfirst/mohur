@@ -40,4 +40,8 @@ address of denyfirst's, so it never connects to the website to show them.
   anything else, so a page never reads differently in the app and online.
 - A promise needs a "How you check it" that names a test or a place in the
   source, and the test must exist.
+- What the server keeps of a person, and for how long, is held to the code by
+  `TestThePrivacyPageTellsWhatIsKeptOfAPerson` and
+  `TestThePrivacyPageGivesTheNumbersThatHold`: a new field in a record, or
+  another number of days, fails until the page tells of it.
 - When a change matters to the people using Mohur, say so in the release notes.
