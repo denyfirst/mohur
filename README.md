@@ -35,11 +35,16 @@ What each part keeps, and the terms of use: [docs/policies](docs/policies/README
 
 ## Run the checks
 
-Needs Go 1.27.5 (fetched by the toolchain line in `go.mod`) and Node 26.
+Needs Go, which fetches the version `go.mod` names, the Node.js that CI has
+(the script says which), and the app's packages: `npm ci --ignore-scripts` in
+`client`.
 
 ```powershell
 ./scripts/check.ps1
 ```
+
+With `-Analysis` it does all that CI's own checks do, with four more tools: it
+says how to get each.
 
 ## Try it on one computer
 
@@ -61,4 +66,6 @@ npx electron . --profile=aylin
 
 ## Licence
 
-AGPL-3.0-only, as libsignal requires. By denyfirst.
+AGPL-3.0-only, as libsignal requires. By denyfirst. What ships besides
+Mohur's own code, and each licence: [docs/third-party](docs/third-party/README.md).
+`mohurd licences` prints the server's.

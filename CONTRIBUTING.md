@@ -23,8 +23,9 @@ real change happened. Prefer removing a feature to adding a step.
   when the database opens, from what every older release wrote, and never
   assumes the releases between ran.
 - Dependencies stay few: bbolt and the Go x/ modules on the server; Electron
-  and libsignal in the app. A new one needs a reason, an exact version and its
-  licence in `docs/third-party/`.
+  and libsignal in the app. A new one needs a reason, an exact version and,
+  when it ships, its licence in `docs/third-party/`. Tests hold that folder to
+  what ships.
 - Every version is written down exactly, and none moves by itself. Once a week
   the issue "Pinned versions are behind" says which have a newer one. Read what
   changed, then move it in a pull request, or hold it in
@@ -50,8 +51,13 @@ real change happened. Prefer removing a feature to adding a step.
   yours for longer before it is pushed: `sh scripts/fuzz.sh 5m FuzzName`.
   An input that fails is written into `testdata/fuzz`: commit it with the fix.
   CI's log is public, so it names a test that fails and not the input.
-- Run `scripts/check.ps1` before a commit, with `-Analysis` when staticcheck,
-  gosec and govulncheck are installed.
+- Run `scripts/check.ps1 -Analysis` before a commit. CI runs the same script.
+  It takes Go, Node and four tools in the versions CI has, and says how to get
+  one that is missing or another version.
+- CI adds the race detector, random input for the fuzz tests, an install on
+  Linux, the release built on two systems, the Windows package, and the tests
+  of the scripts: after a change to a script, run the test beside it, which
+  has the same name and `-test`.
 
 ## Branches, commits and pull requests
 

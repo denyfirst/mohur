@@ -108,6 +108,11 @@ MOHUR_LAB_URL="${url}" MOHUR_LAB_CA="${work}/cert.pem" MOHUR_LAB_CODE="${code}" 
 grep -q -- '--- PASS: TestInstalledServer' "${work}/flow.out" || { cat "${work}/flow.out" >&2; fail 'the setup flow did not run'; }
 sudo test ! -e /var/lib/mohur/setup-code || fail 'the setup code file stayed after setup'
 
+echo '--- the licences come with the program'
+/usr/local/bin/mohurd licences > "${work}/licences"
+grep -q 'GNU Affero General Public License' "${work}/licences" && grep -q '^Copyright 2009 The Go Authors' "${work}/licences" \
+  || fail 'mohurd licences does not show them'
+
 echo '--- upgrade keeps keys and data'
 before_key="$(sudo sha256sum /etc/mohur/instance.key)"
 # The install lines pasted again: nothing changes, and it says what to do instead.
@@ -122,7 +127,21 @@ for v in v0.0.1 v0.0.2; do
 done
 chmod 0644 "${work}/mohurd-v0.0.1" "${work}/mohurd-v0.0.2"
 sudo touch /usr/local/bin/mohurd.previous
+# A second organization on this server: another service with the same program.
+sudo install -d -m 0700 -o mohur -g mohur /var/lib/mohur-gamma
+sudo cp /etc/mohur/instance.key /etc/mohur/gamma.key
+sudo chown root:mohur /etc/mohur/gamma.key
+sudo sed -e 's#-data /var/lib/mohur -instance-key /etc/mohur/instance.key#-data /var/lib/mohur-gamma -instance-key /etc/mohur/gamma.key#' \
+  -e 's#$MOHURD_OPTIONS#-listen 127.0.0.1:8444 -cert /etc/mohur/tls/fullchain.pem -cert-key /etc/mohur/tls/privkey.pem#' \
+  -e 's#^StateDirectory=mohur$#StateDirectory=mohur-gamma#' /etc/systemd/system/mohurd.service | sudo tee /etc/systemd/system/mohurd-gamma.service >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl start mohurd-gamma.service
+runs() { sudo sha256sum "/proc/$(systemctl show -p MainPID --value "$1")/exe" | cut -d' ' -f1; }
 sudo sh scripts/install.sh --binary="${work}/mohurd-v0.0.2" > "${work}/out" 2>&1 || { cat "${work}/out" >&2; fail 'the upgrade to a release failed'; }
+grep -q '^==> Upgraded to v0.0.2$' "${work}/out" || { cat "${work}/out" >&2; fail 'the upgrade did not say to which release'; }
+for unit in mohurd.service mohurd-gamma.service; do
+  test "$(runs "${unit}")" = "$(sha256sum "${work}/mohurd-v0.0.2" | cut -d' ' -f1)" || fail "${unit} does not run the new release"
+done
 test "$(/usr/local/bin/mohurd version)" = v0.0.2 || fail 'the release is not installed'
 sudo test ! -e /usr/local/bin/mohurd.previous || fail 'the program an earlier upgrade kept is still there'
 wait_https
@@ -131,6 +150,25 @@ expect_refusal "mohurd-v0.0.1 is v0.0.1, older than the installed v0.0.2, so not
 test "$(sudo sha256sum /usr/local/bin/mohurd)" = "${installed}" || fail 'a refused older release replaced the program'
 sudo test ! -e /usr/local/bin/mohurd.new || fail 'the refused release was left beside the program'
 sudo systemctl is-active --quiet mohurd.service || fail 'mohurd stopped for a refused older release'
+echo '--- a program that does not run here, and a service that does not come back'
+# Cut short after the last place that has Mohur's name, so that it still looks
+# like the program.
+last="$(grep -abo 'mohur/org/v1' "${work}/mohurd-v0.0.2" | tail -n 1 | cut -d: -f1)"
+head -c "$((last + 20))" "${work}/mohurd-v0.0.2" > "${work}/mohurd-short"
+expect_refusal 'mohurd-short does not run on this server, so nothing was changed' --binary="${work}/mohurd-short"
+test "$(sudo sha256sum /usr/local/bin/mohurd)" = "${installed}" || fail 'a program that does not run replaced the one that does'
+sudo test ! -e /usr/local/bin/mohurd.new || fail 'the program that does not run was left beside the one that does'
+sudo systemctl is-active --quiet mohurd.service || fail 'mohurd stopped for a refused program'
+sudo mv /etc/mohur/gamma.key /etc/mohur/gamma.away
+if sudo sh scripts/install.sh --binary="${work}/mohurd-v0.0.2" > "${work}/out" 2>&1; then cat "${work}/out" >&2; fail 'a service that did not come back was called upgraded'; fi
+grep -q '^v0.0.2 is installed, and mohurd-gamma.service did not start with it; its log is above. Mohur does not go back to an older release: put that right, and start it with systemctl start mohurd-gamma.service$' "${work}/out" \
+  || { cat "${work}/out" >&2; fail 'the upgrade did not say which service is down and what to do'; }
+sudo systemctl is-active --quiet mohurd.service || fail 'mohurd is down for a fault of the other service'
+sudo systemctl stop mohurd-gamma.service
+sudo systemctl reset-failed mohurd-gamma.service 2>/dev/null || true
+sudo rm -rf /etc/systemd/system/mohurd-gamma.service /etc/mohur/gamma.away /var/lib/mohur-gamma
+sudo systemctl daemon-reload
+wait_https
 sudo systemctl stop mohurd.service
 sudo install -m 0755 "${work}/mohurd-v0.0.1" /usr/local/bin/mohurd
 since="$(date '+%Y-%m-%d %H:%M:%S')"

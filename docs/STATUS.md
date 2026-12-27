@@ -455,6 +455,11 @@
   for it: each file too many, missing or changed is named, each of Electron's
   switches set the wrong way, and each thing it asks of Windows beyond what it
   needs.
+  Licences: what `mohurd` links and what `mohurd licences` prints are the same,
+  each text is the one its version came with, and docs/third-party has a line
+  for each; the same holds for the packages that ship in the app, which carries
+  the texts where people can read them. The app's packages that are installed
+  are those the lock file names.
   The build of that package, in a repository of its own and with stand-ins for
   npm and Node: a tag that is unsigned, a stranger's, not on `main` or not
   there is not built; nor is one that a script changed here would check, or a
@@ -495,7 +500,9 @@
   it before writing anything; restore refuses a copy of data a newer
   release opened and a database a newer release opened, even one with no
   organization yet, and what it puts back keeps the newest; install.sh
-  refuses an older release and leaves the program in place; a development
+  refuses an older release, and a program that does not run on the server, and
+  leaves the program in place; it restarts each service that runs the program,
+  and names one that does not come back; a development
   build neither checks nor moves it, and a value that is no release name
   holds nothing back. Tested in Go, and in the install lab on systemd.
   Certificates: a test ACME server issues the certificate end to end, checking
@@ -648,7 +655,12 @@
   no signature or a missing file prints STOP, removes the download and
   installs nothing; and the key in them must be the one in `.allowed_signers`.
   The install lab runs on x86-64 and on arm64, and `install.sh` refuses a
-  program built for the other processor. Signing: `release.ps1`, run against a
+  program built for the other processor.
+  `scripts/check.ps1`, which CI and a contributor both run: 21 faults, one at a
+  time in a copy, each stop it with that as the reason, among them one in code
+  for Linux, for Windows or for a Mac alone, another version of Go, Node or an
+  analysis tool, and a page script that does not parse. Not shown: a package
+  with a known weakness, which would have to be fetched. Signing: `release.ps1`, run against a
   stand-in for GitHub with a test key, signs a draft that is what the tag
   builds, even one that carries a signature already. It refuses, and leaves no
   signature from this or an earlier run, for:

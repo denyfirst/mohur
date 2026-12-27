@@ -50,7 +50,8 @@ once the name is reserved, and it goes there by a pull request before the tag.
   1,010 files in `app.asar`, and none of them ever ran.
 - One libsignal library, the x64 one. libsignal also ships one for arm64 and
   two for its own tests.
-- The licences of Mohur and of its typeface, the privacy page and the terms.
+- The licences of everything in the package, in `app\resources\licenses`, with
+  a page that says which is whose; the privacy page and the terms.
 - Only English Chromium resources, because the window is English only.
 - Tile and taskbar images from `build/appx`. They are made from
   `client/assets/mohur.svg` at each scale and target size, so Windows never

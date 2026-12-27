@@ -30,13 +30,20 @@ const inside = {
   'assets/mohur-256.png': 'icon',
   'node_modules/@signalapp/libsignal-client/package.json': '{}', 'node_modules/@signalapp/libsignal-client/zkgroup.js': 'zk',
   'node_modules/@signalapp/libsignal-client/dist/index.js': 'index', 'node_modules/@signalapp/libsignal-client/dist/zkgroup/a.js': 'a',
-  'node_modules/@signalapp/libsignal-client/dist/acknowledgments.md': 'thanks',
   [`${WIN32}/package.json`]: '{}', [`${WIN32}/index.js`]: 'load',
   'node_modules/node-gyp-build/package.json': '{}', 'node_modules/node-gyp-build/index.js': 'i', 'node_modules/node-gyp-build/node-gyp-build.js': 'n', 'node_modules/node-gyp-build/LICENSE': 'MIT',
+};
+// What people can read, and the file each is.
+const pages = {
+  'licenses/LICENSE': 'LICENSE', 'licenses/README.md': 'docs/third-party/README.md', 'licenses/electron-LICENSE.txt': 'docs/third-party/electron-LICENSE.txt',
+  'licenses/libsignal-acknowledgments.md': 'client/node_modules/@signalapp/libsignal-client/dist/acknowledgments.md',
+  'licenses/node-gyp-build-LICENSE.txt': 'docs/third-party/node-gyp-build-LICENSE.txt', 'licenses/schibsted-grotesk-LICENSE.txt': 'docs/third-party/schibsted-grotesk-LICENSE.txt',
+  'policies/privacy.md': 'docs/policies/privacy.md', 'policies/terms.md': 'docs/policies/terms.md',
 };
 const electron = { 'ffmpeg.dll': 'dll', 'locales/en-US.pak': 'English', 'electron_wer.dll': 'reports', 'LICENSE': 'MIT' };
 const pictures = { 'StoreLogo.scale-100.png': 'logo', 'Square44x44Logo.targetsize-16.png': 'small' };
 write(path.join(source, 'packaging/windows/build/appx'), pictures);
+write(source, Object.fromEntries(Object.values(pages).map((from) => [from, `the words of ${from}`])));
 write(path.join(source, 'client/node_modules/electron/dist'), { ...electron, 'electron.exe': 'MZ', 'locales/az.pak': 'other language' });
 write(path.join(source, 'client'), {
   ...inside, [LIBRARY]: 'x64 library',
@@ -64,7 +71,7 @@ let n = 0;
 function make(change = () => {}) {
   const p = {
     inside: { ...inside }, outside: { [LIBRARY]: 'x64 library' }, fuses: '000011001', version: 1, sentinels: 1, entry: () => {}, exeHash: (h) => h,
-    beside: { 'licenses/LICENSE': 'AGPL', 'licenses/schibsted-grotesk-LICENSE.txt': 'OFL', 'policies/privacy.md': 'p', 'policies/terms.md': 't' },
+    beside: Object.fromEntries(Object.entries(pages).map(([name, from]) => [name, `the words of ${from}`])),
     theirs: { 'ffmpeg.dll': 'dll', 'locales/en-US.pak': 'English', 'Mohur_wer.dll': 'reports', 'LICENSE.electron.txt': 'MIT' },
     around: { 'AppxManifest.xml': MANIFEST, 'AppxBlockMap.xml': 'x', '[Content_Types].xml': 'x', 'resources.pri': 'x', 'resources.scale-200.pri': 'x',
       ...Object.fromEntries(Object.entries(pictures).map(([name, text]) => ['assets/' + name, text])) },
@@ -173,7 +180,10 @@ test('a file that is missing is named', () => {
     assert.deepEqual(make((p) => { delete p.inside[name]; }), [`${name} is missing from the package`]);
   }
   assert.deepEqual(make((p) => { delete p.outside[LIBRARY]; }), [`resources/app.asar.unpacked/${LIBRARY} is missing`, `${LIBRARY} is missing from the package`]);
-  assert.deepEqual(make((p) => { delete p.beside['licenses/LICENSE']; }), ['resources/licenses/LICENSE is missing']);
+  for (const [name, from] of Object.entries(pages)) {
+    assert.deepEqual(make((p) => { delete p.beside[name]; }), [`resources/${name} is missing`]);
+    assert.deepEqual(make((p) => { p.beside[name] += ' '; }), [`resources/${name} is not ${from}`]);
+  }
 });
 
 test('what loads the library lies inside app.asar, and every file there has its hash', () => {

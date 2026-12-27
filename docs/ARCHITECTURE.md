@@ -1278,8 +1278,9 @@ opened it, under `release` in `meta`, and an older release refuses it when it
 opens, before anything is written (`store.OpenRelease`). `restore` refuses a
 copy of data a newer release opened, and refuses to replace a database a
 newer release opened; what it puts back keeps the newest of the three.
-`install.sh` refuses a release older than the one installed before it
-changes anything. Releases are compared by number; a development build is
+`install.sh` refuses a release older than the one installed, and a program that
+does not run on this server, before it changes anything; it restarts every
+running `mohurd` unit, as the upgrade does. Releases are compared by number; a development build is
 no release, so it neither checks nor moves the newest on. Since an upgrade
 goes straight to the latest release, every release opens what any older one
 wrote: a change to what is stored migrates at open from every older shape.

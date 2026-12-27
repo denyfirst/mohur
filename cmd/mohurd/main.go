@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	thirdparty "github.com/denyfirst/mohur/docs/third-party"
 	"github.com/denyfirst/mohur/internal/autotls"
 	"github.com/denyfirst/mohur/internal/backups"
 	"github.com/denyfirst/mohur/internal/certs"
@@ -32,6 +33,16 @@ import (
 // version is set by the release build (-X main.version=vX.Y.Z); anything else
 // is a development build, which update checks never call behind.
 var version = "dev"
+
+// sourceOf is where the source of this build is. A development build has none
+// of its own.
+func sourceOf(version string) string {
+	const source = "https://github.com/denyfirst/mohur"
+	if updates.IsRelease(version) {
+		return source + "/tree/" + version
+	}
+	return source
+}
 
 // openStore opens the server's database as this release, which refuses data
 // a newer release opened.
@@ -55,6 +66,8 @@ func run() error {
 			return upgrade(os.Args[2:])
 		case "restore":
 			return restore(os.Args[2:], os.Stdout)
+		case "licences":
+			return thirdparty.Write(os.Stdout, sourceOf(version))
 		case "version":
 			fmt.Println(version)
 			return nil
@@ -73,7 +86,7 @@ func run() error {
 	)
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
-		fmt.Fprint(out, "Usage: mohurd [options]\n       mohurd reset-admin [-instance-key file]\n       mohurd upgrade\n       mohurd restore [-data dir] [-instance-key file] COPY\n       mohurd version\n\nreset-admin prints a one-time code that lets the admin set a new password\nand authenticator, while the server keeps running.\n\nupgrade installs the latest signed release, as root, after checking its\nsignature and hash, and restarts mohurd. Mohur never goes back to an older\nrelease: one older than the newest that opened the data refuses it.\n\nThe running server copies its database to the backups folder in -data\nevery day and keeps the newest 7, for 7 days at most. restore puts one\nback, as root, while mohurd is stopped; the database it replaces is kept\nwith the copies.\n\nOptions:\n")
+		fmt.Fprint(out, "Usage: mohurd [options]\n       mohurd reset-admin [-instance-key file]\n       mohurd upgrade\n       mohurd restore [-data dir] [-instance-key file] COPY\n       mohurd licences\n       mohurd version\n\nreset-admin prints a one-time code that lets the admin set a new password\nand authenticator, while the server keeps running.\n\nupgrade installs the latest signed release, as root, after checking its\nsignature and hash, and restarts mohurd. Mohur never goes back to an older\nrelease: one older than the newest that opened the data refuses it.\n\nThe running server copies its database to the backups folder in -data\nevery day and keeps the newest 7, for 7 days at most. restore puts one\nback, as root, while mohurd is stopped; the database it replaces is kept\nwith the copies.\n\nOptions:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

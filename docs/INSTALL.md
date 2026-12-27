@@ -218,7 +218,9 @@ Without internet access on the server, run the install lines on another
 machine without the last one, copy the `~/mohur-V` folder to the server, and
 there run `sudo sh install.sh --binary=mohurd_V_linux_amd64` (or `_arm64`)
 in it, with `V` the latest release. It refuses a release older than the one
-installed, and then changes nothing.
+installed, and a program that does not run on the server, such as a copy cut
+short, and then changes nothing. It too restarts every running `mohurd`
+service, and names one that does not come back.
 
 ## If the admin cannot sign in
 

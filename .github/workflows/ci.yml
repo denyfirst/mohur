@@ -70,30 +70,6 @@ jobs:
       - name: Use the Go toolchain go.mod names
         run: echo "GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod)" >> "${GITHUB_ENV}"
 
-      - name: Verify the toolchain and module files
-        run: |
-          set -eu
-          test "$(go env GOVERSION)" = "${GOTOOLCHAIN}"
-          go mod tidy
-          test -z "$(git status --porcelain)"
-          go mod verify
-          go list -deps -test ./... > "${RUNNER_TEMP}/mohur-dependencies"
-          if grep -qE '^golang.org/x/crypto/openpgp($|/)' "${RUNNER_TEMP}/mohur-dependencies"; then
-            echo 'unmaintained OpenPGP dependency is forbidden' >&2
-            exit 1
-          fi
-
-      - name: Format, vet, race-test and build
-        run: |
-          set -eu
-          test -z "$(gofmt -l cmd internal web)"
-          go vet ./...
-          go test -race -shuffle=on -count=1 -timeout=5m ./...
-          for platform in linux darwin windows; do
-            GOOS="${platform}" go vet ./...
-            GOOS="${platform}" go build -trimpath ./...
-          done
-
       - name: Install the pinned Node
         run: |
           set -eu
@@ -105,25 +81,35 @@ jobs:
           tar -xf "${RUNNER_TEMP}/mohur-node.tar.xz" -C "${RUNNER_TEMP}"
           echo "${RUNNER_TEMP}/node-v26.15.1-linux-x64/bin" >> "${GITHUB_PATH}"
 
-      - name: Check that every pinned version can be read and is looked at
-        run: node scripts/pins-test.mjs
+      # The checks that a contributor runs, by the same script.
+      - name: Check format, modules, vet, builds, page scripts and pinned versions
+        shell: pwsh
+        run: |
+          ./scripts/check.ps1 -Only base
 
-      - name: Run the app's tests against two real servers
+      - name: Run the Go tests with the race detector
+        run: |
+          go test -race -shuffle=on -count=1 -timeout=5m ./...
+
+      - name: Install the app's packages
         env:
           # The tests need libsignal, not the Electron binary.
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: |
           set -eu
-          test "$(node --version)" = v26.15.1
-          # The app window and the admin pages run only in a browser, so no
-          # test loads them: check that each script at least parses.
-          git ls-files 'client/src/*.mjs' 'client/src/*.cjs' 'web/*.mjs' | while read -r script; do
-            node --check "${script}" || exit 1
-          done
           cd client
           npm ci --ignore-scripts --no-fund
-          npm audit --audit-level=high
-          node --test test/
+
+      - name: Run the app's tests against two real servers
+        shell: pwsh
+        run: |
+          ./scripts/check.ps1 -Only app
+
+      - name: Check that the checks stop for what they check
+        run: |
+          set -eu
+          node scripts/check-test.mjs base
+          node scripts/check-test.mjs app
           test -z "$(git status --porcelain)"
 
   install:
@@ -354,17 +340,17 @@ jobs:
           go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          echo "${GOBIN}" >> "${GITHUB_PATH}"
+          echo "GOTOOLCHAIN=${GOTOOLCHAIN}" >> "${GITHUB_ENV}"
 
+      # The checks that a contributor runs, by the same script.
       - name: Run static, security, vulnerability and workflow checks
+        shell: pwsh
         run: |
-          set -eu
-          GOTOOLCHAIN="go$(sed -n 's/^go //p' go.mod)"
-          export GOTOOLCHAIN
-          tools="${RUNNER_TEMP}/mohur-tools"
-          "${tools}/staticcheck" ./cmd/... ./internal/... ./web/...
-          "${tools}/gosec" -severity medium -confidence medium ./cmd/... ./internal/... ./web/...
-          "${tools}/govulncheck" ./cmd/... ./internal/... ./web/...
-          "${tools}/actionlint"
+          ./scripts/check.ps1 -Only analysis
+
+      - name: Check that they stop for what they check
+        run: node scripts/check-test.mjs analysis
 
       - name: Check that the nightly look reads all it should and hides nothing
         run: sh scripts/vulnerabilities-test.sh

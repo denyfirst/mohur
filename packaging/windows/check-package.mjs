@@ -8,13 +8,15 @@ import { pathToFileURL } from 'node:url';
 
 const LIBRARY = 'node_modules/@signalapp/libsignal-client-win32/prebuilds/win32-x64/@signalapp+libsignal-client.node';
 
-// What app.asar holds: the app's own files, and of three third-party packages
-// what runs, with their licences.
+// The third-party packages that ship in the app.
+export const PACKAGES = ['@signalapp/libsignal-client', '@signalapp/libsignal-client-win32', 'node-gyp-build'];
+
+// What app.asar holds: the app's own files, and of those packages what runs.
 const INSIDE = [
   /^package\.json$/,
   /^src\/([a-z-]+\/)*[a-z-]+\.(mjs|cjs|html|css|woff2)$/,
   /^assets\/[a-z0-9-]+\.png$/,
-  /^node_modules\/@signalapp\/libsignal-client\/(package\.json|zkgroup\.js|dist\/([\w.-]+\/)*[\w.-]+\.js|dist\/acknowledgments\.md)$/,
+  /^node_modules\/@signalapp\/libsignal-client\/(package\.json|zkgroup\.js|dist\/([\w.-]+\/)*[\w.-]+\.js)$/,
   /^node_modules\/@signalapp\/libsignal-client-win32\/(package\.json|index\.js)$/,
   /^node_modules\/node-gyp-build\/(package\.json|index\.js|node-gyp-build\.js|LICENSE|SECURITY\.md)$/,
 ];
@@ -30,8 +32,19 @@ const COMMENT = '<!--suppress XmlUnusedNamespaceDeclaration -->';
 // Electron's files that the builder gives another name.
 const RENAMED = { 'LICENSE.electron.txt': 'LICENSE', 'Mohur_wer.dll': 'electron_wer.dll' };
 
-// What lies beside app.asar.
-const BESIDE = ['app.asar', `app.asar.unpacked/${LIBRARY}`, 'licenses/LICENSE', 'licenses/schibsted-grotesk-LICENSE.txt', 'policies/privacy.md', 'policies/terms.md'];
+// What lies beside app.asar to be read by people, and the file each is: the
+// licences, and the pages the app shows.
+const READ = {
+  'licenses/LICENSE': 'LICENSE',
+  'licenses/README.md': 'docs/third-party/README.md',
+  'licenses/electron-LICENSE.txt': 'docs/third-party/electron-LICENSE.txt',
+  'licenses/libsignal-acknowledgments.md': 'client/node_modules/@signalapp/libsignal-client/dist/acknowledgments.md',
+  'licenses/node-gyp-build-LICENSE.txt': 'docs/third-party/node-gyp-build-LICENSE.txt',
+  'licenses/schibsted-grotesk-LICENSE.txt': 'docs/third-party/schibsted-grotesk-LICENSE.txt',
+  'policies/privacy.md': 'docs/policies/privacy.md',
+  'policies/terms.md': 'docs/policies/terms.md',
+};
+const BESIDE = ['app.asar', `app.asar.unpacked/${LIBRARY}`, ...Object.keys(READ)];
 
 // Electron's switches in Mohur.exe, in their order: 1 is on, 0 is off. An
 // Electron with another switch does not pass until someone has looked at it.
@@ -118,6 +131,7 @@ export function problems(payload, source) {
   const beside = filesUnder(resources);
   for (const f of beside) if (!BESIDE.includes(f)) wrong.push(`resources/${f} does not belong in the package`);
   for (const f of BESIDE) if (!beside.includes(f)) wrong.push(`resources/${f} is missing`);
+  for (const [f, from] of Object.entries(READ)) if (beside.includes(f) && !same(path.join(resources, f), path.join(source, from))) wrong.push(`resources/${f} is not ${from}`);
   if (!beside.includes('app.asar')) return wrong;
 
   const { hash, files } = readAsar(path.join(resources, 'app.asar'));
@@ -137,7 +151,7 @@ export function problems(payload, source) {
     const from = path.join(client, name);
     if (!fs.existsSync(from) || !fs.readFileSync(from).equals(f.data)) wrong.push(`${name} is not the file it was built from`);
   }
-  const wanted = ['package.json', ...['src', 'assets', 'node_modules/@signalapp/libsignal-client', 'node_modules/@signalapp/libsignal-client-win32', 'node_modules/node-gyp-build']
+  const wanted = ['package.json', ...['src', 'assets', ...PACKAGES.map((name) => `node_modules/${name}`)]
     .flatMap((d) => filesUnder(client, d + '/'))].filter((name) => INSIDE.some((r) => r.test(name)));
   for (const name of [...wanted, LIBRARY]) if (!files.has(name)) wrong.push(`${name} is missing from the package`);
   const library = `app.asar.unpacked/${LIBRARY}`;

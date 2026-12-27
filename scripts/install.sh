@@ -141,6 +141,12 @@ if test "${upgrade}" = yes; then
   # nothing here. A development build is no release, older or newer.
   installed="$(runuser -u nobody -- "${bin}" version 2>/dev/null || true)"
   given="$(runuser -u nobody -- "${bin}.new" version 2>/dev/null || true)"
+  # Nothing is put back afterwards, so a program that does not run here must
+  # not take the place of one that does: a copy cut short, for one.
+  if test -z "${given}"; then
+    rm -f "${bin}.new"
+    refuse "${binary} does not run on this server, so nothing was changed. Copy it here again and check it against the signed list, as docs/INSTALL.md says"
+  fi
   if older "${given}" "${installed}"; then
     rm -f "${bin}.new"
     refuse "${binary} is ${given}, older than the installed ${installed}, so nothing was changed. Mohur does not go back to an older release: install the latest"
@@ -148,10 +154,21 @@ if test "${upgrade}" = yes; then
   mv -f "${bin}.new" "${bin}"
   # Upgrades before this one kept the program they replaced.
   rm -f "${bin}.previous"
-  systemctl restart mohurd.service
+  # Every service that runs this program, as mohurd upgrade does: one more
+  # organization on the same server has its own, such as mohurd-gamma.
+  units="mohurd.service $(systemctl list-units --type=service --state=active --plain --no-legend --no-pager 'mohurd-*.service' | cut -d' ' -f1)"
+  for unit in ${units}; do
+    say "Restarting ${unit}"
+    systemctl restart "${unit}" || true
+  done
   sleep 2
-  systemctl is-active --quiet mohurd.service || { journalctl -u mohurd.service -n 30 --no-pager >&2; refuse 'mohurd did not start; the log is above'; }
-  say "Upgraded: $(sha256sum "${bin}" | cut -c1-16)…"
+  for unit in ${units}; do
+    systemctl is-active --quiet "${unit}" && continue
+    journalctl -u "${unit}" -n 30 --no-pager >&2
+    printf '%s\n' "${given} is installed, and ${unit} did not start with it; its log is above. Mohur does not go back to an older release: put that right, and start it with systemctl start ${unit}" >&2
+    exit 1
+  done
+  say "Upgraded to ${given}"
   exit 0
 fi
 
