@@ -1,6 +1,6 @@
 # Status
 
-11 December 2026. v0.2.0 is released; no users yet.
+27 December 2026. v0.3.0 is released; no users yet.
 
 ## Works, with tests
 
@@ -898,6 +898,17 @@
   profile made in the window of app 0.2.0 opened in the new one with its
   whole conversation. The copy v0.2.0 had made was refused and changed
   nothing, and the first one the new server made was restored.
+- v0.3.0 as released, the same day: one virtual machine got v0.2.0 and
+  another v0.1.6, each with the install lines of that release, and two people
+  on each wrote to each other with the app of that time. **Check now** showed
+  v0.3.0 on both, and `sudo mohurd upgrade` took each straight to it. What
+  ran then was the published file. The admins signed in as before, the
+  organizations' keys and people were the same, and what had waited arrived.
+  The app 0.1.6 was asked to update, and app 0.3.0 opened the conversations
+  of both older ones. Then the two organizations connected and wrote to each
+  other. The install lines of v0.3.0 put it on one of the machines anew, and
+  pasted again they changed nothing. The certificates were the lab's own, not
+  from Let's Encrypt.
 
 ## Tried on real servers
 
