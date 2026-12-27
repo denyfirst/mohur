@@ -132,6 +132,7 @@ func run() error {
 	// A copy of the database every day, in the backups folder beside it.
 	bak := &backups.Service{Store: st, Data: *dataDir, KeyFile: *keyFile, Log: log}
 	srv.SetBackups(bak)
+	limitMemory()
 	hs := httpServer(srv.Handler(), tlsConfig, log)
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

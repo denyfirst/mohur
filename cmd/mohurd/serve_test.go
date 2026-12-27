@@ -6,7 +6,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -143,5 +146,30 @@ func TestTheHTTPServerHasDeadlines(t *testing.T) {
 	if hs.ReadHeaderTimeout != 10*time.Second || hs.ReadTimeout != 30*time.Second || hs.WriteTimeout != 60*time.Second ||
 		hs.IdleTimeout != 2*time.Minute || hs.MaxHeaderBytes != 16<<10 || hs.HTTP2 == nil || hs.HTTP2.MaxConcurrentStreams != 32 {
 		t.Fatalf("%+v", hs)
+	}
+}
+
+// Go frees memory sooner once its heap nears three quarters of what the
+// service may use, unless GOMEMLIMIT says otherwise.
+func TestMemoryIsLimitedBelowWhatTheServiceMayUse(t *testing.T) {
+	was := debug.SetMemoryLimit(-1)
+	defer debug.SetMemoryLimit(was)
+	unit, err := os.ReadFile("../../scripts/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(unit), "\nMemoryMax=1G\n") || memoryLimit != 3*(1<<30)/4 {
+		t.Fatalf("a limit of %d beside what scripts/install.sh gives the service", memoryLimit)
+	}
+	t.Setenv("GOMEMLIMIT", "")
+	limitMemory()
+	if got := debug.SetMemoryLimit(-1); got != memoryLimit {
+		t.Fatalf("the limit is %d", got)
+	}
+	debug.SetMemoryLimit(123 << 20)
+	t.Setenv("GOMEMLIMIT", "123MiB")
+	limitMemory()
+	if got := debug.SetMemoryLimit(-1); got != 123<<20 {
+		t.Fatalf("the admin's limit became %d", got)
 	}
 }

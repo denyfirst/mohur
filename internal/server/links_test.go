@@ -531,7 +531,7 @@ func TestRemovingADevice(t *testing.T) {
 		t.Fatalf("the removed laptop signing in: %d %+v", status, a)
 	}
 	(&device{org: alpha, address: aylin.address, id: laptop.id, auth: desk.auth, http: l.client(nil), app: testApp}).signIn(401)
-	if got, _ := alpha.st.Inbox("aylin", laptop.id, 10); len(got) != 0 {
+	if got, _ := alpha.st.Inbox("aylin", laptop.id, 10, store.MaxQueuedBytes); len(got) != 0 {
 		t.Fatalf("the removed laptop's mail stayed: %d", len(got))
 	}
 	if len(aylin.inbox()) != 1 || len(desk.inbox()) != 1 {
@@ -551,7 +551,7 @@ func TestRemovingADevice(t *testing.T) {
 	// is taken and dropped.
 	nigar.sendAll(409, envTo(aylin, body), envTo(laptop, body))
 	kamran.sendAll(200, envTo(aylin, body), envTo(laptop, body))
-	if got, _ := alpha.st.Inbox("aylin", laptop.id, 10); len(got) != 0 {
+	if got, _ := alpha.st.Inbox("aylin", laptop.id, 10, store.MaxQueuedBytes); len(got) != 0 {
 		t.Fatal("a partner's mail for the removed laptop waits")
 	}
 

@@ -36,6 +36,12 @@ func (s *Server) client(h func(http.ResponseWriter, *http.Request, clientSession
 			fail(w, http.StatusUnauthorized, "Sign in again.")
 			return
 		}
+		give, ok := s.asks.take(r.Context(), c.user, 1, s.log)
+		if !ok {
+			failWaits(w, http.StatusServiceUnavailable, busyWords)
+			return
+		}
+		defer give()
 		// A removed or reset person loses access at once, not at token expiry.
 		if _, _, ok := s.asking(w, c); ok {
 			h(w, r, c)
@@ -727,7 +733,17 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 	var in struct {
 		Envelopes envelopeList `json:"envelopes"`
 	}
-	if readJSON(r, 2*proto.MaxEnvelopesSend*proto.MaxBody, &in) != nil || len(in.Envelopes) == 0 || len(in.Envelopes) > proto.MaxEnvelopesSend {
+	if r.ContentLength > maxMailBody {
+		fail(w, http.StatusBadRequest, "Refused.")
+		return
+	}
+	give, ok := s.appMail.take(r.Context(), c.user, bodySize(r), s.log)
+	if !ok {
+		failWaits(w, http.StatusServiceUnavailable, busyWords)
+		return
+	}
+	defer give()
+	if readJSON(r, maxMailBody, &in) != nil || len(in.Envelopes) == 0 || len(in.Envelopes) > proto.MaxEnvelopesSend {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
@@ -923,27 +939,48 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 }
 
 func (s *Server) inbox(w http.ResponseWriter, r *http.Request, c clientSession) {
-	envs, err := s.st.Inbox(c.user, c.device, 100)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, "Refused.")
+	// Mail is read only once there is room for it, which is given back when
+	// the answer is written, or at once when nothing was there to answer.
+	var envs []proto.Envelope
+	give := func() {}
+	defer func() { give() }()
+	read := func() bool {
+		n, err := s.st.Waiting(c.user, c.device)
+		if err == nil && n > 0 {
+			var ok bool
+			if give, ok = s.appMail.take(r.Context(), c.user, min(n, maxInboxBytes), s.log); !ok {
+				give = func() {}
+				failWaits(w, http.StatusServiceUnavailable, busyWords)
+				return false
+			}
+			if envs, err = s.st.Inbox(c.user, c.device, 100, maxInboxBytes); len(envs) == 0 {
+				give()
+			}
+		}
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "Refused.")
+			return false
+		}
+		return true
+	}
+	if !read() {
 		return
 	}
 	if len(envs) == 0 && r.URL.Query().Get("wait") == "1" {
 		ch, done := s.wait(c.user)
 		// Read again after registering, so mail that arrived in between is not missed.
-		envs, err = s.st.Inbox(c.user, c.device, 100)
-		if err == nil && len(envs) == 0 {
+		ok := read()
+		if ok && len(envs) == 0 {
 			select {
 			case <-ch:
 			case <-time.After(25 * time.Second):
 			case <-r.Context().Done():
 			case <-s.stopping:
 			}
-			envs, err = s.st.Inbox(c.user, c.device, 100)
+			ok = read()
 		}
 		done()
-		if err != nil {
-			fail(w, http.StatusInternalServerError, "Refused.")
+		if !ok {
 			return
 		}
 	}

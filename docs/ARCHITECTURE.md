@@ -855,14 +855,14 @@ every refusal is the same 403 `Refused.`, whether a connection exists and
 whoever a file is for, so a stranger learns nothing of an organization's
 partners or of who is chosen for them; only a signed request hears that a
 person is not chosen or that the connection ended. Each path takes only the
-body it needs: none for a read, 64 bytes for a notice, 16 MiB for a
+body it needs: none for a read, 64 bytes for a notice, 12 MiB for a
 delivery and one file. Releases before this one send no `Mohur-Body`, which
 they ignore when they receive it, and still work: their body is read first,
 before anything that depends on a connection, and a delivery or a file
 from them is read one at a time for each partner it claims to be and two
 at a time in all. Another waits with 503, which they try again on, so
-whoever claims to be a partner holds at most 32 MiB of memory and 200 MB
-of disk.
+whoever claims to be a partner holds at most 24 MiB of bodies in memory and
+200 MB of disk.
 
 A list that an app or a partner sends, in a request or an answer, is read
 one entry at a time and refused once it holds more than any Mohur sends: 32
@@ -1051,6 +1051,32 @@ fewer than half are open, a source (an IPv4 address or an IPv6 /64) may open
 may open 64, and an IPv6 /48, one site's addresses, 512, so a few hosts
 cannot take every connection. A connection past these limits is closed as
 it comes, and the log says so once a minute.
+
+The mail that requests hold in memory at the same time is bounded too, so
+many large ones cannot use up the 1 GB the service may take. One request
+with mail carries at most 12 MiB; the largest there is, 32 envelopes with
+256 KiB each, takes 11. What the apps send and fetch may take 48 MiB
+together, and one person 12 of them. Partners' deliveries have another
+48 MiB, and one partner 12 of them, so no partner holds up the people here.
+A request takes its room before any of its body is read, after its session
+or signature checks, by the size it says it has, or 12 MiB when it says
+none, and gives it back when it is answered or cut off. An answer of the
+inbox carries at most 4 MiB, and always at least one envelope; the app asks
+again until nothing waits. One person's requests are handled 64 at once,
+from all their computers. A request that finds no room waits for it up to 4
+seconds, and is then answered 503, which the log says once a minute: the app
+keeps the message, says why and tries again, and a partner's server keeps
+its mail and does the same. Four people here who together send as slowly as
+they may can hold the apps' room for some minutes; the others' mail then
+waits in their apps, and nothing is lost. A request takes about six times
+its size while it is read, checked and stored, so all of this, with the two
+password checks that run at once and the bodies of older senders, stays
+inside the 1 GB. Past 768 MiB, unless `GOMEMLIMIT` says otherwise, mohurd
+frees memory sooner rather than take more.
+
+mohurd takes TLS 1.3, and TLS 1.2 with the ciphers that encrypt and
+authenticate in one step (AES-GCM and ChaCha20-Poly1305) and a new key for
+each connection, whether its certificate is automatic or from files.
 
 When mohurd is told to stop, an app waiting for mail is answered at once and
 requests under way get 30 seconds; the rest are cut. mohurd then waits for

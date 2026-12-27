@@ -45,7 +45,7 @@ func OpenFiles(cert, key string, log *slog.Logger) (*Files, error) {
 
 // TLSConfig serves the certificate.
 func (f *Files) TLSConfig() *tls.Config {
-	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return f.get() }}
+	return &tls.Config{MinVersion: tls.VersionTLS12, CipherSuites: Suites(), GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return f.get() }}
 }
 
 // get returns the certificate to serve, after a look at the files when the

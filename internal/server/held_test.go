@@ -69,7 +69,7 @@ func heldBodies(t *testing.T, o *org, domain string) []string {
 func inboxBodies(t *testing.T, d *device) []string {
 	t.Helper()
 	user, _, _ := proto.Address(d.address)
-	envs, err := d.org.st.Inbox(user, d.id, 100)
+	envs, err := d.org.st.Inbox(user, d.id, 100, store.MaxQueuedBytes)
 	if err != nil {
 		t.Fatal(err)
 	}

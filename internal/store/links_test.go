@@ -375,10 +375,10 @@ func TestRemovingOneDevice(t *testing.T) {
 	if len(p.Devices) != 1 || p.Device(laptop.ID) != nil || g == nil || g.AuthKey != "auth-2" || g.Removed != at.Add(time.Hour).Unix() || p.Gone(first) != nil {
 		t.Fatalf("after removing the laptop: %+v", p)
 	}
-	if got, _ := s.Inbox("aylin", first, 10); len(got) != 1 || got[0].ID != "for-first" {
+	if got, _ := s.Inbox("aylin", first, 10, MaxQueuedBytes); len(got) != 1 || got[0].ID != "for-first" {
 		t.Fatalf("the first device's mail: %+v", got)
 	}
-	if got, _ := s.Inbox("aylin", laptop.ID, 10); len(got) != 0 {
+	if got, _ := s.Inbox("aylin", laptop.ID, 10, MaxQueuedBytes); len(got) != 0 {
 		t.Fatalf("the removed laptop's mail stayed: %+v", got)
 	}
 	if _, err := s.AskLink(shown, joinOther(3)); !errors.Is(err, ErrRefused) {

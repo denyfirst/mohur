@@ -210,9 +210,22 @@ func missed(tx *bolt.Tx, mail []Mail, every []Every) error {
 	return nil
 }
 
-// Inbox returns up to limit waiting envelopes for a person's device, oldest first.
-func (s *Store) Inbox(user string, device uint32, limit int) ([]proto.Envelope, error) {
+// Waiting is how many bytes of mail are kept for a person's device.
+func (s *Store) Waiting(user string, device uint32) (n int64, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		if b := tx.Bucket(bucketQueue).Bucket([]byte(user)); b != nil {
+			n = waitingFor(b, device).all.bytes
+		}
+		return nil
+	})
+	return n, err
+}
+
+// Inbox returns up to limit waiting envelopes for a person's device, oldest
+// first, and no more than most bytes of them, but always the first.
+func (s *Store) Inbox(user string, device uint32, limit, most int) ([]proto.Envelope, error) {
 	var out []proto.Envelope
+	size := 0
 	now := s.now().Unix()
 	err := s.db.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketQueue).Bucket([]byte(user))
@@ -227,6 +240,9 @@ func (s *Store) Inbox(user string, device uint32, limit int) ([]proto.Envelope, 
 				return err
 			}
 			if q.Expires > now && q.Env.ToDevice == device {
+				if size += len(v); size > most && len(out) > 0 {
+					return nil
+				}
 				out = append(out, q.Env)
 			}
 		}

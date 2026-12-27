@@ -262,7 +262,7 @@ func TestEachDeviceHasItsOwnKeysAndMail(t *testing.T) {
 	}
 	inbox := func(device uint32) []string {
 		t.Helper()
-		envs, err := s.Inbox("aylin", device, 100)
+		envs, err := s.Inbox("aylin", device, 100, MaxQueuedBytes)
 		if err != nil {
 			t.Fatal(err)
 		}

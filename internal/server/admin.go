@@ -604,7 +604,7 @@ func (s *Server) domainCheck(w http.ResponseWriter, r *http.Request, _ string) {
 	if _, err := s.disc.Verify(ctx, o.Domain, t); err != nil {
 		_ = s.st.MarkDNS(0)
 		problem := "The record is right, but https://" + o.Server + " could not be reached with a valid certificate."
-		if errors.Is(err, discover.ErrMismatch) {
+		if errors.Is(err, discover.ErrMismatch) || errors.Is(err, discover.ErrNotMohur) {
 			problem = "The record is right, but https://" + o.Server + " does not answer with this server's details. Check that " + strings.Split(o.Server, ":")[0] + " points at this server, and at nothing else."
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "problem": problem})
@@ -1127,6 +1127,8 @@ func discoverMessage(err error) string {
 		return "DNS did not answer about that domain, from this server's resolver or that domain's DNS servers. Try again in a few minutes."
 	case errors.Is(err, discover.ErrMismatch):
 		return "That domain's DNS record and its server do not agree, so it cannot be trusted. Ask its admin to check their Domain page."
+	case errors.Is(err, discover.ErrNotMohur):
+		return "That organization's server answered, but not as Mohur does. Try again in a few minutes. If it stays so, ask its admin to check their Domain page."
 	default:
 		return "That organization's Mohur server could not be reached with a valid certificate."
 	}

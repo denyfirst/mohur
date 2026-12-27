@@ -586,7 +586,16 @@
   a body or an answer that moves steadily goes in full past its grace, and
   a request read in full may wait; a file that trickles in is cut and leaves
   nothing on disk. Connections are limited in all, by source and, for
-  IPv6, by /48 once half are open; a refused one is closed at once. A stop
+  IPv6, by /48 once half are open; a refused one is closed at once. Mail
+  that apps send or fetch, and partners deliver, is read only while there is
+  room for it: one person, or one partner, past their share is told to try
+  again while the others go on, partners' mail holds up nobody here, a
+  request cut off gives its room back, what found no room comes later, and a
+  long inbox comes in parts, each message once and in order. Wrong tries at
+  the admin's sign-in stop their own address, and the admin signs in from
+  another. Over TLS 1.2 only the AES-GCM and ChaCha20-Poly1305 ciphers are
+  taken, and TLS 1.3 works as before. A server that answers, but not as
+  Mohur does, is told apart from one that cannot be reached. A stop
   answers a waiting inbox at once, cuts what outlasts its grace, and waits
   for every request, the work they started and the background work before
   it returns. A federation request whose signature does not check, from a
@@ -928,6 +937,8 @@
   admin saw the person's two devices on the People page. Then one admin
   removed an added computer and the other person removed theirs, and both
   removed apps deleted their keys and conversations.
+- On 27 December 2026 `sudo mohurd upgrade` took both from v0.2.0 to v0.3.0.
+  Their public pages answer, with their certificates and the new version.
 
 ## Not yet
 

@@ -130,6 +130,11 @@ const (
 	// gateDocCut cuts off the organization's document only, so partners do
 	// not reach it while its admin pages still work.
 	gateDocCut
+	// gateNoDoc and gateWebPage answer for the organization's document as
+	// something else than Mohur does at that name: it is not there, or it
+	// is a web page.
+	gateNoDoc
+	gateWebPage
 )
 
 func newLab(t testing.TB) *lab {
@@ -313,6 +318,17 @@ func (l *lab) boot(domain string) *org {
 		case gateDocCut:
 			if r.URL.Path == "/.well-known/mohur" {
 				panic(http.ErrAbortHandler)
+			}
+		case gateNoDoc:
+			if r.URL.Path == "/.well-known/mohur" {
+				http.NotFound(w, r)
+				return
+			}
+		case gateWebPage:
+			if r.URL.Path == "/.well-known/mohur" {
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = io.WriteString(w, "<html><body>Welcome</body></html>")
+				return
 			}
 		case gateWall:
 			if strings.HasPrefix(r.URL.Path, "/fed/") {

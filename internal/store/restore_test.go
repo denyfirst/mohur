@@ -120,10 +120,10 @@ func TestARestoreKeepsWhoAndWhatWasRemovedSince(t *testing.T) {
 	if a.Gone(3) == nil {
 		t.Fatalf("a device added and removed since is not told it was removed: %+v", a.Removed)
 	}
-	if env, _ := back.Inbox("aylin", 2, 10); len(env) != 0 {
+	if env, _ := back.Inbox("aylin", 2, 10, MaxQueuedBytes); len(env) != 0 {
 		t.Fatalf("mail for a removed device stayed: %+v", env)
 	}
-	if env, _ := back.Inbox("aylin", 1, 10); len(env) != 1 {
+	if env, _ := back.Inbox("aylin", 1, 10, MaxQueuedBytes); len(env) != 1 {
 		t.Fatalf("mail for aylin's kept device: %+v", env)
 	}
 	if _, err := back.Person("rauf"); !errors.Is(err, ErrNotFound) {
@@ -132,7 +132,7 @@ func TestARestoreKeepsWhoAndWhatWasRemovedSince(t *testing.T) {
 	if d, err := back.Departure("rauf"); err != nil || d.GoneDevice(1) == nil {
 		t.Fatalf("rauf's departure: %+v, %v", d, err)
 	}
-	if env, _ := back.Inbox("rauf", 1, 10); len(env) != 0 {
+	if env, _ := back.Inbox("rauf", 1, 10, MaxQueuedBytes); len(env) != 0 {
 		t.Fatalf("mail for rauf stayed: %+v", env)
 	}
 	if _, _, err := back.Invite("rauf", "Someone Else"); !errors.Is(err, ErrLeft) {

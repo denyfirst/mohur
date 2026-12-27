@@ -20,7 +20,7 @@ import (
 
 func inboxIDs(t *testing.T, s *Store, user string, device uint32) []string {
 	t.Helper()
-	envs, err := s.Inbox(user, device, 2*MaxQueued)
+	envs, err := s.Inbox(user, device, 2*MaxQueued, MaxQueuedBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
