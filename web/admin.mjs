@@ -1021,7 +1021,11 @@ async function resetDevice(row) {
   const n = p.devices.length;
   if (!n) throw new Error(`${p.name} has no device now, so there is nothing to reset. Choose New invite to make another invite.`);
   const stop = n > 1 ? `All ${n} of ${first}'s devices stop` : `${first}'s device stops`;
-  if (!await confirmAction(`New device for ${p.name}?`, `${stop} working at once, and you get a new invite for ${first}. Use this when ${first} has lost every device; a computer is added from one they still have. Everyone who writes with ${first} sees that their devices changed.`, 'Reset devices')) return;
+  if (!await confirmAction(`New device for ${p.name}?`, `${stop} working at once, and you get a new invite for ${first}. Use this when ${first} has lost every device; a computer is added from one they still have.`, 'Reset devices', [
+    `The next time ${n > 1 ? 'each of them' : 'it'} connects, it deletes ${first}'s keys and conversations on it.`,
+    `The computer ${first} joins on starts without earlier messages. Those who wrote with ${first} keep theirs.`,
+    `Everyone who writes with ${first} sees that their devices changed.`,
+  ])) return;
   const res = await api('people/reset', { username: p.username });
   // The code is shown first, so a list that fails to load cannot hide it.
   openInvite();

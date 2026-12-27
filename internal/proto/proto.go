@@ -96,8 +96,11 @@ func PublicKey(s string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(b), nil
 }
 
-// Fingerprint is a short, readable form of an organization key for people
-// who want to compare it: twelve groups of five digits from its SHA-256.
+// Fingerprint is the security code of two connected organizations, which
+// their admins may compare: the same on both sides, and another when either
+// key is another. It is twelve groups of five digits: the first 60 bytes of
+// the SHA-512 over both keys, the lower one first, framed as SignedBytes does
+// under "mohur/fingerprint/v1"; each five bytes, as a number, modulo 100000.
 func Fingerprint(a, b ed25519.PublicKey) string {
 	// Order the two keys so both sides compute the same code.
 	first, second := a, b

@@ -24,12 +24,16 @@ The research phase built 26 separate synthetic studies. They are in history
 - Post-quantum sessions from libsignal, files with a fresh key each, and padded
   messages.
 
+- Install on Linux with one script, automatic certificates, upgrade and
+  backups.
+- Offboarding in one click with a notice to partners, and retention settings.
+- Signed prekey rotation and a server-side delivery queue.
+- Several devices per person ([design](design/devices.md)).
+
+[STATUS.md](STATUS.md) says how each was checked.
+
 ## Next, in order
 
-1. Install on Linux: `install.sh`, systemd, automatic certificates, upgrade
-   and backup, then two separate test machines with real domains.
-2. Windows installer for the app, signed, with signed updates.
-3. Offboarding in one click with a notice to partners, and retention settings.
-4. Signed prekey rotation and a server-side delivery queue.
-5. Several devices per person ([design](design/devices.md)), then a mobile
-   app.
+1. The app in the Microsoft Store, which signs it and updates it. The app has no
+   update code of its own and talks only to its organization's server.
+2. A mobile app.

@@ -460,6 +460,13 @@
   for each; the same holds for the packages that ship in the app, which carries
   the texts where people can read them. The app's packages that are installed
   are those the lock file names.
+  The privacy page: each field of each record the server keeps of a person has
+  its words there, each number of days, minutes and copies there is the one
+  the server and the app go by, and after a new invite the old computer deletes
+  its conversations and the new one starts with none.
+  QR codes: every length up to the longest is drawn as Keybash draws it, with
+  each of the eight masks, and reads back as what it was made from, Mohur's own
+  authenticator entries among them.
   The build of that package, in a repository of its own and with stand-ins for
   npm and Node: a tag that is unsigned, a stranger's, not on `main` or not
   there is not built; nor is one that a script changed here would check, or a
@@ -899,9 +906,6 @@
 
 - Releases signed for Mohur alone. The server reads them already; the first is
   the one after v0.3.0, as `docs/RELEASING.md` says.
-- A dry run of the release procedure since tags are checked and the build is
-  split into jobs. Its scripts are tested; the workflow itself runs only for a
-  tag, so `docs/RELEASING.md` asks for a `-rc` tag before the next release.
 - A proxy in front of the server.
 - A Microsoft Store listing. The Windows package (MSIX) builds and installs;
   see [packaging/windows](../packaging/windows/README.md). Updates will come

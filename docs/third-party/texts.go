@@ -8,7 +8,7 @@ import (
 	"io"
 )
 
-//go:embed go-LICENSE.txt golang-x-*-LICENSE.txt bbolt-LICENSE.txt schibsted-grotesk-LICENSE.txt
+//go:embed go-LICENSE.txt golang-x-*-LICENSE.txt bbolt-LICENSE.txt nayuki-qrcodegen-LICENSE.txt schibsted-grotesk-LICENSE.txt
 var texts embed.FS
 
 // server is what mohurd is built from besides Mohur's own code: each name as
@@ -20,6 +20,7 @@ var server = [][2]string{
 	{"golang.org/x/sys", "golang-x-sys-LICENSE.txt"},
 	{"golang.org/x/text", "golang-x-text-LICENSE.txt"},
 	{"go.etcd.io/bbolt", "bbolt-LICENSE.txt"},
+	{"QR Code generator, by Project Nayuki, whose steps `internal/qrcode` follows", "nayuki-qrcodegen-LICENSE.txt"},
 	{"Schibsted Grotesk, a typeface", "schibsted-grotesk-LICENSE.txt"},
 }
 

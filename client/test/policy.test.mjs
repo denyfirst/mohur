@@ -65,6 +65,17 @@ test('every promise says how to check it, and the tests it names exist', () => {
   }
 });
 
+// The words on the page and the numbers the app goes by.
+test('the privacy page says how long the app keeps things, as it does', () => {
+  const engine = fs.readFileSync(path.join(root, 'client', 'src', 'core', 'engine.mjs'), 'utf8');
+  const page = read('privacy');
+  const files = Number(/^const FILE_DAYS = (\d+);$/m.exec(engine)[1]);
+  assert.ok(page.includes(`stays encrypted in the app's folder on your computer for ${files} days`));
+  const days = JSON.parse(/^const RETENTION_DAYS = (\[[\d, ]+\]);$/m.exec(engine)[1]);
+  assert.deepEqual(days.slice(0, 2), [0, 365], 'none, or a year at most');
+  assert.ok(page.includes(`after a time: a year, ${days.slice(2, -1).join(', ')} or ${days.at(-1)} days after a message reached your computer`));
+});
+
 test('the app holds no address of denyfirst\'s', () => {
   const files = [];
   const walk = (dir) => {

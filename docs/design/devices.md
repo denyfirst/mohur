@@ -1,7 +1,7 @@
 # Several devices per person
 
-Proposed on 10 December 2026. This is the first half of step 5 in the
-[product plan](../PRODUCT-PLAN.md); a phone app is the second half. The
+Proposed on 10 December 2026. A phone app comes later, as the
+[product plan](../PRODUCT-PLAN.md) says. The
 server's part, the app's and the admin pages are built, as "A person's
 devices" in [ARCHITECTURE.md](../ARCHITECTURE.md) describes, and
 ARCHITECTURE.md now takes over what this document decides. On 11 December 2026

@@ -34,8 +34,9 @@ func read(t *testing.T, name string) string {
 // that came with the version in use, and README.md has a line for each (C149).
 func TestEveryPartOfTheServerHasItsLicence(t *testing.T) {
 	want := map[string]string{ // the name, and where its own text is
-		"Go, its runtime and standard library": filepath.Join(goSays(t, "env", "GOROOT"), "LICENSE"),
-		"Schibsted Grotesk, a typeface":        "schibsted-grotesk-LICENSE.txt",
+		"Go, its runtime and standard library":                                        filepath.Join(goSays(t, "env", "GOROOT"), "LICENSE"),
+		"Schibsted Grotesk, a typeface":                                               "schibsted-grotesk-LICENSE.txt",
+		"QR Code generator, by Project Nayuki, whose steps `internal/qrcode` follows": "nayuki-qrcodegen-LICENSE.txt",
 	}
 	list := goSays(t, "list", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Dir}}{{end}}{{end}}", "github.com/denyfirst/mohur/cmd/mohurd")
 	for line := range strings.Lines(list) {
@@ -43,7 +44,7 @@ func TestEveryPartOfTheServerHasItsLicence(t *testing.T) {
 			want[name] = filepath.Join(dir, "LICENSE")
 		}
 	}
-	if len(want) != 7 {
+	if len(want) != 8 {
 		t.Fatalf("mohurd is built from %d parts: %v", len(want), want)
 	}
 	var printed bytes.Buffer

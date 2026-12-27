@@ -1466,9 +1466,8 @@ for it, and who was chosen to write with it.
 
 ## Out of scope for the first version
 
-Groups, calls, guests, reactions, previews, history transfer, cloud backup,
-mobile apps and more than one device per person. The data model already keeps
-device ids so that more devices can come later without a new protocol.
+Groups, calls, guests, reactions, previews, history transfer, cloud backup and
+mobile apps.
 
 ## Storage
 
