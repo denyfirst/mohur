@@ -880,13 +880,24 @@
 ## Tried in the lab
 
 - Several devices, on 11 December 2026: two organizations on separate
-  virtual machines were taken from v0.1.6 to the code of this release, with
+  virtual machines were taken from v0.1.6 to the code of v0.2.0, with
   two computers on each side. The added computers showed the same number;
   messages reached every device and showed as sent on the sender's other
   one; partners saw that a device was added; one admin saw two devices with
   their sign-in day and removed one, and a person removed their own second
   computer. A message to a third organization still on v0.1.6 waited and
   went, and arrived, once that organization was updated.
+- The upgrade from v0.2.0, on 27 December 2026: three organizations on one
+  virtual machine, on the server and the app as released in v0.2.0. One got
+  the code of v0.3.0 while mail, a file, invites, a partner's request and a
+  report waited in it, then a second one; the third stayed. The program was
+  put in place by hand, as `mohurd upgrade` takes signed releases only.
+  Everything was kept and what waited arrived. Apps of both releases wrote to
+  each other on servers of both, joined with invites from before and added
+  each other's computers; an app updated before its server went on too. A
+  profile made in the window of app 0.2.0 opened in the new one with its
+  whole conversation. The copy v0.2.0 had made was refused and changed
+  nothing, and the first one the new server made was restored.
 
 ## Tried on real servers
 
