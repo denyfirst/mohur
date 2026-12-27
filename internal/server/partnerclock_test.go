@@ -120,8 +120,8 @@ func TestAPartnersClockThatIsOffIsShownUntilItIsRight(t *testing.T) {
 	if p := partner(); p.Clock != -420 || p.Now != clock.Now().Unix() {
 		t.Fatalf("the page: clock %d, now %d", p.Clock, p.Now)
 	}
-	if code, msg := aylin.raw("GET", keys, nil); code != http.StatusServiceUnavailable || msg != "Your server and Beta LLC's ("+beta.domain+") do not agree on the time, so they cannot exchange messages. Your message waits until an admin puts the clock right." {
-		t.Fatalf("keys: %d %q", code, msg)
+	if msg := aylin.toldToWait("GET", keys, nil); msg != "Your server and Beta LLC's ("+beta.domain+") do not agree on the time, so they cannot exchange messages. Your message waits until an admin puts the clock right." {
+		t.Fatalf("keys: %q", msg)
 	}
 	body := randomB64(64, 0)
 	aylin.say(kamran, body, 200)

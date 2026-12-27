@@ -39,7 +39,7 @@ func (s *Server) devicesList(w http.ResponseWriter, _ *http.Request, c clientSes
 	for _, d := range p.Devices {
 		out = append(out, ownDevice{ID: d.ID, Label: d.Label, Joined: d.Joined, AddedBy: d.AddedBy, App: d.App, This: d.ID == c.device})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": out, "most": proto.MaxDevices})
+	writeJSON(w, http.StatusOK, map[string]any{"devices": out})
 }
 
 // devicesRemove removes one of the person's devices, this one included, but
@@ -245,6 +245,10 @@ func (s *Server) linkAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l, err := s.st.AskLink(code, j)
+	if errors.Is(err, store.ErrIsInvite) {
+		fail(w, http.StatusForbidden, "That is an invite, not a code from another computer. Choose \"I have an invite instead\" and enter it there.")
+		return
+	}
 	if errors.Is(err, store.ErrRefused) {
 		fail(w, http.StatusForbidden, "That code has expired or was already used. Show a new one on a computer you already use.")
 		return

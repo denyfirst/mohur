@@ -272,7 +272,9 @@ person, with a link code:
    next: no other keys are taken with it. The same two keys may be sent
    again, after an answer was lost, and change nothing. A sign-in key one of
    the person's devices has or had is refused, and so is an identity key one
-   has.
+   has. An invite entered here, or a link code entered as an invite, is not
+   spent while it works: the refusal says what it is and which choice on the
+   first screen takes it.
 3. Only the device that showed the code sees what was sent, and only it can
    approve. It signs the link, the person's address and the new computer's
    name and keys with its sign-in key (`mohur/link/v1`). The server checks the
@@ -649,20 +651,25 @@ copied it, and a saved file stays where it was saved.
   message to them gets. The app encrypts it again at
   each try, and libsignal opens a message at most 25,000 steps ahead in its
   chain, so tries come 5 seconds after one that failed, then twice as long
-  each time, at most ten minutes apart; none is made while the server
-  cannot be reached, and the outbox goes at once when it answers again. A
-  message that waits keeps later ones for the same person behind it, in
-  order, but holds up no one else's: one for a person with no device whose
-  keys check out now waits for that person alone, and one refused for any
-  other reason (a partner no longer trusted, a refusal from the server) is
-  shown as not sent, with the reason under it, while the rest go on. Nothing is
-  refused while the app's own server cannot be reached or takes this app no
-  more for now (too old, not known, removed): everything waits. The outbox
-  has no end of its own: a message there shows as waiting to send until it
-  goes, or until the person's own choice of how long messages are kept
-  takes it. Mail a server holds for a partner, by contrast, is shown as sent
-  and is deleted after 30 days if the partner has not taken it; the Partners
-  page says since when it waits.
+  each time, at most ten minutes apart, also while the app waits for mail; a
+  new message that cannot go begins at 5 seconds again. None is made while
+  the server cannot be reached, and the outbox goes at once when it answers
+  again, or when a message goes to the same person or the same partner. What
+  goes to anyone else leaves the wait as it is, and so does a receipt that
+  cannot go. A message that waits keeps later ones for the same person behind
+  it, in order, but holds up no one else's: one for a person with no device
+  whose keys check out now waits for that person alone, and one refused for
+  any other reason (a partner no longer trusted, a refusal from the server)
+  is shown as not sent, with the reason under it, while the rest go on.
+  Nothing is refused while the app's own server cannot be reached or takes
+  this app no more for now (too old, not known, removed): everything waits.
+  The outbox has no end of its own: a message there shows as waiting to send
+  until it goes, or until the person's own choice of how long messages are
+  kept takes it. Why messages to someone wait is said under the newest of
+  them, where the server says it (`waits` in its refusal) or the app knows
+  it; it is not saved. Mail a server holds for a partner, by contrast, is
+  shown as sent and is deleted after 30 days if the partner has not taken it;
+  the Partners page says since when it waits.
 - A message, and each receipt, goes into the outbox, saved, before its first
   try, and leaves it once sent, so a try the app quits during goes at the
   next start; as it quits, the app waits up to three seconds for what it is
@@ -1350,7 +1357,9 @@ Let's Encrypt is reached only at public addresses on port 443, each tried in
 turn, without redirects or a proxy. It learns the server's name, which is in the
 public certificate logs in any case, and the server's address; no e-mail
 address is given. Getting a certificate accepts the Let's Encrypt Subscriber
-Agreement, and `install.sh` says so before it starts the server.
+Agreement. `install.sh` says so before it starts the server, and the log gives
+the address of the terms, as Let's Encrypt names it, whenever the server
+registers there.
 
 The account key, the certificate with its private key, and what is
 remembered of failed attempts are kept in the database, sealed with the

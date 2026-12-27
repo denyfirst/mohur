@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { world, alpha, MIN } from '../testing/world.mjs';
+import { world, alpha, nigar, MIN } from '../testing/world.mjs';
 import { Engine, troubleOf } from '../src/core/engine.mjs';
 import { HttpError, Net, Unreachable } from '../src/core/net.mjs';
 
@@ -255,6 +255,88 @@ test('stopping the app ends a wait of minutes at once', async (t) => {
   await s.A.e.stop();
   await settle();
   assert.ok(ended);
+});
+
+// C34: a message that could not go was tried again only between two long
+// polls, up to 25 seconds after its time, though the documents say 5, 10 and
+// 20 seconds.
+test('a message that waits is tried again at its time, while the app waits for mail', async (t) => {
+  const s = world();
+  const server = await running(t, s, () => null);
+  const e = s.A.e;
+  const later = async (ms) => { s.now += ms; t.mock.timers.tick(ms); await settle(); };
+  const polls = () => server.asked.filter((p) => p === '/api/v1/inbox').length;
+  assert.equal(e.online, true);
+  let no = () => { throw new HttpError(503, 'Busy.'); };
+  s.A.refuse = () => no();
+  const id = await e.sendText(nigar, 'Bir.');
+  const status = () => s.A.conv(nigar).find((m) => m.id === id).status;
+  const waiting = polls();
+  let sends = s.A.sends.length;
+  assert.deepEqual([sends, status()], [1, 'waiting']);
+  for (const n of [5, 10, 20]) {
+    await later(n * SEC - 1);
+    assert.equal(s.A.sends.length, sends, `not before ${n} s`);
+    await later(1);
+    assert.equal(s.A.sends.length, ++sends, `once after ${n} s`);
+  }
+  // All of it within one long poll, which it did not end.
+  assert.equal(polls(), waiting);
+
+  // A timer that ends a moment early waits for the rest.
+  s.now -= 2;
+  await later(40 * SEC);
+  assert.equal(s.A.sends.length, sends, 'tried before its time');
+  no = () => {};
+  await later(2);
+  assert.deepEqual([s.A.sends.length, status()], [sends + 1, 'sent']);
+
+  // Nothing waits now, so nothing more is tried.
+  await later(20 * MIN);
+  assert.equal(s.A.sends.length, sends + 1);
+
+  // What went shows that the first can go too: it does, at once.
+  const polled = polls();
+  no = () => { throw new HttpError(503, 'Busy.'); };
+  await e.sendText(nigar, 'İki.');
+  no = () => {};
+  await e.sendText(nigar, 'Üç.');
+  await later(1);
+  assert.deepEqual(s.A.conv(nigar).map((m) => m.status), ['sent', 'sent', 'sent']);
+  assert.equal(polls(), polled);
+});
+
+test('what waits is not tried by the clock while the server cannot be reached, nor once the app stopped or was removed', async (t) => {
+  for (const how of ['cannot be reached', 'stopped', 'stopped, its turn in the queue still to come', 'removed']) {
+    await t.test(how, async (t) => {
+      const s = world();
+      let down = false;
+      await running(t, s, (p) => (down && p !== '/api/v1/send' ? new Unreachable('connect ECONNREFUSED') : null));
+      const e = s.A.e;
+      s.A.refuse = () => { throw new HttpError(503, 'Busy.'); };
+      await e.sendText(nigar, 'Bir.');
+      assert.equal(s.A.sends.length, 1);
+      const later = async (ms) => { s.now += ms; t.mock.timers.tick(ms); await settle(); };
+      let free = () => {};
+      const sessions = JSON.stringify(e.vault.data.signal);
+      if (how === 'cannot be reached') { down = true; e.online = false; }
+      if (how === 'stopped') await e.stop();
+      if (how === 'removed') { e.vault.data.removed = { text: 'Removed.', at: s.now }; }
+      if (how.endsWith('to come')) {
+        // Its time comes while the queue is busy, and the app stops then.
+        e.serial(() => new Promise((r) => { free = r; }));
+        await later(5 * SEC);
+        const stopping = e.stop();
+        free();
+        await stopping;
+      }
+      await later(5 * SEC);
+      assert.equal(s.A.sends.length, 1);
+      assert.equal(e.vault.data.outbox.length, 1);
+      // Nor was it encrypted once more for nothing.
+      assert.equal(JSON.stringify(e.vault.data.signal), sessions);
+    });
+  }
 });
 
 // The steps of a round, in the order the loop takes them.

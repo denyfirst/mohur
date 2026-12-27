@@ -50,10 +50,6 @@ import (
 // LetsEncrypt is where certificates come from.
 const LetsEncrypt = acme.LetsEncryptURL
 
-// Agreement is the Let's Encrypt Subscriber Agreement, which getting a
-// certificate accepts.
-const Agreement = "https://letsencrypt.org/repository/"
-
 const (
 	// renewBefore is how long before its end a certificate is renewed.
 	renewBefore = 30 * 24 * time.Hour
@@ -514,12 +510,19 @@ func (m *Manager) account(ctx context.Context) (*acme.Client, error) {
 	}
 	c := &acme.Client{Key: key, DirectoryURL: m.dir, HTTPClient: m.hc, RetryBackoff: backoff}
 	if fresh || !m.registered {
-		if _, err := c.Register(ctx, &acme.Account{}, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
+		if _, err := c.Register(ctx, &acme.Account{}, m.accept); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
 			return nil, err
 		}
 		m.registered = true
 	}
 	return c, nil
+}
+
+// accept accepts the authority's terms, as getting a certificate needs, and
+// says in the log where they are.
+func (m *Manager) accept(terms string) bool {
+	m.log.Info("accepting the terms of Let's Encrypt", "terms", terms)
+	return true
 }
 
 // accountKey is the kept account key, or a new one. One that is damaged is of

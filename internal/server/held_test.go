@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -272,12 +273,48 @@ func TestHeldMailIsBounded(t *testing.T) {
 	if err := alpha.st.Hold(heldPartner, envs); err != nil {
 		t.Fatal(err)
 	}
-	code, msg := aylin.raw("POST", "/api/v1/send", map[string]any{"envelopes": []map[string]any{{"to": kamran.address, "toDevice": kamran.id, "type": 2, "body": randomB64(64, 0)}}})
-	if code != 503 || !strings.Contains(msg, "too much is already waiting") {
-		t.Fatalf("send: %d %q", code, msg)
+	msg := aylin.toldToWait("POST", "/api/v1/send", map[string]any{"envelopes": []map[string]any{{"to": kamran.address, "toDevice": kamran.id, "type": 2, "body": randomB64(64, 0)}}})
+	if !strings.Contains(msg, "too much is already waiting") {
+		t.Fatalf("send: %q", msg)
 	}
 	if n := len(heldBodies(t, alpha, heldPartner)); n != store.MaxHeld {
 		t.Fatalf("held %d", n)
+	}
+}
+
+// An answer no release gives leaves the message with its app, which hears why.
+func TestAnOddAnswerLeavesTheMessageWithItsApp(t *testing.T) {
+	alpha, beta, aylin, kamran, _ := heldLab(t)
+	beta.gate.Store(gateOdd)
+	code, a := aylin.answer("POST", "/api/v1/send", map[string]any{"envelopes": []map[string]any{envTo(kamran, randomB64(64, 0))}})
+	if code != http.StatusBadGateway || !a.Waits || a.Error != beta.domain+" could not be reached. Mohur will try again." {
+		t.Fatalf("send: %d %+v", code, a)
+	}
+	if n := len(heldBodies(t, alpha, beta.domain)); n != 0 {
+		t.Fatalf("held %d as well", n)
+	}
+}
+
+// Every refusal that says a message waits, or is tried again, is marked as one
+// the app shows with that message (C156), those no test can bring about too.
+func TestWordsForAMessageThatWaitsAreMarked(t *testing.T) {
+	marked := 0
+	for _, file := range []string{"api.go", "devices.go", "fed.go", "held.go"} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if !strings.Contains(line, "Mohur will try again.\"") && !strings.Contains(line, "Your message waits until") {
+				continue
+			}
+			if marked++; !strings.Contains(line, "failWaits(w, ") {
+				t.Errorf("%s:%d says so without the mark: %s", file, i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+	if marked != 8 {
+		t.Errorf("found %d such refusals, not 8: the search or the words changed", marked)
 	}
 }
 
@@ -359,8 +396,8 @@ func TestKeysWaitForAPartnerThatCannotGiveThemNow(t *testing.T) {
 		{gateOld, "runs an older version of Mohur. Your message waits until its admin updates Mohur."},
 	} {
 		beta.gate.Store(c.gate)
-		if code, msg := aylin.raw("GET", keys, nil); code != http.StatusServiceUnavailable || !strings.HasSuffix(msg, c.says) || !strings.Contains(msg, beta.domain) {
-			t.Fatalf("gate %d: %d %q", c.gate, code, msg)
+		if msg := aylin.toldToWait("GET", keys, nil); !strings.HasSuffix(msg, c.says) || !strings.Contains(msg, beta.domain) {
+			t.Fatalf("gate %d: %q", c.gate, msg)
 		}
 	}
 	beta.gate.Store(gateOpen)

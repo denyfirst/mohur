@@ -166,10 +166,10 @@ func TestADeviceWithTooMuchWaitingHoldsUpNoOther(t *testing.T) {
 	// message, and nothing of it is stored, not the copy for Murad's laptop.
 	fill(t, aylin)
 	muradLaptop := murad.addDevice()
-	code, msg := murad.raw("POST", "/api/v1/send", map[string]any{"envelopes": []map[string]any{
+	msg := murad.toldToWait("POST", "/api/v1/send", map[string]any{"envelopes": []map[string]any{
 		envTo(aylin, body), envTo(aylinLaptop, body), envTo(muradLaptop, body)}})
-	if code != 503 || !strings.Contains(msg, "Too much is waiting") {
-		t.Fatalf("send to someone whose devices are all full: %d %q", code, msg)
+	if !strings.Contains(msg, "Too much is waiting") {
+		t.Fatalf("send to someone whose devices are all full: %q", msg)
 	}
 	if n := waiting(t, muradLaptop); n != 0 {
 		t.Fatalf("murad's laptop got %d copies of a message that was not sent", n)

@@ -305,6 +305,7 @@ test('what waits for someone blocked does not go: receipts are dropped, messages
   const mine = s.A.conv(nigar).find((m) => m.dir === 'out');
   assert.deepEqual([mine.status, mine.reason], ['failed', BEFORE]);
   up(s.A);
+  later(s, MIN);
   await s.A.e.flushOutbox();
   await s.N1.e.pollOnce();
   assert.equal(s.N1.conv(aylin).at(-1).status, 'sent', 'Nigar heard nothing');
@@ -327,6 +328,7 @@ test('a block from another computer drops what waits here, and what came with it
   await s.A2.e.block(nigar);
   await s.A.e.pollOnce();
   assert.deepEqual(kinds(s.A), []);
+  later(s, MIN);
   await s.A.e.flushOutbox();
   await s.N1.e.pollOnce();
   assert.deepEqual(s.N1.conv(aylin).map((m) => m.status), ['sent', 'sent']);

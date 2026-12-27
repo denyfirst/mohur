@@ -179,6 +179,10 @@ func TestACertificateIsGotForTheServerNameOnlyAndKept(t *testing.T) {
 	if !strings.Contains(line, "name="+name) || !strings.Contains(line, "until=") {
 		t.Errorf("the log says %q", line)
 	}
+	// Whose terms that accepted is there too, as the authority names them.
+	if line := logs.waitFor(t, `msg="accepting the terms of Let's Encrypt"`); !strings.Contains(line, "terms="+strings.TrimSuffix(ca.URL(), "/")+"/terms") {
+		t.Errorf("the log says %q", line)
+	}
 	cancel()
 	<-done
 

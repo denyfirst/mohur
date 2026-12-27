@@ -575,6 +575,9 @@ type Problem struct {
 	// Stale means the change was decided on something that changed
 	// meanwhile: the page reads it again and shows it before it asks anew.
 	Stale bool `json:"stale,omitempty"`
+	// Waits means the message is refused only for now, for the reason given:
+	// the app keeps it, shows the reason with it and tries again (C156).
+	Waits bool `json:"waits,omitempty"`
 }
 
 // oldPage answers a page that does not say what it showed, as one opened
@@ -589,6 +592,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func fail(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, Problem{Error: msg})
+}
+
+// failWaits refuses a message for now, for a reason that whoever wrote it
+// can read while it waits.
+func failWaits(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, Problem{Error: msg, Waits: true})
 }
 
 // stale refuses a change decided on something that changed meanwhile.

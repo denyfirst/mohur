@@ -220,6 +220,9 @@ test('what waited to go to a partner that set up its server again is not sent th
   const again = await s.A.e.sendText(kamran, 'Written before, tried after.');
   s.rebuild();
   s.A.answer = () => { throw new HttpError(409, 'That person\'s devices changed. Try again.'); };
+  // Five seconds later, when it is tried again.
+  const due = s.A.e.ticks() + 5000;
+  s.A.e.ticks = () => due;
   await s.A.e.flushOutbox();
   m = s.A.conv(kamran).find((x) => x.id === again);
   assert.deepEqual([m.status, m.reason], ['failed', 'Beta LLC set up its server again before this was sent. Send it again if you still want to.']);

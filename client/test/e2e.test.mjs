@@ -828,6 +828,21 @@ function sendAnswers(app) {
   return s;
 }
 
+test('a code entered on the other screen says which one takes it, and still works there (C11)', async () => {
+  // The words name the choice on the first screen as the window shows it.
+  const page = fs.readFileSync(path.join(root, 'client', 'src', 'renderer', 'index.html'), 'utf8');
+  const choice = (id) => new RegExp(`id="${id}">.*?<strong>([^<]+)</strong>`).exec(page)[1];
+  const { code } = await nigar.showCode();
+  const { invite } = await adminCall('beta.e2e.test', 'people/invite', { username: 'ulduz', name: 'Ulduz Əhmədova', partners: ['alpha.e2e.test'] });
+  const pc = await engine('ulduz');
+  await assert.rejects(pc.join(code), (e) => e.message.startsWith('That is a code from another of your computers') && e.message.includes(`"${choice('to-link')}"`));
+  await assert.rejects(pc.askToAdd(invite), (e) => e.message.startsWith('That is an invite') && e.message.includes(`"${choice('to-invite')}"`));
+  await assert.rejects(pc.addedYet(), /Enter a code first/);
+  assert.equal((await nigar.codeAnswered()).state, 'waiting');
+  await nigar.cancelCode();
+  assert.equal((await pc.join(invite)).address, 'ulduz@beta.e2e.test');
+});
+
 test('a message that cannot go yet is tried less and less often, and one the server then refuses is not sent', async () => {
   let now = Date.now();
   const elnur = await engine('elnur', appVersion, () => now);
@@ -838,8 +853,7 @@ test('a message that cannot go yet is tried less and less often, and one the ser
     send.rest = 502;
     const first = await elnur.sendText('nigar@beta.e2e.test', 'Waited.');
     assert.equal(status(first), 'waiting');
-    await elnur.flushOutbox();
-    assert.equal(send.tries, 2, 'the outbox did not try at once');
+    assert.equal(send.tries, 1);
 
     // Each try encrypts the message again, and libsignal opens one at most
     // 25,000 steps ahead. So tries come 5 seconds after one that failed, then
@@ -871,9 +885,16 @@ test('a message that cannot go yet is tried less and less often, and one the ser
     // behind it goes on.
     send.rest = 502;
     const third = await elnur.sendText('nigar@beta.e2e.test', 'Refused later.');
+    // Their own five seconds begin again, however long the first one waited.
+    now += 1000;
     const fourth = await elnur.sendText('nigar@beta.e2e.test', 'Behind it.');
     send.answers = [403];
     send.rest = 200;
+    const tried = send.tries;
+    now += 4999;
+    await elnur.flushOutbox();
+    assert.equal(send.tries, tried, 'tried before five seconds were over');
+    now += 1;
     await elnur.flushOutbox();
     assert.deepEqual([status(third), status(fourth), elnur.vault.data.outbox.length], ['failed', 'sent', 0]);
   } finally {
@@ -971,15 +992,14 @@ test('while its server cannot be reached the app sends nothing, and once it can,
     // The loop finds the server cannot be reached and tries no send.
     await zaur.start();
     await until(() => inboxTries > 0, 5000);
-    assert.equal(send.tries, 1, 'a send was tried while the server could not be reached');
-    // A try while it waits fails and sets a wait the clock never ends.
+    // The failed try set a wait that this clock never ends.
     await zaur.flushOutbox();
-    assert.equal(send.tries, 2);
+    assert.equal(send.tries, 1, 'a send was tried while the server could not be reached');
 
     down = false;
     send.rest = 200;
     await until(() => status(id) === 'sent', 15000);
-    assert.equal(send.tries, 3);
+    assert.equal(send.tries, 2);
     while (await nigar.pollOnce() > 0) { /* drain */ }
     assert.equal(texts(nigar, 'zaur@alpha.e2e.test').at(-1), 'Written offline.');
   } finally {

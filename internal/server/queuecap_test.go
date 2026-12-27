@@ -102,9 +102,9 @@ func TestAColleagueAtTheirBoundWaits(t *testing.T) {
 	muradLaptop := murad.addDevice()
 	flood(t, aylin, store.MaxQueued/4, murad.address)
 	body := randomB64(64, 0)
-	code, msg := murad.raw("POST", "/api/v1/send", map[string]any{"envelopes": []map[string]any{envTo(aylin, body), envTo(muradLaptop, body)}})
-	if code != 503 || !strings.Contains(msg, "Too much is waiting") {
-		t.Fatalf("past the bound: %d %q", code, msg)
+	msg := murad.toldToWait("POST", "/api/v1/send", map[string]any{"envelopes": []map[string]any{envTo(aylin, body), envTo(muradLaptop, body)}})
+	if !strings.Contains(msg, "Too much is waiting") {
+		t.Fatalf("past the bound: %q", msg)
 	}
 	if got(t, aylin, body) || waiting(t, muradLaptop) != 0 {
 		t.Fatal("part of a message that was not sent was stored")

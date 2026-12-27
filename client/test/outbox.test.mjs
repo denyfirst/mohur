@@ -23,6 +23,7 @@ const me = 'aylin@alpha.example';
 const nigar = 'nigar@alpha.example';
 const samir = 'samir@alpha.example';
 const kamran = 'kamran@beta.example';
+const leyla = 'leyla@beta.example';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // never is an answer that does not come.
@@ -54,7 +55,8 @@ function person(o, address, name) {
   return { address, name, cert, bundle };
 }
 
-const people = { [nigar]: person(alpha, nigar, 'Nigar Quliyeva'), [samir]: person(alpha, samir, 'Samir Əliyev'), [kamran]: person(beta, kamran, 'Kamran Məmmədov') };
+const people = { [nigar]: person(alpha, nigar, 'Nigar Quliyeva'), [samir]: person(alpha, samir, 'Samir Əliyev'), [kamran]: person(beta, kamran, 'Kamran Məmmədov'),
+  [leyla]: person(beta, leyla, 'Leyla Həsənova') };
 
 // vaultData is Aylin's device 1, joined, with its own signed pair.
 function vaultData() {
@@ -194,6 +196,154 @@ test('a message that cannot go to one person holds up no one else\'s', { timeout
   assert.equal(w.msg(kamran, k1).reason, undefined);
   Object.assign(kept, { status: 'failed', reason: { text: 'odd' } });
   assert.deepEqual([w.status(kamran, k1), w.msg(kamran, k1).reason], ['failed', undefined]);
+});
+
+// C156: a message that waited said only that it did, though our server had
+// said why: the partner runs an older Mohur, the clocks differ, or it cannot
+// be reached.
+test('a message that waits says why, once, until it goes', { timeout: 20000 }, async () => {
+  const w = app();
+  await w.e.syncContacts();
+  let drawn = 0;
+  w.e.on('update', () => { drawn++; });
+  const older = 'Beta LLC (beta.example) runs an older version of Mohur. Your message waits until its admin updates Mohur.';
+  const away = 'beta.example could not be reached. Mohur will try again.';
+  const said = () => w.e.snapshot().convs[kamran].map((m) => [m.status, m.reason]);
+  const later = async () => { w.now += 60 * 60000; drawn = 0; await w.e.flushOutbox(); return drawn > 0; };
+  let no = new HttpError(503, older, { error: older, waits: true });
+  w.send = (to) => { if (to === kamran && no) throw no; return { ids: [] }; };
+  await w.e.sendText(kamran, 'Bir.');
+  assert.deepEqual(said(), [['waiting', older]]);
+  // Under the newest of those that wait, not under each.
+  await w.e.sendText(kamran, 'İki.');
+  assert.deepEqual(said(), [['waiting', undefined], ['waiting', older]]);
+  // Nobody else's messages say it, and the vault does not hold it.
+  await w.e.sendText(nigar, 'Üç.');
+  assert.deepEqual(w.e.snapshot().convs[nigar].map((m) => [m.status, m.reason]), [['sent', undefined]]);
+  assert.ok(!JSON.stringify(w.saved.at(-1)).includes('older version'));
+
+  // The next try says what is so now, and the window draws it; the same
+  // again draws nothing.
+  no = new HttpError(502, away, { error: away, waits: true });
+  assert.equal(await later(), true);
+  assert.deepEqual(said().at(-1), ['waiting', away]);
+  assert.equal(await later(), false);
+  // A failure that is not said to be for the message says nothing: a server
+  // that restarts, a proxy, or odd words.
+  for (const body of [{ error: 'The server is stopping. Try again in a minute.' }, {}, { error: 'x', waits: 'yes' }]) {
+    no = new HttpError(503, body.error || 'server answered 503', body);
+    await later();
+    assert.deepEqual(said().at(-1), ['waiting', undefined], JSON.stringify(body));
+  }
+  // Long words are cut, and our own server away says it at the top instead.
+  no = new HttpError(503, 'y'.repeat(1000), { waits: true });
+  await later();
+  assert.equal(said().at(-1)[1].length, 300);
+  no = new Unreachable('connect ECONNREFUSED');
+  await later();
+  assert.deepEqual(said().at(-1), ['waiting', undefined]);
+
+  // Removed with something waiting, the app says no such thing.
+  no = new HttpError(503, older, { waits: true });
+  await later();
+  assert.deepEqual(said().at(-1), ['waiting', older]);
+  w.e.vault.data.removed = { text: 'Your organization removed this computer.', at: w.now };
+  assert.deepEqual(said().at(-1), ['waiting', undefined]);
+  delete w.e.vault.data.removed;
+
+  // Gone, both say nothing; one refused after all says that instead.
+  no = null;
+  await later();
+  assert.deepEqual(said(), [['sent', undefined], ['sent', undefined]]);
+  no = new HttpError(503, older, { waits: true });
+  await w.e.sendText(kamran, 'Dörd.');
+  no = new HttpError(403, 'Your organization is not connected with beta.example.');
+  await later();
+  assert.deepEqual(said().at(-1), ['failed', 'Your organization is not connected with beta.example.']);
+
+  // What this app finds itself is said too: keys that do not check out.
+  w.keys = (address) => ({ bundles: [people[address].bundle(true)] });
+  await w.e.sendText(samir, 'Beş.');
+  assert.deepEqual(w.e.snapshot().convs[samir].map((m) => [m.status, m.reason]),
+    [['waiting', 'That person\'s device could not be verified. Mohur will try again.']]);
+});
+
+// Each new message begins at five seconds, and a receipt changes nothing: a
+// partner that sends mail and takes no receipts would otherwise have this app
+// try again all the time.
+test('a new message is tried again soon however long others have waited, and a receipt sets no pace', { timeout: 20000 }, async () => {
+  const w = app();
+  await w.e.syncContacts();
+  w.send = () => { throw new HttpError(503, 'Busy.'); };
+  await w.e.sendText(kamran, 'Bir.');
+  for (let i = 0; i < 9; i++) { w.now += 10 * 60000; await w.e.flushOutbox(); }
+  const tries = async (ms) => { const before = w.tries.length; w.now += ms; await w.e.flushOutbox(); return w.tries.length - before; };
+  // Ten minutes apart by now.
+  assert.deepEqual([await tries(10 * 60000 - 1), await tries(1)], [0, 1]);
+  const conv = w.e.vault.data.convs[kamran];
+  conv.push({ id: 'in1', dir: 'in', kind: 'text', text: 'Salam.', at: w.now, received: w.now });
+  await w.e.markRead(kamran);
+  assert.deepEqual(w.e.vault.data.outbox.map((i) => i.payload.kind), ['text', 'read']);
+  assert.equal(await tries(5000), 0, 'a receipt had everything tried again');
+  await w.e.sendText(samir, 'İki.');
+  assert.deepEqual([await tries(4999), await tries(1)], [0, 2]);
+});
+
+// What went to someone else had everything that waits tried again, though it
+// says nothing of a partner that is away; and so did a note for this person's
+// other computers when they have none, which goes nowhere.
+test('what goes shortens the wait only of what it shows can go', { timeout: 20000 }, async () => {
+  const w = app({ listed: [nigar, samir, kamran, leyla] });
+  await w.e.syncContacts();
+  let away = new HttpError(503, 'Busy.');
+  let no = (to) => to === kamran;
+  w.send = (to) => { if (no(to)) throw away; return { ids: [] }; };
+  const id = await w.e.sendText(kamran, 'Bir.');
+  const tried = async () => { const before = w.tries.length; await w.e.flushOutbox(); return w.tries.length - before; };
+
+  // A colleague, and a note to no one.
+  await w.e.sendText(nigar, 'İki.');
+  assert.equal(await tried(), 0, 'a message to a colleague');
+  w.e.vault.data.convs[nigar].push({ id: 'in1', dir: 'in', kind: 'text', text: 'Salam.', at: w.now, received: w.now });
+  no = (to) => to === kamran || to === nigar;
+  await w.e.markRead(nigar);
+  assert.equal(await tried(), 0, 'a note to no other computer');
+
+  // The same partner answers again: Kamran's is tried now.
+  no = (to) => to === kamran;
+  await w.e.sendText(leyla, 'Üç.');
+  assert.equal(await tried(), 2, 'a message to the same partner');
+  no = (to) => to === nigar;
+  await w.e.sendText(kamran, 'Dörd.');
+  await tried();
+  assert.equal(w.status(kamran, id), 'sent');
+
+  // Among colleagues only the same person counts: too much waits for Samir.
+  no = (to) => to === nigar || to === samir;
+  const beside = await w.e.sendText(samir, 'Beş.');
+  no = (to) => to === samir;
+  await w.e.sendText(nigar, 'Altı.');
+  await tried();
+  assert.equal(w.status(samir, beside), 'waiting');
+  await w.e.sendText(nigar, 'Yenə.');
+  assert.equal(await tried(), 0, 'a message to another colleague');
+  no = () => false;
+  await w.e.sendText(samir, 'Yeddi.');
+  await tried();
+  assert.deepEqual([w.status(samir, beside), w.queued()], ['sent', []]);
+
+  // Our own server was away for everyone, so what goes to anyone counts; the
+  // note to no one still does not.
+  away = new Unreachable('connect ECONNREFUSED');
+  no = () => true;
+  await w.e.sendText(kamran, 'Səkkiz.');
+  w.e.vault.data.convs[nigar].push({ id: 'in2', dir: 'in', kind: 'text', text: 'Hə.', at: w.now, received: w.now });
+  await w.e.markRead(nigar);
+  assert.equal(await tried(), 0, 'a note to no other computer, with the server away');
+  no = () => false;
+  await w.e.sendText(samir, 'Doqquz.');
+  assert.ok(await tried() > 0);
+  assert.deepEqual(w.queued(), []);
 });
 
 // While the server does not take this app at all, no message is its own
