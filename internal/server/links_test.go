@@ -111,7 +111,6 @@ type ownDevices struct {
 		AddedBy uint32 `json:"addedBy"`
 		This    bool   `json:"this"`
 	} `json:"devices"`
-	Most int `json:"most"`
 }
 
 func (d *device) devices() ownDevices {
@@ -244,7 +243,7 @@ func TestAddingAComputerWithACode(t *testing.T) {
 
 	// The person's own list says who approved whom.
 	list := aylin.devices()
-	if list.Most != proto.MaxDevices || len(list.Devices) != 2 || !list.Devices[0].This || list.Devices[1].This ||
+	if len(list.Devices) != 2 || !list.Devices[0].This || list.Devices[1].This ||
 		list.Devices[1].ID != id || list.Devices[1].Label != "DESKTOP-7Q2" || list.Devices[1].AddedBy != aylin.id || list.Devices[0].AddedBy != 0 {
 		t.Fatalf("aylin's devices %+v", list)
 	}
@@ -348,6 +347,51 @@ func TestLinkCodesRefuseBadInput(t *testing.T) {
 	aylin.showCode(409)
 	step()
 	newComputer(alpha, "Sixth").ask(code, 403)
+}
+
+// C11: a code entered on the other screen was said to have expired, though it
+// worked. Now both screens say what it is and where it goes, and it still
+// works there.
+func TestACodeEnteredOnTheOtherScreenSaysWhereItGoes(t *testing.T) {
+	alpha := newLab(t).start("alpha.e2e.test")
+	aylin := alpha.join(alpha.invite("aylin", "Aylin"), 200)
+	invite := alpha.invite("murad", "Murad")
+	code, _ := aylin.showCode(200)
+	pc := newComputer(alpha, "PC")
+	join := func(with string) (int, string) {
+		in := map[string]any{"invite": with}
+		for k, v := range pc.keys {
+			in[k] = v
+		}
+		return pc.app.raw("POST", "/api/v1/join", in)
+	}
+	ask := func(with string) (int, string) {
+		in := map[string]any{"code": with}
+		for k, v := range pc.keys {
+			in[k] = v
+		}
+		return pc.app.raw("POST", "/api/v1/devices/link/ask", in)
+	}
+	const (
+		isLink   = `That is a code from another of your computers, not an invite. Choose "I use Mohur on another computer" and enter it there.`
+		isInvite = `That is an invite, not a code from another computer. Choose "I have an invite instead" and enter it there.`
+	)
+	if status, msg := join(code); status != http.StatusForbidden || msg != isLink {
+		t.Fatalf("a device code as an invite: %d %q", status, msg)
+	}
+	if status, msg := ask(invite); status != http.StatusForbidden || msg != isInvite {
+		t.Fatalf("an invite as a device code: %d %q", status, msg)
+	}
+
+	// Neither was spent. Once used, each is only that on both screens.
+	pc.ask(code, 200)
+	alpha.join(invite, 200)
+	if status, msg := join(code); status != http.StatusForbidden || !strings.Contains(msg, "expired or was already used") {
+		t.Fatalf("a used device code as an invite: %d %q", status, msg)
+	}
+	if status, msg := ask(invite); status != http.StatusForbidden || !strings.Contains(msg, "expired or was already used") {
+		t.Fatalf("a used invite as a device code: %d %q", status, msg)
+	}
 }
 
 // A code works for ten minutes, until a newer one replaces it or the device

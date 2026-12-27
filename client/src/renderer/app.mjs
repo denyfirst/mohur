@@ -375,8 +375,8 @@ function drawConversation() {
     // What came from a device its person no longer has says so: it was on the
     // way when the device was removed, or someone else holds it now.
     const gone = msg.gone ? el('span', { class: 'from-gone' }, `From a device ${msg.dir === 'out' ? 'you' : first} no longer ${msg.dir === 'out' ? 'have' : 'has'}`) : null;
-    // A message that was not sent says why, where the app knows.
-    const reason = msg.status === 'failed' && msg.reason ? el('span', { class: 'why' }, msg.reason) : null;
+    // A message that was not sent, or waits, says why, where the app knows.
+    const reason = msg.reason ? el('span', { class: 'why' }, msg.reason) : null;
     box.append(el('li', { class: cls, 'data-status': msg.status || '' }, gone, body, meta(msg), reason));
     if (msg === seen) box.append(el('li', { class: 'seen' }, `Read ${when(msg.readAt, Date.now())}`));
   });

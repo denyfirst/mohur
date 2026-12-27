@@ -155,6 +155,10 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "Every device number for you is used, so no computer can join for you. Your admin removes you and invites you under a new user name.")
 		return
 	}
+	if errors.Is(err, store.ErrIsLink) {
+		fail(w, http.StatusForbidden, "That is a code from another of your computers, not an invite. Choose \"I use Mohur on another computer\" and enter it there.")
+		return
+	}
 	if errors.Is(err, store.ErrRefused) {
 		fail(w, http.StatusForbidden, "That invite has expired or was already used. Ask your admin for a new one.")
 		return
@@ -291,7 +295,7 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.clients[h] = clientSession{user: user, device: in.Device, expires: s.now().Add(ClientLifetime)}
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expires": s.now().Add(ClientLifetime).Unix()})
+	writeJSON(w, http.StatusOK, map[string]any{"token": token})
 }
 
 type orgView struct {
@@ -613,7 +617,7 @@ func (s *Server) contacts(w http.ResponseWriter, r *http.Request, c clientSessio
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"self": c.user + "@" + o.Domain, "orgs": orgs, "people": people, "left": left, "directory": version,
+	writeJSON(w, http.StatusOK, map[string]any{"orgs": orgs, "people": people, "left": left, "directory": version,
 		// How long this organization's apps keep messages; 0 is no limit.
 		"retention": s.st.Retention().Days})
 }
@@ -666,16 +670,16 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request, c clientSession) {
 			fail(w, http.StatusForbidden, "Your organization is not connected with "+domain+".")
 			return
 		case err != nil && clockOff(err):
-			fail(w, http.StatusServiceUnavailable, "Your server and "+conn.Name+"'s ("+domain+") do not agree on the time, so they cannot exchange messages. Your message waits until an admin puts the clock right.")
+			failWaits(w, http.StatusServiceUnavailable, "Your server and "+conn.Name+"'s ("+domain+") do not agree on the time, so they cannot exchange messages. Your message waits until an admin puts the clock right.")
 			return
 		case err != nil && partnerOlder(err):
-			fail(w, http.StatusServiceUnavailable, conn.Name+" ("+domain+") runs an older version of Mohur. Your message waits until its admin updates Mohur.")
+			failWaits(w, http.StatusServiceUnavailable, conn.Name+" ("+domain+") runs an older version of Mohur. Your message waits until its admin updates Mohur.")
 			return
 		case err != nil && partnerNewer(err):
-			fail(w, http.StatusServiceUnavailable, conn.Name+" ("+domain+") runs a newer version of Mohur. Your message waits until your admin updates Mohur.")
+			failWaits(w, http.StatusServiceUnavailable, conn.Name+" ("+domain+") runs a newer version of Mohur. Your message waits until your admin updates Mohur.")
 			return
 		case err != nil && waitable(err):
-			fail(w, http.StatusServiceUnavailable, domain+" could not be reached. Mohur will try again.")
+			failWaits(w, http.StatusServiceUnavailable, domain+" could not be reached. Mohur will try again.")
 			return
 		}
 	}
@@ -877,7 +881,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 			fail(w, http.StatusUnprocessableEntity, conn.Name+" refused this message.")
 			return
 		default:
-			fail(w, http.StatusBadGateway, domain+" could not be reached. Mohur will try again.")
+			failWaits(w, http.StatusBadGateway, domain+" could not be reached. Mohur will try again.")
 			return
 		}
 	}
@@ -902,14 +906,14 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 		// other devices are missing, and the message stays sent.
 		s.log.Warn("copies of a sent message could not be stored", "err", err)
 	case errors.Is(err, store.ErrFull):
-		fail(w, http.StatusServiceUnavailable, "Too much is waiting for that person. Mohur will try again.")
+		failWaits(w, http.StatusServiceUnavailable, "Too much is waiting for that person. Mohur will try again.")
 		return
 	case errors.Is(err, store.ErrNotFound):
 		devicesChanged(w, missed{})
 		return
 	default:
 		s.log.Warn("a message could not be stored", "err", err)
-		fail(w, http.StatusServiceUnavailable, "Your server could not store the message. Mohur will try again.")
+		failWaits(w, http.StatusServiceUnavailable, "Your server could not store the message. Mohur will try again.")
 		return
 	}
 	for _, user := range got {

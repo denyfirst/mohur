@@ -40,6 +40,20 @@ type Link struct {
 // that it was not added (C19).
 func (l Link) over(now int64) bool { return l.Device == 0 && l.Expires <= now }
 
+// ErrIsLink and ErrIsInvite mean that a code works, but not here: it adds a
+// device, or it is an invite. Neither spends the code.
+var (
+	ErrIsLink   = errors.New("the code adds a device and is no invite")
+	ErrIsInvite = errors.New("the code is an invite and adds no device")
+)
+
+// isLink reports whether k is the key of a link code a new device could
+// still use.
+func isLink(tx *bolt.Tx, k string, now int64) bool {
+	l, err := get[Link](tx, bucketLinks, k)
+	return err == nil && l.Asked == nil && !l.over(now)
+}
+
 // ErrMostDevices means a person has proto.MaxDevices, the most one can have.
 var ErrMostDevices = errors.New("the person has the most devices one can have")
 
@@ -72,7 +86,8 @@ func (s *Store) NewLink(username string, by uint32) (string, Link, error) {
 // approval of the device that showed the code. The code is taken once, while
 // it works, and only while the person could add a device with these keys. A
 // device that asks again with the same keys, after an answer was lost, hears
-// the same and changes nothing, also once it was approved.
+// the same and changes nothing, also once it was approved. An invite that
+// works is told apart (ErrIsInvite).
 func (s *Store) AskLink(code string, j Join) (Link, error) {
 	now := s.now().Unix()
 	var l Link
@@ -80,6 +95,9 @@ func (s *Store) AskLink(code string, j Join) (Link, error) {
 		k := inviteKey(code)
 		var err error
 		l, err = get[Link](tx, bucketLinks, k)
+		if errors.Is(err, ErrNotFound) && isInvite(tx, k, now) {
+			return ErrIsInvite
+		}
 		if err != nil || l.over(now) {
 			return ErrRefused
 		}

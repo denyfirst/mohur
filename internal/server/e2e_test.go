@@ -102,6 +102,7 @@ const (
 	gateOpen   = iota
 	gateCut    // every request is cut off, as by a network that is down
 	gateBusy   // every request gets 503
+	gateOdd    // server requests get 409, which no release answers mail with
 	gateRefuse // every request gets 403, as when a signature is not taken
 	// gateOld answers federation as a server from before several devices:
 	// it cannot check our signatures, so every request is refused, and its
@@ -261,6 +262,12 @@ func (l *lab) boot(domain string) *org {
 		case gateOld:
 			if strings.HasPrefix(r.URL.Path, "/fed/") {
 				fail(w, http.StatusForbidden, "Refused.")
+				return
+			}
+		case gateOdd:
+			if strings.HasPrefix(r.URL.Path, "/fed/") {
+				w.Header().Set(hFed, fedVersion)
+				fail(w, http.StatusConflict, "Odd.")
 				return
 			}
 		case gateBad:

@@ -29,13 +29,29 @@ func adminWithSeed(t *testing.T, now *time.Time) (*Store, string, []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed := NewSeed()
+	seed := plainSeed(*now)
 	recovery, err := s.FinishSetup(Setup{Code: code, OrgName: "Alpha LLC", Domain: "alpha.e2e.test", Server: "mohur.alpha.e2e.test",
 		Username: "admin", Password: signInPassword, Seed: seed, TOTP: TOTP(seed, *now)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s, seed, recovery
+}
+
+// plainSeed returns a seed that shows different digits at every step from half
+// an hour before now to half an hour after. A new seed shows the same six at
+// two of them now and then, and a test of which time a code is for would then
+// fail by chance.
+func plainSeed(now time.Time) string {
+	for {
+		seed, codes := NewSeed(), map[string]bool{}
+		for d := -60; d <= 60; d++ {
+			codes[TOTP(seed, now.Add(time.Duration(d)*30*time.Second))] = true
+		}
+		if len(codes) == 121 {
+			return seed
+		}
+	}
 }
 
 // codeFar returns six digits the seed shows at no step within the clock

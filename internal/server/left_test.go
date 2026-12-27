@@ -30,6 +30,19 @@ type answer struct {
 	} `json:"held"`
 	Error string `json:"error"`
 	Erase bool   `json:"erase"`
+	// Waits says that the message is refused only for now, for that reason.
+	Waits bool `json:"waits"`
+}
+
+// toldToWait makes a client call that is refused for now with 503 and words
+// the app shows with the message that waits (C156), and returns them.
+func (d *device) toldToWait(method, path string, in any) string {
+	d.org.lab.t.Helper()
+	code, a := d.answer(method, path, in)
+	if code != http.StatusServiceUnavailable || !a.Waits || a.Error == "" {
+		d.org.lab.t.Fatalf("%s %s: %d %+v, want to be told why the message waits", method, path, code, a)
+	}
+	return a.Error
 }
 
 // raw makes a client call and returns its status and error text, whatever

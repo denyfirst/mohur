@@ -81,7 +81,8 @@
   a session nobody answered given up by its sender after 30 days), a
   message that waits in the app while its own server cannot be reached, or
   while the recipient's organization cannot take it yet, and is tried again
-  less and less often without holding up messages to anyone else, a message
+  less and less often without holding up messages to anyone else, saying why
+  it waits where that is known, a message
   and its receipts saved before their first try (so quitting loses none, and
   a lost acknowledgement loses no receipt), one that cannot go to one person
   holding up no one else's and saying why when it is refused, a large file
@@ -288,11 +289,13 @@
   ids from a server are not believed), a sender that starts again after
   30 days without an answer but goes on in an answered session, and a
   message that cannot go yet: tried again after 5 seconds, then twice as
-  long each time, at most ten minutes apart, never while its server cannot
-  be reached, at once when the server takes mail again, still readable
-  after its tries, and marked not sent if the server refuses it, until a
-  receipt shows it arrived after all; a lost acknowledgement that loses no
-  receipt and makes no second one; further
+  long each time, at most ten minutes apart, at those times also while the
+  app waits for mail, never while its server cannot be reached or once the
+  app stopped or was removed, at once when the server takes mail again or
+  the same person or partner does, no sooner for what went to anyone else,
+  with why it waits, still readable after its tries, and marked not sent if
+  the server refuses it, until a receipt shows it arrived after all; a lost
+  acknowledgement that loses no receipt and makes no second one; further
   tests check the organization check, invite parsing and that sessions are
   post-quantum.
   Without servers: file names (every character of Unicode that shows as
@@ -569,7 +572,9 @@
   made for a sixth device; only the device that showed it approves, and
   forged, misdirected and replayed approvals, known or removed keys, other
   keys for a spent code, eleven
-  shapes of a bad request and every rate limit are refused. Limits per
+  shapes of a bad request and every rate limit are refused. A link code
+  entered as an invite, or an invite as a link code, is told apart only while
+  it works, and is not spent. Limits per
   source count an IPv4 address or an IPv6 /64, hold at most 65,536 sources
   and then refuse a new one, and drop a window once its minute is over. An
   app sign-in challenge keeps nothing on the server and signs in only the

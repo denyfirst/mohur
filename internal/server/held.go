@@ -38,7 +38,7 @@ type retry struct {
 func (s *Server) hold(w http.ResponseWriter, conn store.Connection, envs []proto.Envelope) bool {
 	if err := s.st.Hold(conn.Domain, envs); err != nil {
 		s.log.Warn("mail for a partner could not be held", "partner", conn.Domain, "err", err)
-		fail(w, http.StatusServiceUnavailable, conn.Domain+" could not be reached, and too much is already waiting for it. Mohur will try again.")
+		failWaits(w, http.StatusServiceUnavailable, conn.Domain+" could not be reached, and too much is already waiting for it. Mohur will try again.")
 		return false
 	}
 	return true

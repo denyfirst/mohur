@@ -92,8 +92,8 @@ func TestThePartnersPageSaysWhatAPartnersAnswersShow(t *testing.T) {
 	if p := partner(); p.Version != "" || p.UpdateWords != "" || p.HeldSince != sent {
 		t.Fatalf("behind a firewall: %+v", p)
 	}
-	if code, msg := aylin.raw("GET", keys, nil); code != http.StatusServiceUnavailable || msg != beta.domain+" could not be reached. Mohur will try again." {
-		t.Fatalf("keys behind a firewall: %d %q", code, msg)
+	if msg := aylin.toldToWait("GET", keys, nil); msg != beta.domain+" could not be reached. Mohur will try again." {
+		t.Fatalf("keys behind a firewall: %q", msg)
 	}
 
 	// An older Mohur: marked, with the words its admin needs.
@@ -107,8 +107,8 @@ func TestThePartnersPageSaysWhatAPartnersAnswersShow(t *testing.T) {
 			t.Fatalf("the words to pass on miss %q: %q", w, p.UpdateWords)
 		}
 	}
-	if code, msg := aylin.raw("GET", keys, nil); code != http.StatusServiceUnavailable || !strings.Contains(msg, "runs an older version of Mohur. Your message waits until its admin updates Mohur.") {
-		t.Fatalf("keys of an older partner: %d %q", code, msg)
+	if msg := aylin.toldToWait("GET", keys, nil); !strings.Contains(msg, "runs an older version of Mohur. Your message waits until its admin updates Mohur.") {
+		t.Fatalf("keys of an older partner: %q", msg)
 	}
 	// An answer that shows nothing keeps what the last certain one showed.
 	again(gateWall)
@@ -128,8 +128,8 @@ func TestThePartnersPageSaysWhatAPartnersAnswersShow(t *testing.T) {
 	if p := partner(); p.Version != store.VersionNewer || p.UpdateWords != "" || p.HeldSince != sent {
 		t.Fatalf("a newer partner: %+v", p)
 	}
-	if code, msg := aylin.raw("GET", keys, nil); code != http.StatusServiceUnavailable || msg != "Beta LLC ("+beta.domain+") runs a newer version of Mohur. Your message waits until your admin updates Mohur." {
-		t.Fatalf("keys of a newer partner: %d %q", code, msg)
+	if msg := aylin.toldToWait("GET", keys, nil); msg != "Beta LLC ("+beta.domain+") runs a newer version of Mohur. Your message waits until your admin updates Mohur." {
+		t.Fatalf("keys of a newer partner: %q", msg)
 	}
 
 	// Once the mail goes, the page is quiet.

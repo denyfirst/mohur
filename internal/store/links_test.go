@@ -282,6 +282,55 @@ func TestALinkCodeStopsWorking(t *testing.T) {
 	}
 }
 
+// Only a code that still works says that it belongs on the other screen, and
+// saying so changes nothing (C11).
+func TestACodeForTheOtherWayIsToldApart(t *testing.T) {
+	s, _, _ := setUpAdmin(t, "a long enough admin password")
+	at := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return at })
+	aylin := joinAs(t, s, "aylin", "Aylin")
+	invited, _, err := s.Invite("murad", "Murad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, _, err := s.NewLink("aylin", aylin.Devices[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redeem := func(code string) error {
+		_, _, err := redeemWith(s, code, "identity-x", "auth-x")
+		return err
+	}
+	ask := func(code string) error {
+		_, err := s.AskLink(code, joinOther(2))
+		return err
+	}
+	is := func(when string, got, want error) {
+		t.Helper()
+		if !errors.Is(got, want) {
+			t.Fatalf("%s: %v, want %v", when, got, want)
+		}
+	}
+	is("a link code redeemed", redeem(link), ErrIsLink)
+	is("an invite asked with", ask(invited), ErrIsInvite)
+	is("a made-up code redeemed", redeem(RandomCode(15)), ErrRefused)
+	is("a made-up code asked with", ask(RandomCode(15)), ErrRefused)
+
+	// Out of time, both are only refused.
+	start := at
+	at = start.Add(LinkLifetime)
+	is("a link code past its time redeemed", redeem(link), ErrRefused)
+	at = start.Add(InviteLifetime)
+	is("an invite past its time asked with", ask(invited), ErrRefused)
+	at = start
+
+	// Both still work where they belong, and once used are only refused.
+	is("the link code asked with", ask(link), nil)
+	is("the invite redeemed", redeem(invited), nil)
+	is("a spent link code redeemed", redeem(link), ErrRefused)
+	is("a spent invite asked with", ask(invited), ErrRefused)
+}
+
 // One device goes: it is recorded as removed, its own mail and the code it
 // showed go with it, and its number is never given again. The last device
 // stays; New device takes them all.

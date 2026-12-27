@@ -299,6 +299,12 @@ func (s *Store) invite(tx *bolt.Tx, p *Person, code string, partners []string) (
 	return changed, err
 }
 
+// isInvite reports whether k is the key of an invite no one has used yet.
+func isInvite(tx *bolt.Tx, k string, now int64) bool {
+	in, err := get[invite](tx, bucketInvites, k)
+	return err == nil && in.Device == 0 && in.Expires > now
+}
+
 func dropInvites(tx *bolt.Tx, username string) error {
 	return dropInvitesWhere(tx, func(in invite) bool { return in.Username == username })
 }
@@ -340,7 +346,8 @@ type Join struct {
 // Redeem spends an invite code, makes the person active and signs the device
 // certificate, which it returns with the device. The code makes one device:
 // asked again with the same keys before it would have expired, after an
-// answer was lost, it returns the same device; anything else is refused.
+// answer was lost, it returns the same device; anything else is refused. A
+// link code that works is told apart (ErrIsLink).
 func (s *Store) Redeem(j Join, sign func(*proto.DeviceCert)) (Person, Device, error) {
 	now := s.now()
 	o, _, err := s.Org()
@@ -352,6 +359,9 @@ func (s *Store) Redeem(j Join, sign func(*proto.DeviceCert)) (Person, Device, er
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		k := inviteKey(j.Code)
 		in, err := get[invite](tx, bucketInvites, k)
+		if errors.Is(err, ErrNotFound) && isLink(tx, k, now.Unix()) {
+			return ErrIsLink
+		}
 		if err != nil || in.Expires <= now.Unix() {
 			return ErrRefused
 		}

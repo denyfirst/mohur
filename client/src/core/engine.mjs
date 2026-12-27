@@ -216,6 +216,11 @@ const missedIn = (e) => (e instanceof HttpError && e.status === 409 && e.body &&
 // send to yet, or their devices changed again while the message was tried.
 const waitable = (e) => e instanceof Unverified || missedIn(e) !== null || (e instanceof HttpError && (e.status === 502 || e.status === 503));
 
+// waitsFor is what a message that waits says about why: this app's own words,
+// or our server's where it says that they are for that. Another failure, such
+// as a server that restarts, passes in a moment and says nothing (C156).
+const waitsFor = (e) => (e instanceof Unverified || (e instanceof HttpError && e.body && e.body.waits === true) ? reasonOf(e) : '');
+
 // askedAgain words a request that got no answer, for a screen that asks again
 // by itself every few seconds.
 const askedAgain = (e) => (e instanceof Unreachable ? new Unreachable('Your server cannot be reached now. Asking again…') : e);
@@ -1651,7 +1656,7 @@ export class Engine extends EventEmitter {
       // What waits to go to a partner whose new key is not confirmed waits
       // on: a key confirmed later means it set up its server again, and
       // what was written before is not sent then.
-      if (this.#notConfirmed(domain)) throw new Unverified(`${this.#orgName(domain)}'s key is not confirmed yet.`);
+      if (this.#notConfirmed(domain)) throw new Unverified(`${this.#orgName(domain)}'s key is not confirmed yet. Your message waits until it is.`);
       throw new Error('Your organization is not connected with ' + domain + '.');
     }
     const ids = this.#devices(address);
@@ -1664,7 +1669,7 @@ export class Engine extends EventEmitter {
     const asked = missing.filter((id) => !(this.#keysAgain.get(`${address}.${id}`)?.at > now));
     if (!ids.length || asked.length) await this.#askKeys(address, ids.length ? asked : null, now);
     const ready = this.#devices(address).filter((id) => this.#current(address, id));
-    if (!ready.length && !self) throw new Unverified('That person\'s device could not be verified.');
+    if (!ready.length && !self) throw new Unverified('That person\'s device could not be verified. Mohur will try again.');
     return ready;
   }
 
@@ -1725,6 +1730,9 @@ export class Engine extends EventEmitter {
   // them this app leaves out, so the server refuses one that leaves out a
   // device this app has not heard of (C30). A server of version 0.2.0 does
   // not look at it.
+  //
+  // It returns whether anything was sent: a payload for this person's other
+  // devices goes nowhere while they have none.
   async #deliver(item, again = true) {
     const envs = [];
     const asks = new URLSearchParams();
@@ -1738,7 +1746,7 @@ export class Engine extends EventEmitter {
     const self = item.to === this.me.address;
     await encrypt(self ? 'own' : 'to', item.to, item.payload);
     if (!self && COPIED.has(item.payload.kind)) await encrypt('own', this.me.address, { ...item.payload, to: item.to });
-    if (!envs.length) return;
+    if (!envs.length) return false;
     if (item.blobs) for (const env of envs) env.blobs = item.blobs;
     await this.vault.save();
     try {
@@ -1750,8 +1758,9 @@ export class Engine extends EventEmitter {
       // The list read again may have taken it out, with its reason: it goes
       // nowhere.
       if (!this.vault.data.outbox.includes(item)) throw new TakenOut();
-      await this.#deliver(item, false);
+      return this.#deliver(item, false);
     }
+    return true;
   }
 
   // The devices our server said a message leaves out, and which this app does
@@ -1787,11 +1796,23 @@ export class Engine extends EventEmitter {
   // else refuses this item alone: it leaves the outbox and the reason is
   // thrown.
   async #first(item) {
+    let went;
     try {
-      await this.#deliver(item);
+      went = await this.#deliver(item);
     } catch (e) {
-      // Taken out meanwhile, as when the person left: it waits no more.
-      if (e instanceof TakenOut || this.#waitAll(e) || waitable(e)) return this.vault.data.outbox.includes(item) ? 'waiting' : 'failed';
+      if (e instanceof TakenOut || this.#waitAll(e) || waitable(e)) {
+        // Taken out meanwhile, as when the person left: it waits no more.
+        if (!this.vault.data.outbox.includes(item)) return 'failed';
+        this.#noteWhy(item.to, e);
+        // A new message is tried again soon, however long those before it
+        // have waited. A receipt joins the wait there is, so what someone
+        // sends does not set how often this app tries.
+        if (COPIED.has(item.payload.kind) || this.vault.data.outbox.length === 1) {
+          this.#retryWait = 0;
+          this.#tryLater(this.#waitAll(e));
+        }
+        return 'waiting';
+      }
       this.#unqueue(item);
       await this.vault.save();
       throw e;
@@ -1799,9 +1820,21 @@ export class Engine extends EventEmitter {
     this.#unqueue(item);
     this.#markSent(item);
     await this.vault.save();
-    // The server takes mail again: what waits in the outbox goes next.
-    this.#retryAt = 0;
+    if (went && this.#opens(item.to)) {
+      this.#retryAt = 0;
+      this.#wake();
+    }
     return 'sent';
+  }
+
+  // #opens says whether a message that went to address shows that what waits
+  // may go now too: our server takes mail again, or something waits for the
+  // same person or the same partner. Mail for anyone else says nothing of
+  // them, and what waits for them keeps its pace.
+  #opens(address) {
+    const at = (a) => a.slice(a.lastIndexOf('@') + 1);
+    const domain = at(address);
+    return this.#stuck || this.vault.data.outbox.some((i) => i.to === address || (domain !== this.me.domain && at(i.to) === domain));
   }
 
   // #waitAll says whether a failed try means nothing can go now: the server
@@ -1928,8 +1961,55 @@ export class Engine extends EventEmitter {
     return { name: cleanFileName(f.name), type: f.type, data };
   }
 
+  // #retryAt is when what waits in the outbox is tried next, and #retryWait
+  // the wait before that. #waker makes that try at its time while the app is
+  // connected: the loop itself comes to it only once the server's long poll
+  // ends, up to 25 seconds later (C34). #stuck says that nothing could go to
+  // anyone at the last try that failed.
   #retryAt = 0;
   #retryWait = 0;
+  #stuck = false;
+  #waker = null;
+
+  // #tryLater sets the next try, twice as long after this one as the last.
+  #tryLater(stuck) {
+    this.#stuck = stuck;
+    this.#retryWait = Math.min(Math.max(RETRY_FIRST, 2 * this.#retryWait), RETRY_MOST);
+    this.#retryAt = this.ticks() + this.#retryWait;
+    this.#wake();
+  }
+
+  // #wake sets #waker for the next try. Nothing is tried once the app stopped
+  // or was removed, nor while the server cannot be reached: the loop sends
+  // what waits when it answers again.
+  #wake() {
+    clearTimeout(this.#waker);
+    if (!this.running) return;
+    const round = this.#round;
+    const live = () => this.running && round === this.#round && this.online && this.joined && !this.vault.data.removed;
+    this.#waker = setTimeout(() => {
+      if (!live()) return;
+      // A timer may end a moment before the time it was set for.
+      if (this.ticks() < this.#retryAt) this.#wake();
+      else this.flushOutbox(live).catch((e) => this.log('what waits was not sent: ' + e.message));
+    }, Math.max(1, Math.ceil(this.#retryAt - this.ticks())));
+    this.#waker.unref?.();
+  }
+
+  // #why is why messages wait, by the address they are for, as the last try
+  // that failed said. Only a message that waits shows it. It is not saved: the
+  // next try says it again.
+  #why = new Map();
+
+  // #noteWhy keeps why what is for address waits, and reports whether that
+  // changed.
+  #noteWhy(address, e) {
+    const why = waitsFor(e);
+    if (why === (this.#why.get(address) || '')) return false;
+    if (why) this.#why.set(address, why);
+    else this.#why.delete(address);
+    return true;
+  }
 
   // flushOutbox sends what waits in the outbox, oldest first, once the wait
   // after the last failed try is over. A message refused, by the server or
@@ -1938,17 +2018,15 @@ export class Engine extends EventEmitter {
   // or must update Mohur, or no device of theirs has keys that check out,
   // keeps the rest for that person waiting behind it, in order, but not those
   // for anyone else. While the server cannot be reached, or takes this app no
-  // more for now, everything waits.
-  async flushOutbox() {
+  // more for now, everything waits. Its turn in the queue may come once live
+  // no longer holds; then it does nothing.
+  async flushOutbox(live = () => true) {
     return this.serial(async () => {
+      if (!live()) return;
       // The outbox as it is now: reading the contacts again on the way may
       // take items out of it, or put a new one in its place.
       const box = () => this.vault.data.outbox;
       if (!box().length || this.ticks() < this.#retryAt) return;
-      const later = () => {
-        this.#retryWait = Math.min(Math.max(RETRY_FIRST, 2 * this.#retryWait), RETRY_MOST);
-        this.#retryAt = this.ticks() + this.#retryWait;
-      };
       const waits = new Set();
       for (const item of [...box()]) {
         if (waits.has(item.to) || !box().includes(item)) continue;
@@ -1957,7 +2035,9 @@ export class Engine extends EventEmitter {
         } catch (e) {
           // Taken out on the way, marked with its reason and saved.
           if (e instanceof TakenOut) continue;
-          if (this.#waitAll(e)) return later();
+          const waitAll = this.#waitAll(e);
+          if ((waitAll || waitable(e)) && this.#noteWhy(item.to, e)) this.changed();
+          if (waitAll) return this.#tryLater(true);
           if (waitable(e)) {
             waits.add(item.to);
             continue;
@@ -1975,7 +2055,7 @@ export class Engine extends EventEmitter {
         await this.vault.save();
         this.changed();
       }
-      if (waits.size) later();
+      if (waits.size) this.#tryLater(false);
       else this.#retryWait = 0;
     });
   }
@@ -2701,6 +2781,7 @@ export class Engine extends EventEmitter {
     this.#round++;
     if (this.#waiting) this.#waiting.end();
     if (this.#cancel) this.#cancel.abort();
+    clearTimeout(this.#waker);
     clearInterval(this.pruner);
     this.pruner = null;
     let timer;
@@ -3007,8 +3088,11 @@ export class Engine extends EventEmitter {
       const count = view === undefined ? all.length : Math.min(all.length, Number.isSafeInteger(view.count) && view.count > 0 ? view.count : SHOWN);
       earlier = all.length - count;
       const list = all.slice(earlier);
+      // Why messages to this person wait is said once, under the newest. In
+      // a removed app nothing waits for anyone.
+      const waiting = !d.removed && this.#why.has(a) ? list.findLast((m) => m.dir === 'out' && m.status === 'waiting') : undefined;
       convs[a] = list.map((m) => ({ id: m.id, dir: m.dir, kind: m.kind, text: m.text, at: m.at, status: m.status, deliveredAt: m.deliveredAt, readAt: m.readAt,
-        reason: m.status === 'failed' && typeof m.reason === 'string' ? m.reason : undefined, gone: m.gone === true || undefined,
+        reason: m === waiting ? this.#why.get(a) : m.status === 'failed' && typeof m.reason === 'string' ? m.reason : undefined, gone: m.gone === true || undefined,
         file: m.file ? this.#shownFile(m, now) : undefined }));
     }
     return {
