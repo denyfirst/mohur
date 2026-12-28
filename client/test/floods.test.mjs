@@ -9,6 +9,7 @@ import { b64, sign, ContextDevice } from '../src/core/proto.mjs';
 import { world, alpha, aylin, nigar, names, DAY } from '../testing/world.mjs';
 
 const DROPPED = 'A message could not be opened and was dropped.';
+const droppedToday = (n) => `${n} messages could not be opened today and were dropped.`;
 const SENDER = 'More messages came from this person today than this computer keeps from one person in a day, so the rest of today\'s were not kept.';
 const DOMAIN = 'More messages came from alpha.example today than this computer keeps from one organization in a day, so the rest of today\'s from there were not kept.';
 const FULL = 'This computer holds as many messages as it can keep, so this one and those after it were not kept.';
@@ -101,7 +102,7 @@ test('a message that does not read is dropped with a line, and says only that in
   await s.N1.raw(aylin, 1, { v: 1, kind: 'text', id: 'S'.repeat(190000), text: 'Secret id', at: s.now });
   await s.N1.raw(aylin, 1, { v: 1, kind: 'text', id: 'Secret id with spaces', text: 'x', at: s.now });
   await s.A.e.pollOnce();
-  assert.deepEqual(s.A.texts(nigar), [DROPPED, DROPPED, DROPPED, DROPPED]);
+  assert.deepEqual(s.A.texts(nigar), [droppedToday(4)]);
   assert.deepEqual(s.A.logged.filter((l) => l.includes('could not be opened')).map((l) => l.split(': ')[1]), ['bad payload', 'bad payload', 'unknown payload', 'unknown payload']);
   assert.ok(!s.A.logged.some((l) => l.includes('Secret')));
   assert.ok(!JSON.stringify(s.A.e.vault.data).includes('SSSS'), 'the long id is kept nowhere');
@@ -119,7 +120,7 @@ test('a file is kept only when its blob, key, iv, hash and size read as a file\'
     box(s).at(-1).blobs = [file.blob];
   }
   await s.A.e.pollOnce();
-  assert.deepEqual(s.A.texts(nigar), [...bad.map(() => DROPPED), 'in: plan.pdf']);
+  assert.deepEqual(s.A.texts(nigar), [droppedToday(bad.length), 'in: plan.pdf']);
   const kept = s.A.e.vault.data.convs[nigar].at(-1).file;
   assert.deepEqual([kept.name, kept.size, kept.key], ['plan.pdf', 10, good.key]);
 });
@@ -199,6 +200,74 @@ test('past 256 MiB of messages nothing more that comes is kept, a line and the w
   await s.N1.raw(aylin, 1, text(s, 'three'));
   await s.A.e.pollOnce();
   assert.deepEqual([s.A.texts(nigar), s.A.e.snapshot({ open: null }).full], [[FULL, 'in: three'], false]);
+});
+
+// F6: each message that did not open left a line of its own, and no bound
+// counted them.
+const garbage = (cert) => ({ id: crypto.randomUUID(), from: cert.address, fromDevice: cert.device, fromCert: cert, type: Signal.CiphertextMessageType.Whisper, body: b64(crypto.randomBytes(80)) });
+
+test('messages that do not open leave one line a day in a conversation, which says how many and goes to the end', { timeout: 60000 }, async () => {
+  const s = await both();
+  for (let i = 0; i < 400; i++) box(s).push(garbage(s.N1.cert));
+  await s.N1.raw(aylin, 1, text(s, 'Salam.'));
+  await s.A.e.pollOnce();
+  assert.deepEqual(s.A.texts(nigar), [droppedToday(400), 'in: Salam.']);
+  // One more that day is told of below what came since, not above it.
+  box(s).push(garbage(s.N1.cert));
+  await s.A.e.pollOnce();
+  assert.deepEqual(s.A.texts(nigar), ['in: Salam.', droppedToday(401)]);
+  // The next day has a line of its own.
+  s.now += DAY;
+  box(s).push(garbage(s.N1.cert));
+  await s.A.e.pollOnce();
+  assert.deepEqual(s.A.texts(nigar), ['in: Salam.', droppedToday(401), DROPPED]);
+  // A line that went meanwhile, as an organization's choice of days may take
+  // it, is written anew.
+  s.A.e.vault.data.convs[nigar].pop();
+  box(s).push(garbage(s.N1.cert));
+  await s.A.e.pollOnce();
+  assert.deepEqual(s.A.texts(nigar), ['in: Salam.', droppedToday(401), droppedToday(2)]);
+  // The keys are in step all the while, and someone blocked leaves none.
+  await s.A.e.block(nigar);
+  box(s).push(garbage(s.N1.cert));
+  await s.A.e.pollOnce();
+  assert.equal(s.A.texts(nigar).at(-1), droppedToday(2));
+});
+
+test('one organization\'s people get at most 200 such lines a day in all, and what they leave goes with them', { timeout: 60000 }, async () => {
+  const s = world();
+  s.A.e.vault.data.people = [];
+  const people = Array.from({ length: 230 }, (_, i) => certified(`x${i}@alpha.example`));
+  const base = s.A.e.net.request;
+  let listed = people;
+  s.A.e.net.request = async (method, url, opts) => {
+    const r = await base(method, url, opts);
+    if (new URL(url).pathname !== '/api/v1/contacts') return r;
+    return { ...r, people: [...r.people, ...listed.map((c) => ({ address: c.address, name: c.name, devices: [c] }))] };
+  };
+  await s.A.e.syncContacts();
+  const d = s.A.e.vault.data;
+  // Twice each: the second is counted in the line the first left.
+  for (const round of [1, 2]) {
+    for (const c of people) box(s).push(garbage(c));
+    await s.A.e.pollOnce();
+    assert.equal(made(d.convs).length, 200);
+    assert.deepEqual(s.A.texts('x0@alpha.example'), [round === 1 ? DROPPED : droppedToday(2)]);
+    assert.deepEqual(s.A.texts('x229@alpha.example'), []);
+  }
+  assert.equal(s.A.logged.filter((l) => l === 'messages from alpha.example are dropped in too many conversations today: no more lines say so').length, 1);
+  // Someone who wrote keeps the conversation, someone blocked too; one of
+  // lines alone goes with the person.
+  d.convs['x1@alpha.example'].push({ id: 'C'.repeat(22), dir: 'in', kind: 'text', text: 'hi', at: s.now, received: s.now });
+  d.blocked = { 'x2@alpha.example': s.now };
+  d.signal.sessions['x3@alpha.example.1'] = d.signal.sessions[`${nigar}.1`] || 'AA';
+  listed = people.slice(4);
+  await s.A.e.syncContacts();
+  assert.deepEqual(made(d.convs).slice(0, 3), ['x1@alpha.example', 'x2@alpha.example', 'x4@alpha.example']);
+  listed = [];
+  await s.A.e.syncContacts();
+  assert.deepEqual(made(d.convs), ['x1@alpha.example', 'x2@alpha.example']);
+  assert.deepEqual(s.A.e.snapshot({}).people.filter((p) => p.address.startsWith('x')).map((p) => p.address), ['x1@alpha.example', 'x2@alpha.example']);
 });
 
 // S50: pins of people a list no longer names.

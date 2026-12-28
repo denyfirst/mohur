@@ -293,6 +293,13 @@ export class Vault {
     return this.#then(() => this.#write());
   }
 
+  // together runs f, which changes the state in several steps, with no write
+  // among them: what is on disk never holds a part of the change. f must not
+  // wait for a save, which waits for it.
+  together(f) {
+    return this.#then(f);
+  }
+
   // renew writes the current state under a new key and deletes the old one,
   // so no copy of the vault from before, wherever it was left, can be opened
   // (S33). It reports whether the key is new; a vault with a fixed key keeps

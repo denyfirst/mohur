@@ -112,6 +112,14 @@ const DOMAIN_DAY = { count: 5000, bytes: 16 << 20 };
 // How much the messages kept may take, by sizeOf: years of heavy use, and
 // a vault far smaller than a string can be.
 const KEPT_MOST = 256 << 20;
+// How many lines a day this app writes about messages of one organization's
+// people that it dropped: at most one of a kind in each conversation, and
+// this many in all, or people listed one after another would each leave one
+// (F6).
+const LINES_DAY = 200;
+// What the person hears of a message this computer could not save, and so did
+// not send.
+const UNSAVED = 'This computer could not save your message, so it was not sent. Check that its disk has room, and send it again.';
 // How many of a conversation's newest messages the window gets at first,
 // and how many more each time it asks for earlier ones.
 export const SHOWN = 300;
@@ -226,10 +234,15 @@ const waitsFor = (e) => (e instanceof Unverified || (e instanceof HttpError && e
 const askedAgain = (e) => (e instanceof Unreachable ? new Unreachable('Your server cannot be reached now. Asking again…') : e);
 
 // reasonOf is what a message that was not sent says about why.
+const NOT_SENT = 'This message could not be sent.';
 function reasonOf(e) {
   const text = e instanceof Error && typeof e.message === 'string' ? e.message.trim() : '';
-  return (text || 'This message could not be sent.').slice(0, 300);
+  return (text || NOT_SENT).slice(0, 300);
 }
+
+// arrived says that a receipt showed one's own message arrived: whatever is
+// heard of it later, it is not one that was not sent (C26).
+const arrived = (m) => m.status === 'delivered' || m.status === 'read';
 
 // readCode reads an invite or a link code: the organization's domain, a
 // slash and the code, which is compared without case, spaces or dashes. A
@@ -541,6 +554,7 @@ export class Engine extends EventEmitter {
           set(m, 'at', within(m.at, FIRST, m.received || now));
         }
       }
+      for (const w of Array.isArray(d.waiting) ? d.waiting : []) if (w && w.received > now) set(w, 'received', now);
       for (const pin of Object.values(d.pins || {})) {
         for (const g of Object.values((pin && pin.gone) || {})) if (g.at > now) set(g, 'at', now);
       }
@@ -892,6 +906,14 @@ export class Engine extends EventEmitter {
     return this.#unconfirmed.has(domain) || Boolean(o && o.blocked);
   }
 
+  // #off says whether the list read last leaves a partner out. What waited
+  // for its new key to be confirmed waits for nothing then: no list that
+  // could confirm it names it (F14).
+  #off(domain) {
+    const o = own(this.vault.data.orgs, domain);
+    return Boolean(o && o.off);
+  }
+
   // acceptCert pins a device the organization certified, as one of the
   // person's set. A number is never given to two devices, so a known number
   // with another key is refused, and so is a number that comes back with
@@ -971,9 +993,13 @@ export class Engine extends EventEmitter {
     }
     if (Array.isArray(d.convs[cert.address]) && d.convs[cert.address].length) {
       const by = `It was confirmed by ${parseAddress(cert.address).domain}.`;
-      this.#system(cert.address, back
-        ? `A device that was removed from ${cert.name}'s account is back. ${by} This is not usual: ask ${cert.name} about it by phone or in person.`
-        : `${cert.name} added a device. ${by}`);
+      // Told of each time, in one line a day, or a server that brings it back
+      // and takes it away again would add lines without end.
+      if (back) {
+        this.#line(cert.address, `back ${cert.device}`, (n) => `A device that was removed from ${cert.name}'s account is back${n > 1 ? ` (${n} times today)` : ''}. ${by} This is not usual: ask ${cert.name} about it by phone or in person.`);
+      } else {
+        this.#system(cert.address, `${cert.name} added a device. ${by}`);
+      }
     }
   }
 
@@ -1006,20 +1032,28 @@ export class Engine extends EventEmitter {
   // and this app holds nothing of: no conversation, session, block,
   // departure, message waiting to be checked or waiting to go. A list that
   // names someone again takes them as new. Without this, a partner naming
-  // new people at every read would grow every vault for good (S50). The
-  // people of a partner whose key is not confirmed are left as they were.
+  // new people at every read would grow every vault for good (S50). A
+  // conversation of notices alone holds nothing anyone wrote, so it goes too:
+  // each of those people could leave one, with a message that does not open
+  // (F6). The people of a partner whose key is not confirmed are left as they
+  // were.
   #dropUnknown() {
     const d = this.vault.data;
     const keep = new Set([this.me.address, ...d.people.map((p) => p.address)]);
-    for (const id of Object.keys(d.signal.sessions)) keep.add(id.slice(0, id.lastIndexOf('.')));
     for (const item of d.outbox) if (item && typeof item.to === 'string') keep.add(item.to);
     for (const w of Array.isArray(d.waiting) ? d.waiting : []) if (w && w.env && typeof w.env.from === 'string') keep.add(w.env.from);
-    for (const address of Object.keys(d.pins)) {
-      if (keep.has(address) || this.#left(address) || this.#blocked(address)) continue;
-      if (Array.isArray(own(d.convs, address)) && d.convs[address].length) continue;
+    const stays = (address) => {
+      if (keep.has(address) || this.#left(address) || this.#blocked(address)) return true;
       let domain;
-      try { ({ domain } = parseAddress(address)); } catch { domain = null; }
-      if (domain && this.#unconfirmed.has(domain)) continue;
+      try { ({ domain } = parseAddress(address)); } catch { return false; }
+      return this.#unconfirmed.has(domain);
+    };
+    for (const [address, conv] of Object.entries(d.convs)) {
+      if (Array.isArray(conv) && conv.every((m) => m && m.dir === 'system') && !stays(address)) delete d.convs[address];
+    }
+    for (const id of Object.keys(d.signal.sessions)) keep.add(id.slice(0, id.lastIndexOf('.')));
+    for (const address of Object.keys(d.pins)) {
+      if (stays(address) || (Array.isArray(own(d.convs, address)) && d.convs[address].length)) continue;
       delete d.pins[address];
     }
   }
@@ -1053,7 +1087,24 @@ export class Engine extends EventEmitter {
 
   #system(address, text) {
     const conv = (this.vault.data.convs[address] ||= []);
-    conv.push({ id: newId(), dir: 'system', kind: 'notice', text, at: this.clock(), received: this.#latest() });
+    const line = { id: newId(), dir: 'system', kind: 'notice', text, at: this.clock(), received: this.#latest() };
+    conv.push(line);
+    return line;
+  }
+
+  // #line says in the conversation with address what someone else can make
+  // happen again and again. Each kind has one line there a day: the next time
+  // it goes to the end, and text, given how often it was that day, says so
+  // (F6).
+  #line(address, kind, text) {
+    const { lines } = this.#today();
+    const key = `${address} ${kind}`;
+    const was = lines.get(key);
+    const conv = own(this.vault.data.convs, address);
+    const i = was && Array.isArray(conv) ? conv.lastIndexOf(was.line) : -1;
+    if (i >= 0) conv.splice(i, 1);
+    const n = was ? was.n + 1 : 1;
+    lines.set(key, { line: this.#system(address, text(n)), n });
   }
 
   // #erase deletes what this app holds, as a removed person's organization
@@ -1237,6 +1288,7 @@ export class Engine extends EventEmitter {
   }
 
   #canWrite(address) {
+    if (!this.joined) throw new Error('This app is joining again.');
     if (this.vault.data.removed) throw new Error(this.vault.data.removed.text);
     if (address === this.me.address) throw new Error('That is you.');
     if (this.#blocked(address)) throw new Error('You blocked this person. Unblock them to write.');
@@ -1248,7 +1300,7 @@ export class Engine extends EventEmitter {
     // confirmed with its DNS record.
     let domain = null;
     try { ({ domain } = parseAddress(address)); } catch { /* refused further on */ }
-    if (domain && domain !== this.me.domain && this.#notConfirmed(domain)) {
+    if (domain && domain !== this.me.domain && this.#notConfirmed(domain) && !this.#off(domain)) {
       throw new Error(`${this.#orgName(domain)}'s key is not confirmed by its DNS record yet, so nothing can be sent there now.`);
     }
   }
@@ -1414,7 +1466,13 @@ export class Engine extends EventEmitter {
       if (p.address === this.me.address || !pinned) continue;
       people.push({ address: p.address, name: p.name, domain });
     }
+    const before = new Set(d.people.map((p) => p.address));
     d.people = people;
+    // What waited for someone to be listed again goes now.
+    if (people.some((p) => !before.has(p.address) && d.outbox.some((i) => i.to === p.address))) {
+      this.#retryAt = 0;
+      this.#wake();
+    }
     // What this list still leaves out of it is asked about again.
     this.#unlisted.clear();
     // From now on, a device this person adds is told of here.
@@ -1656,7 +1714,7 @@ export class Engine extends EventEmitter {
       // What waits to go to a partner whose new key is not confirmed waits
       // on: a key confirmed later means it set up its server again, and
       // what was written before is not sent then.
-      if (this.#notConfirmed(domain)) throw new Unverified(`${this.#orgName(domain)}'s key is not confirmed yet. Your message waits until it is.`);
+      if (this.#notConfirmed(domain) && !this.#off(domain)) throw new Unverified(`${this.#orgName(domain)}'s key is not confirmed yet. Your message waits until it is.`);
       throw new Error('Your organization is not connected with ' + domain + '.');
     }
     const ids = this.#devices(address);
@@ -1713,6 +1771,21 @@ export class Engine extends EventEmitter {
 
   #self() { return Signal.ProtocolAddress.new(this.me.address, this.me.device); }
 
+  // #listedNow throws for a message to someone the list read last does not
+  // name, as a person between devices after New device: the devices this app
+  // still holds for them are gone, and a message to those would be lost and
+  // show as sent (F12). It waits until they are listed again. At a partner
+  // the list leaves out, our server says why no one there can be written to;
+  // and before any list was read, nothing is known.
+  #listedNow(item) {
+    const d = this.vault.data;
+    if (item.to === this.me.address || !COPIED.has(item.payload.kind) || !d.devicesKnown) return;
+    const { domain } = parseAddress(item.to);
+    if (!this.orgKey(domain) || this.#off(domain) || d.people.some((p) => p.address === item.to)) return;
+    const pin = own(d.pins, item.to);
+    throw new Unverified(`${pin && typeof pin.name === 'string' ? pin.name : item.to} is not on your list now. Your message waits until they are listed again.`);
+  }
+
   async #encryptFor(address, id, payload) {
     const ct = await Signal.signalEncrypt(pad(Buffer.from(JSON.stringify(payload))), Signal.ProtocolAddress.new(address, id), this.#self(), this.sessions,
       this.identity, new Date(this.clock()));
@@ -1734,6 +1807,7 @@ export class Engine extends EventEmitter {
   // It returns whether anything was sent: a payload for this person's other
   // devices goes nowhere while they have none.
   async #deliver(item, again = true) {
+    this.#listedNow(item);
     const envs = [];
     const asks = new URLSearchParams();
     const encrypt = async (who, address, payload) => {
@@ -1783,8 +1857,8 @@ export class Engine extends EventEmitter {
   // #sendPayload puts a payload in the outbox, saved before its first try,
   // so one the app was sending when it quit goes when it starts again, and
   // tries it once now.
-  async #sendPayload(to, payload, blobs) {
-    const item = { to, payload, blobs };
+  async #sendPayload(to, payload) {
+    const item = { to, payload };
     this.vault.data.outbox.push(item);
     await this.vault.save();
     return this.#first(item);
@@ -1795,8 +1869,23 @@ export class Engine extends EventEmitter {
   // the server or the recipient's organization cannot take it yet. Anything
   // else refuses this item alone: it leaves the outbox and the reason is
   // thrown.
+  //
+  // A message goes behind the older ones that wait for the same person: they
+  // are tried first, and while one waits, so does it (F13). A receipt says
+  // nothing that an order matters to, and goes by itself.
   async #first(item) {
     let went;
+    if (COPIED.has(item.payload.kind)) {
+      const { outbox } = this.vault.data;
+      const older = outbox.slice(0, outbox.indexOf(item)).filter((i) => i.to === item.to);
+      const waits = older.length ? await this.#pass(older) : '';
+      if (!this.vault.data.outbox.includes(item)) return 'failed';
+      if (waits) {
+        this.#retryWait = 0;
+        this.#tryLater(waits === 'all');
+        return 'waiting';
+      }
+    }
     try {
       went = await this.#deliver(item);
     } catch (e) {
@@ -1855,11 +1944,14 @@ export class Engine extends EventEmitter {
 
   // #settle records how a send ended. A refusal (such as an admin's choice
   // that this person may not write there) leaves the message as not sent,
-  // not as sending forever, and the window shows the reason.
+  // not as sending forever, and the window shows the reason. One a receipt
+  // showed arrived meanwhile stays so.
   async #settle(msg, sending) {
     try {
-      msg.status = await sending;
+      const status = await sending;
+      if (!arrived(msg)) msg.status = status;
     } catch (e) {
+      if (arrived(msg)) return;
       msg.status = 'failed';
       msg.reason = reasonOf(e);
       throw new NotSent(msg.reason, { cause: e });
@@ -1869,21 +1961,66 @@ export class Engine extends EventEmitter {
     }
   }
 
-  sendText(to, text) {
-    return this.serial(async () => {
-      this.#canWrite(to);
-      text = String(text || '').trim();
-      if (!text || text.length > 20000) throw new Error('Messages can be up to 20,000 characters.');
-      const msg = { id: newId(), dir: 'out', kind: 'text', text, at: this.clock(), received: this.#latest(), status: 'sending' };
-      this.#store(to, msg);
-      await this.#settle(msg, this.#sendPayload(to, { v: 1, kind: 'text', id: msg.id, text, at: msg.at }));
-      return msg.id;
-    });
+  // #saving holds the messages on their way into the vault for the first
+  // time, each with its save.
+  #saving = new Map();
+
+  // #post puts a message in its conversation and in the outbox, and saves
+  // both at once, outside the serial queue: the step in hand there may wait
+  // half a minute for an answer, and until then the message would be shown
+  // nowhere, and lost with the window closed (F5). Only its first try waits
+  // for its turn, unless a pass over the outbox came to it before.
+  //
+  // One this computer cannot save is taken back, and nothing was sent of it:
+  // no pass touches a message that is not saved yet.
+  async #post(to, msg, payload, blobs) {
+    const d = this.vault.data;
+    const item = { to, payload, blobs };
+    this.#store(to, msg);
+    d.outbox.push(item);
+    this.changed();
+    const saved = this.vault.save();
+    this.#saving.set(item, saved);
+    // In the queue from the start, so an app that quits waits for it.
+    const stops = this.#stops;
+    const turn = this.serial(() => saved.then(() => this.#turn(item, msg, stops), () => {}));
+    turn.catch(() => {});
+    try {
+      await saved;
+    } catch (e) {
+      d.outbox = d.outbox.filter((i) => i !== item);
+      if (Array.isArray(d.convs[to])) d.convs[to] = d.convs[to].filter((m) => m !== msg);
+      this.changed();
+      throw new Error(UNSAVED, { cause: e });
+    } finally {
+      this.#saving.delete(item);
+    }
+    await turn;
+    return msg.id;
   }
 
-  // sendFile seals a file and uploads it outside the serial queue, which may
-  // take minutes, so mail comes and goes meanwhile; then, in the queue, it
-  // checks again that this person can be written to and sends the message.
+  // #turn is the first try of a message #post saved. One that is no longer
+  // in the outbox was sent by a pass meanwhile, or refused then, or taken
+  // out, as when the person left. One that was in the queue as the app
+  // stopped, as stops shows, goes when it starts again.
+  async #turn(item, msg, stops) {
+    if (this.#stops !== stops) return;
+    const { outbox } = this.vault.data;
+    if (Array.isArray(outbox) && outbox.includes(item)) await this.#settle(msg, this.#first(item));
+    else if (msg.status === 'failed') throw new NotSent(msg.reason || NOT_SENT);
+  }
+
+  async sendText(to, text) {
+    this.#canWrite(to);
+    text = String(text || '').trim();
+    if (!text || text.length > 20000) throw new Error('Messages can be up to 20,000 characters.');
+    const msg = { id: newId(), dir: 'out', kind: 'text', text, at: this.clock(), received: this.#latest(), status: 'sending' };
+    return this.#post(to, msg, { v: 1, kind: 'text', id: msg.id, text, at: msg.at });
+  }
+
+  // sendFile seals a file and uploads it, which may take minutes, outside the
+  // serial queue, so mail comes and goes meanwhile; then it checks again that
+  // this person can be written to, and the message goes as a text does.
   async sendFile(to, { name, type, data }) {
     this.#canWrite(to);
     if (!Buffer.isBuffer(data) || data.length > MAX_FILE) throw new Error('Files can be up to 100 MB.');
@@ -1897,26 +2034,22 @@ export class Engine extends EventEmitter {
     const { id: blob } = await this.api('POST', '/api/v1/blobs?to=' + encodeURIComponent(to), { body: sealed, timeout: 10 * 60000 });
     if (typeof blob !== 'string' || !ID.test(blob)) throw new Error('Your server did not take the file.');
     const file = { blob, name: cutName(String(name), MAX_NAME), type: String(type || 'application/octet-stream').slice(0, 127), size: data.length, key: b64(key), iv: b64(iv), sha256 };
-    return this.serial(async () => {
-      // During the upload this app may have set its conversations aside to
-      // join again, or the person may have been blocked or left.
+    const id = newId();
+    this.#sending.add(id);
+    try {
+      // Whether a copy was kept is this app's own business; the payload
+      // below carries the file without it.
+      const local = await this.#keepSent(id, sealed);
+      // Meanwhile this app may have set its conversations aside to join
+      // again, or the person may have been blocked or left. A copy kept for
+      // nothing goes at the next look.
       if (this.vault.data !== d) throw new Error('This app is joining again.');
       this.#canWrite(to);
-      const id = newId();
-      let msg;
-      this.#sending.add(id);
-      try {
-        // Whether a copy was kept is this app's own business; the payload
-        // below carries the file without it.
-        const local = await this.#keepSent(id, sealed);
-        msg = { id, dir: 'out', kind: 'file', file: { ...file, local }, at: this.clock(), received: this.#latest(), status: 'sending' };
-        this.#store(to, msg);
-      } finally {
-        this.#sending.delete(id);
-      }
-      await this.#settle(msg, this.#sendPayload(to, { v: 1, kind: 'file', id: msg.id, file, at: msg.at }, [blob]));
-      return msg.id;
-    });
+      const msg = { id, dir: 'out', kind: 'file', file: { ...file, local }, at: this.clock(), received: this.#latest(), status: 'sending' };
+      return await this.#post(to, msg, { v: 1, kind: 'file', id: msg.id, file, at: msg.at }, [blob]);
+    } finally {
+      this.#sending.delete(id);
+    }
   }
 
   // #shownFile is what the window needs of a file: its clean name, and
@@ -2023,50 +2156,63 @@ export class Engine extends EventEmitter {
   async flushOutbox(live = () => true) {
     return this.serial(async () => {
       if (!live()) return;
-      // The outbox as it is now: reading the contacts again on the way may
-      // take items out of it, or put a new one in its place.
-      const box = () => this.vault.data.outbox;
-      if (!box().length || this.ticks() < this.#retryAt) return;
-      const waits = new Set();
-      for (const item of [...box()]) {
-        if (waits.has(item.to) || !box().includes(item)) continue;
-        try {
-          await this.#deliver(item);
-        } catch (e) {
-          // Taken out on the way, marked with its reason and saved.
-          if (e instanceof TakenOut) continue;
-          const waitAll = this.#waitAll(e);
-          if ((waitAll || waitable(e)) && this.#noteWhy(item.to, e)) this.changed();
-          if (waitAll) return this.#tryLater(true);
-          if (waitable(e)) {
-            waits.add(item.to);
-            continue;
-          }
-          // Refused: this item alone, and the rest go on.
-          this.#unqueue(item);
-          this.#markFailed(item, reasonOf(e));
-          this.log('not sent: ' + e.message);
-          await this.vault.save();
-          this.changed();
-          continue;
-        }
-        this.#unqueue(item);
-        this.#markSent(item);
-        await this.vault.save();
-        this.changed();
-      }
-      if (waits.size) this.#tryLater(false);
+      const { outbox } = this.vault.data;
+      if (!outbox.length || this.ticks() < this.#retryAt) return;
+      const waits = await this.#pass([...outbox]);
+      if (waits) this.#tryLater(waits === 'all');
       else this.#retryWait = 0;
     });
   }
 
+  // #pass tries items of the outbox once each, in the order given, as
+  // flushOutbox says. It returns 'all' when nothing can go to anyone now,
+  // 'some' when some of them wait, and '' when none does.
+  async #pass(items) {
+    // The outbox as it is now: reading the contacts again on the way may
+    // take items out of it, or put a new one in its place.
+    const box = () => this.vault.data.outbox;
+    const waits = new Set();
+    for (const item of items) {
+      // One not saved yet goes at its own turn.
+      if (waits.has(item.to) || !box().includes(item) || this.#saving.has(item)) continue;
+      try {
+        await this.#deliver(item);
+      } catch (e) {
+        // Taken out on the way, marked with its reason and saved.
+        if (e instanceof TakenOut) continue;
+        const waitAll = this.#waitAll(e);
+        if ((waitAll || waitable(e)) && this.#noteWhy(item.to, e)) this.changed();
+        if (waitAll) return 'all';
+        if (waitable(e)) {
+          waits.add(item.to);
+          continue;
+        }
+        // Refused: this item alone, and the rest go on.
+        this.#unqueue(item);
+        this.#markFailed(item, reasonOf(e));
+        this.log('not sent: ' + e.message);
+        await this.vault.save();
+        this.changed();
+        continue;
+      }
+      this.#unqueue(item);
+      this.#markSent(item);
+      await this.vault.save();
+      this.changed();
+    }
+    return waits.size ? 'some' : '';
+  }
+
   #markSent(item) {
     const m = (this.vault.data.convs[item.to] || []).find((x) => x.id === item.payload.id);
-    if (m && m.status !== 'delivered' && m.status !== 'read') m.status = 'sent';
+    if (m && !arrived(m)) m.status = 'sent';
   }
+  // #markFailed shows a message as not sent. One a receipt showed arrived
+  // stays so: the answer to its sending was lost on the way back, and the
+  // server refused a second try, as a file it freed once it went (C26).
   #markFailed(item, reason) {
     const m = (this.vault.data.convs[item.to] || []).find((x) => x.id === item.payload.id);
-    if (!m) return;
+    if (!m || arrived(m)) return;
     m.status = 'failed';
     if (reason) m.reason = reason;
   }
@@ -2125,24 +2271,28 @@ export class Engine extends EventEmitter {
 
   // ── Receiving ──
 
-  // #open opens one message. A device not known yet, or a certificate not
-  // signed by the key this app holds, as when the sender's organization set
-  // up its server again, is looked up in the directory first, which also
-  // drops any device the person no longer has: once a batch for each
-  // organization, as tried records, and not for a message that waited
-  // (tried null), as the list was just read. A sender this app cannot check
-  // now, as the list could not be read or their organization's key is not
-  // confirmed, makes the message wait (Unchecked).
-  async #open(env, tried) {
+  // #lookUp reads the directory again for a message from a device not known
+  // yet, or with a certificate not signed by the key this app holds, as when
+  // the sender's organization set up its server again; that also drops any
+  // device the person no longer has. It does so once a batch for each
+  // organization, as tried records, and reports whether the list was read if
+  // it had to be.
+  async #lookUp(env, tried) {
     const { domain } = parseAddress(env.from);
     const pin = own(this.vault.data.pins, env.from);
     const pinned = own(pin && pin.devices, env.fromDevice) || own(pin && pin.gone, env.fromDevice);
     const key = this.orgKey(domain);
-    let read = true;
-    if (tried && (!key || !pinned || !checkCert(env.fromCert, key, domain))) {
-      if (!tried.has(domain)) tried.set(domain, await this.#syncNow(true).then(() => true, () => false));
-      read = tried.get(domain);
-    }
+    if (key && pinned && checkCert(env.fromCert, key, domain)) return true;
+    if (!tried.has(domain)) tried.set(domain, await this.#syncNow(true).then(() => true, () => false));
+    return tried.get(domain);
+  }
+
+  // #open opens one message. read is false when the list had to be read for
+  // it and could not be. A sender this app cannot check now, for that or as
+  // their organization's key is not confirmed, makes the message wait
+  // (Unchecked).
+  async #open(env, read) {
+    const { domain } = parseAddress(env.from);
     if (!env.fromCert || env.fromCert.address !== env.from || env.fromCert.device !== env.fromDevice || !this.#accept(env.fromCert)) {
       if (!read || (!this.orgKey(domain) && this.#notConfirmed(domain))) throw new Unchecked();
       throw new Error('sender not verified');
@@ -2193,7 +2343,7 @@ export class Engine extends EventEmitter {
 
   async #receive(envs) {
     this.#countKept();
-    const receipts = {};
+    const receipts = [];
     const when = { arrived: this.clock(), received: this.#latest() };
     const tried = new Map();
     for (const env of envs) {
@@ -2201,24 +2351,46 @@ export class Engine extends EventEmitter {
       // the order it came; so does one whose sender cannot be checked now.
       if (this.#waitingFrom(env.from) || await this.#take(env, when, receipts, tried) === 'wait') this.#wait(env, when);
     }
-    const queued = this.#queueReceipts(receipts, when.arrived);
     // State first, then acknowledge: a crash in between means the server sends
     // the message again and libsignal reports it as a duplicate. What waits
     // to be checked is in the vault by then.
     await this.vault.save();
     await this.api('POST', '/api/v1/inbox/ack', { body: { ids: envs.map((e) => e.id) } });
     this.changed();
-    for (const item of queued) await this.#first(item).catch((e) => this.log('receipt not sent: ' + e.message));
+    await this.#sendReceipts(receipts);
   }
 
   // #take opens one message and keeps what it says, with a receipt for what
   // it kept. It reports 'wait' for one whose sender cannot be checked now;
   // any other that does not open is dropped, with a line in the conversation.
-  // A sender this app did not know, with no pin and no conversation, is kept
-  // only once something they sent is, or the list names them: otherwise the
-  // pin and the session the message made go, and no line is left, or a
-  // partner could make up senders without end, each staying for good (S31).
-  async #take(env, when, receipts, tried) {
+  // tried is null for a message that waited: the list was just read.
+  //
+  // The keys a message moves on, what it says and its receipt go into the
+  // vault together, with done, what else the caller has to change with them.
+  // Another save may come at any moment, as of a message being written: one
+  // that saw the keys alone would lose the message for good if the app
+  // stopped then, as it does not open a second time.
+  async #take(env, when, receipts, tried, done = () => {}) {
+    // What is odd about it is said as it is opened.
+    const read = !tried || await this.#lookUp(env, tried).catch(() => true);
+    return this.#together(async () => {
+      const r = await this.#takeNow(env, when, receipts, read);
+      if (r !== 'wait') done();
+      return r;
+    });
+  }
+
+  // #together runs f with no save of the vault among its steps.
+  #together(f) {
+    return typeof this.vault.together === 'function' ? this.vault.together(f) : f();
+  }
+
+  // #takeNow is #take once the list was read, if it had to be. A sender this
+  // app did not know, with no pin and no conversation, is kept only once
+  // something they sent is, or the list names them: otherwise the pin and
+  // the session the message made go, and no line is left, or a partner could
+  // make up senders without end, each staying for good (S31).
+  async #takeNow(env, when, receipts, read) {
     const d = this.vault.data;
     const talked = () => Array.isArray(own(d.convs, env.from)) && d.convs[env.from].length > 0;
     const listed = () => d.people.some((p) => p.address === env.from);
@@ -2226,7 +2398,7 @@ export class Engine extends EventEmitter {
     const session = `${env.from}.${env.fromDevice}`;
     const hadSession = Object.hasOwn(d.signal.sessions, session);
     try {
-      return await this.#takeOne(env, when, receipts, tried, () => known || listed());
+      return await this.#takeOne(env, when, receipts, read, () => known || listed());
     } finally {
       if (!known && !talked() && !listed()) {
         delete d.pins[env.from];
@@ -2235,11 +2407,11 @@ export class Engine extends EventEmitter {
     }
   }
 
-  // #takeOne is #take for one message; known says whether its sender is
-  // known by now, so a line may say what became of it.
-  async #takeOne(env, when, receipts, tried, known) {
+  // #takeOne opens and keeps a message for #takeNow; known says whether its
+  // sender is known by now, so a line may say what became of it.
+  async #takeOne(env, when, receipts, read, known) {
     try {
-      const p = await this.#open(env, tried);
+      const p = await this.#open(env, read);
       if (p.v !== 1 || typeof p.id !== 'string' || !ID.test(p.id)) throw new Error('unknown payload');
       if (env.from === this.me.address) {
         this.#fromOwn(p, env);
@@ -2253,11 +2425,11 @@ export class Engine extends EventEmitter {
       const file = p.kind === 'file' ? this.#fileOf(p.file) : null;
       if (p.kind === 'text' && typeof p.text === 'string') {
         if (this.#keep(env.from, env.from, { id: p.id, dir: 'in', kind: 'text', text: cleanText(p.text), at, received, ...this.#fromGone(env) }, known())) {
-          (receipts[env.from] ||= []).push(p.id);
+          this.#queueReceipt(receipts, env.from, p.id);
         }
       } else if (file && Array.isArray(env.blobs) && env.blobs.includes(file.blob)) {
         if (this.#keep(env.from, env.from, { id: p.id, dir: 'in', kind: 'file', file, at, received, ...this.#fromGone(env) }, known())) {
-          (receipts[env.from] ||= []).push(p.id);
+          this.#queueReceipt(receipts, env.from, p.id);
         }
       } else if (p.kind === 'receipt' || p.kind === 'read') {
         applyReceipt(own(this.vault.data.convs, env.from), p.kind === 'read' ? 'read' : 'delivered', p.ids, p.at, when.arrived);
@@ -2268,7 +2440,12 @@ export class Engine extends EventEmitter {
       if (e instanceof Unchecked) return 'wait';
       if (e && e.code === Signal.ErrorCode.DuplicatedMessage) return;
       this.log(`a message from ${env.from} could not be opened: ${e.message}`);
-      if (known()) this.#dropLine(env.from, e instanceof TooLate ? e.message : 'A message could not be opened and was dropped.');
+      if (!known()) return;
+      if (e instanceof TooLate) {
+        this.#dropLine(env.from, 'late', (n) => (n > 1 ? `${n} messages came today from devices that ${env.fromCert.name} no longer has. They were refused.` : e.message));
+      } else {
+        this.#dropLine(env.from, 'unopened', (n) => (n > 1 ? `${n} messages could not be opened today and were dropped.` : 'A message could not be opened and was dropped.'));
+      }
     }
   }
 
@@ -2280,7 +2457,19 @@ export class Engine extends EventEmitter {
   // conversation says so once a day. The day's counts are kept in memory: a
   // restart begins the day again, and KEPT_MOST holds all the same.
 
-  #intake = { day: '', from: new Map(), told: new Set() };
+  // #intake is one day's counts: from is what each sender and organization
+  // sent, told what was said of them, lines the line of each kind in each
+  // conversation, and dropped how many conversations of each organization's
+  // people got a line for what was dropped.
+  #intake = { day: '' };
+
+  // #today gives the counts of the day it is, by UTC, begun anew with it.
+  #today() {
+    const day = new Date(this.#latest()).toISOString().slice(0, 10);
+    if (this.#intake.day !== day) this.#intake = { day, from: new Map(), told: new Set(), lines: new Map(), dropped: new Map() };
+    return this.#intake;
+  }
+
   #kept = 0;
   #full = false;
 
@@ -2300,53 +2489,71 @@ export class Engine extends EventEmitter {
   // this person's devices.
   #keep(sender, address, msg, line) {
     const size = sizeOf(msg);
-    const today = new Date(this.#latest()).toISOString().slice(0, 10);
-    if (this.#intake.day !== today) this.#intake = { day: today, from: new Map(), told: new Set() };
+    const { from, told } = this.#today();
     const { domain } = parseAddress(sender);
-    const one = this.#intake.from.get(sender) || { count: 0, bytes: 0 };
-    const all = this.#intake.from.get('@' + domain) || { count: 0, bytes: 0 };
+    const one = from.get(sender) || { count: 0, bytes: 0 };
+    const all = from.get('@' + domain) || { count: 0, bytes: 0 };
     const over = (c, most) => c.count >= most.count || c.bytes + size > most.bytes;
     const why = this.#kept + size > KEPT_MOST ? 'full' : over(one, SENDER_DAY) ? 'sender' : over(all, DOMAIN_DAY) ? 'domain' : null;
     if (why) {
       if (why === 'full' && !this.#full) { this.#full = true; this.changed(); }
-      if (this.#intake.told.has(`${why} ${address}`)) return false;
-      this.#intake.told.add(`${why} ${address}`);
+      if (told.has(`${why} ${address}`)) return false;
+      told.add(`${why} ${address}`);
       this.log(`messages from ${sender} are not kept today: ${why === 'full' ? 'this computer keeps no more' : `too many from ${why === 'sender' ? 'one person' : domain}`}`);
       if (!line) return false;
-      this.#dropLine(address, why === 'full' ? 'This computer holds as many messages as it can keep, so this one and those after it were not kept.'
+      this.#dropLine(address, why, () => (why === 'full' ? 'This computer holds as many messages as it can keep, so this one and those after it were not kept.'
         : why === 'sender' ? 'More messages came from this person today than this computer keeps from one person in a day, so the rest of today\'s were not kept.'
-        : `More messages came from ${domain} today than this computer keeps from one organization in a day, so the rest of today's from there were not kept.`);
+        : `More messages came from ${domain} today than this computer keeps from one organization in a day, so the rest of today's from there were not kept.`));
       return false;
     }
     if (!this.#store(address, msg)) return false;
-    this.#intake.from.set(sender, { count: one.count + 1, bytes: one.bytes + size });
-    this.#intake.from.set('@' + domain, { count: all.count + 1, bytes: all.bytes + size });
+    from.set(sender, { count: one.count + 1, bytes: one.bytes + size });
+    from.set('@' + domain, { count: all.count + 1, bytes: all.bytes + size });
     this.#kept += size;
     return true;
   }
 
   // #dropLine says in a conversation that a message from address was
-  // dropped. Someone blocked leaves no line there (S32).
-  #dropLine(address, text) {
-    if (address !== this.me.address && /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(address || '') && !this.#blocked(address)) this.#system(address, text);
+  // dropped, as #line does: one line of a kind a day, in at most LINES_DAY
+  // conversations with one organization's people. Someone blocked leaves no
+  // line there (S32).
+  #dropLine(address, kind, text) {
+    if (address === this.me.address || !/^[a-z0-9._-]+@[a-z0-9.-]+$/.test(address || '') || this.#blocked(address)) return;
+    const { lines, dropped } = this.#today();
+    if (!lines.has(`${address} ${kind}`)) {
+      const domain = address.slice(address.indexOf('@') + 1);
+      const n = (dropped.get(domain) || 0) + 1;
+      dropped.set(domain, n);
+      if (n === LINES_DAY + 1) this.log(`messages from ${domain} are dropped in too many conversations today: no more lines say so`);
+      if (n > LINES_DAY) return;
+    }
+    this.#line(address, kind, text);
   }
 
-  // #queueReceipts puts a receipt for what was kept in the outbox, from the
-  // same save as the messages, so a lost acknowledgement loses none: the
-  // batch that comes again is all duplicates, which get none. It returns
-  // them, to send after the save.
-  #queueReceipts(receipts, at) {
-    const queued = [];
-    for (const [to, ids] of Object.entries(receipts)) {
-      // Blocked by another of this person's devices in the same batch.
-      if (this.#left(to) || this.#blocked(to)) continue;
-      for (const batch of batches(ids)) {
-        const item = { to, payload: { v: 1, kind: 'receipt', id: newId(), ids: batch, at } };
-        this.vault.data.outbox.push(item);
-        queued.push(item);
-      }
+  // #queueReceipt puts a receipt for a message just kept in the outbox, with
+  // those for others of the same batch, which receipts holds. It goes into
+  // the vault with the message, so a lost acknowledgement loses none: the
+  // batch that comes again is all duplicates, which get none. One for someone
+  // blocked later in the batch leaves the outbox with what else waits for
+  // them. Someone who left gets none.
+  #queueReceipt(receipts, to, id) {
+    if (this.#left(to)) return;
+    const box = this.vault.data.outbox;
+    let item = receipts.findLast((r) => r.to === to);
+    if (!item || item.payload.ids.length >= MAX_IDS || !box.includes(item)) {
+      item = { to, payload: { v: 1, kind: 'receipt', id: newId(), ids: [], at: this.clock() } };
+      box.push(item);
+      receipts.push(item);
     }
-    return queued;
+    item.payload.ids.push(id);
+  }
+
+  // #sendReceipts tries the receipts of a batch once it is saved, those that
+  // are still to go.
+  async #sendReceipts(receipts) {
+    for (const item of receipts) {
+      if (this.vault.data.outbox.includes(item)) await this.#first(item).catch((e) => this.log('receipt not sent: ' + e.message));
+    }
   }
 
   // ── Messages that wait to be checked ──
@@ -2375,7 +2582,8 @@ export class Engine extends EventEmitter {
     const size = JSON.stringify(kept).length;
     if (d.waiting.length >= WAITING_MOST || d.waiting.reduce((n, w) => n + (w && w.size > 0 ? w.size : 0), size) > WAITING_BYTES) {
       this.log(`a message from ${env.from} was dropped: too many wait for their senders to be checked`);
-      this.#dropLine(env.from, 'A message could not be checked, as too many others wait to be, and was dropped.');
+      this.#dropLine(env.from, 'unchecked', (n) => (n > 1 ? `${n} messages could not be checked today, as too many others wait to be, and were dropped.`
+        : 'A message could not be checked, as too many others wait to be, and was dropped.'));
       return;
     }
     d.waiting.push({ env: kept, size, arrived: when.arrived, received: when.received });
@@ -2384,29 +2592,32 @@ export class Engine extends EventEmitter {
   // #openWaiting opens, in the order they came, the messages that wait to be
   // checked, once the list was read; those whose sender still cannot be
   // checked wait on, all from the same organization alike. What waited
-  // WAITING_DAYS is dropped with a line.
+  // WAITING_DAYS by both clocks is dropped with a line: one that jumps drops
+  // none (F16). Each leaves the list in the change that opens it, so a save
+  // on the way loses none.
   async #openWaiting() {
     const d = this.vault.data;
     if (!Array.isArray(d.waiting) || !d.waiting.length) return;
-    const list = d.waiting;
-    d.waiting = [];
     this.#countKept();
-    const receipts = {};
-    const now = this.#latest();
-    for (const w of list) {
-      if (!w || !w.env || typeof w.env !== 'object') continue;
-      if (!(now - w.received <= WAITING_DAYS)) {
+    const receipts = [];
+    const now = this.#earliest();
+    for (const w of [...d.waiting]) {
+      const done = () => { d.waiting = d.waiting.filter((x) => x !== w); };
+      if (!w || !w.env || typeof w.env !== 'object') {
+        done();
+      } else if (!(now - w.received <= WAITING_DAYS)) {
         this.log(`a message from ${w.env.from} was dropped: its sender could not be checked for 30 days`);
-        this.#dropLine(w.env.from, 'A message waited 30 days for its sender to be checked, and was dropped.');
-      } else if (await this.#take(w.env, w, receipts, null) === 'wait') {
-        d.waiting.push(w);
+        this.#dropLine(w.env.from, 'waited', (n) => (n > 1 ? `${n} messages waited 30 days for their sender to be checked, and were dropped.`
+          : 'A message waited 30 days for its sender to be checked, and was dropped.'));
+        done();
+      } else {
+        await this.#take(w.env, w, receipts, null, done);
       }
     }
     if (!d.waiting.length) delete d.waiting;
-    const queued = this.#queueReceipts(receipts, this.clock());
     await this.vault.save();
     this.changed();
-    for (const item of queued) await this.#first(item).catch((e) => this.log('receipt not sent: ' + e.message));
+    await this.#sendReceipts(receipts);
   }
 
   // pollOnce fetches and opens waiting messages; wait makes it a long poll,
@@ -2772,13 +2983,17 @@ export class Engine extends EventEmitter {
   static RETRY_MOST = 5 * 60000;
   static RETRY_WAKE = 10000;
 
+  // #stops counts how often stop had waited for what was to end.
+  #stops = 0;
+
   // stop ends the loop, and a start on its way. The step in hand, and what
   // is being sent now, may end first, for at most STOP_WAIT; nothing more
   // starts, so nothing is asked of the server after it. The long poll ends at
-  // once. What the wait cuts off stays in the outbox.
+  // once. What the wait cuts off stays in the outbox. A message on its way
+  // into the vault gets there first, however long the disk takes.
   async stop() {
     this.running = false;
-    this.#round++;
+    const round = ++this.#round;
     if (this.#waiting) this.#waiting.end();
     if (this.#cancel) this.#cancel.abort();
     clearTimeout(this.#waker);
@@ -2787,6 +3002,9 @@ export class Engine extends EventEmitter {
     let timer;
     await Promise.race([Promise.allSettled([this.queue, this.loop]), new Promise((r) => { timer = setTimeout(r, Engine.STOP_WAIT); timer.unref?.(); })]);
     clearTimeout(timer);
+    // Unless it was started again meanwhile.
+    if (this.#round === round) this.#stops++;
+    await Promise.allSettled([...this.#saving.values()]);
   }
 
   // ── Adding and removing devices ──
@@ -3065,8 +3283,9 @@ export class Engine extends EventEmitter {
         const domain = domainOf(address);
         const o = domain !== this.me.domain && own(d.orgs, domain);
         // A partner held with its old key says why: DNS did not answer, or
-        // its record does not give the new key (S42).
-        const why = o && o.blocked ? { unconfirmed: o.unconfirmed === 'down' ? 'down' : 'record' } : o && o.off ? { awayOrg: true } : {};
+        // its record does not give the new key (S42). One the list leaves out
+        // is not connected, whatever its key was before (F14).
+        const why = o && o.off ? { awayOrg: true } : o && o.blocked ? { unconfirmed: o.unconfirmed === 'down' ? 'down' : 'record' } : {};
         return { address, name: named(address) ? d.pins[address].name : address, domain, away: true, ...why };
       });
     const people = [...d.people, ...gone, ...away].map((p) => {

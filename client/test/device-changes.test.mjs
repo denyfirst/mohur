@@ -173,15 +173,20 @@ test('what a removed device sent says where it came from, and 31 days after it w
   assert.equal(s.A.texts(nigar).at(-1), 'in: Still here.');
 });
 
+// S43 and F6: told of each time, in one line a day.
 test('a removed device that comes back is told of each time, and gets messages again', async () => {
   const s = world();
   await removed(s);
   await s.A.e.pollOnce();
-  for (const times of [1, 2]) {
+  const said = [];
+  for (const back of [BACK, BACK.replace(' is back. ', ' is back (2 times today). '), BACK.replace(' is back. ', ' is back (3 times today). ')]) {
     s.listed[nigar] = [1, 2];
+    await s.N1.e.sendText(aylin, 'Meanwhile.');
+    await s.A.e.pollOnce();
     await s.A.e.syncContacts();
     await s.A.e.syncContacts();
-    assert.equal(s.A.texts(nigar).filter((t) => t === BACK).length, times);
+    said.push('in: Meanwhile.');
+    assert.deepEqual(s.A.texts(nigar).slice(-1 - said.length), [...said, back]);
     assert.deepEqual(s.A.pins(nigar), [1, 2]);
     s.listed[nigar] = [1];
     await s.A.e.syncContacts();

@@ -178,11 +178,11 @@ be read, trying again after 15 seconds.
 A message whose sender the app cannot check now, as their organization's
 key is not confirmed or the list could not be read, is acknowledged, so it
 holds up no other mail on the server, and waits in the vault as it came: at
-most 500 such messages, of 4 MiB in all, for 30 days. Each list read opens
-them in the order they came. One whose sender still cannot be checked waits
-on, with any later from the same sender behind it; one that the list shows
-is not from whom it says is dropped with a line in the conversation, as is
-one past those bounds.
+most 500 such messages, of 4 MiB in all, for 30 days by both clocks (see A
+clock that is wrong). Each list read opens them in the order they came. One
+whose sender still cannot be checked waits on, with any later from the same
+sender behind it; one that the list shows is not from whom it says is dropped
+with a line in the conversation, as is one past those bounds.
 
 The app marks, in its encrypted vault, each message the person has seen, and
 shows the rest as unread, in the list and in the window title. What is unread
@@ -199,7 +199,8 @@ its server leaves out of the list is not connected with this organization, or
 does not let this person write to it; anyone else is not on the list now. They
 are named as last confirmed, or by their address once nothing confirms it, as
 after their organization set up its server again. A conversation of notices
-alone is not listed.
+alone is not listed, and goes once the person is on the list no more, unless
+they left, are blocked or are at a partner whose key is not confirmed.
 
 The app lists people by domain, never by name, as a partner may call itself
 anything, this organization's name too. Colleagues, whose addresses are at
@@ -305,7 +306,8 @@ before it passes over; an app that sends none is told to update.
 The last device stays: that takes New device, which removes them all and
 makes a new invite in the same change. Until the person joins again,
 colleagues and partners keep their conversations with them, to read, and
-nothing can be sent. A removed device is signed out at once. Its waiting mail
+nothing can be sent. A message that waited in an app then waits on, and goes
+to the new device once the person is on the list again. A removed device is signed out at once. Its waiting mail
 and an unused code it showed are dropped, and its number is never given
 again. Apps here and partners are told to read the directory again, and stop
 encrypting to it. Mail on its way to the person meanwhile, such as what waited
@@ -441,7 +443,8 @@ while it lasts.
   broke into it, could: give a stolen device back for an hour and take it
   away again. The conversation says each time: "A device that was removed
   from Aylin's account is back. It was confirmed by alpha.denyfirst.dev.
-  This is not usual: ask Aylin about it by phone or in person." On one's own
+  This is not usual: ask Aylin about it by phone or in person." More than
+  once a day, the line says how many times. On one's own
   account the notice names the computer and says to remove it and tell the
   admin, also on the device that once approved it.
 - **Adding a computer.** The device that shows the code keeps it in memory
@@ -557,7 +560,8 @@ pass counts as it passes, and a longer stretch, when it was closed or the
 clock jumped, counts as one day at once and in full after seven more days it
 has seen. So it then deletes somewhat late, never early. A time later than
 both clocks, written while one of them was ahead, is taken back to now, so
-nothing stays for it. What a removed app hides for some days (see A person's
+nothing stays for it. A message that waits for its sender to be checked goes
+by the same two clocks. What a removed app hides for some days (see A person's
 devices) is the exception: it goes once either clock says the days are over,
 since deleting it is what the organization chose. Nothing else follows the
 server's clock: when a message says it was written, and how long keys are
@@ -674,10 +678,12 @@ copied it, and a saved file stays where it was saved.
   again, or when a message goes to the same person or the same partner. What
   goes to anyone else leaves the wait as it is, and so does a receipt that
   cannot go. A message that waits keeps later ones for the same person behind
-  it, in order, but holds up no one else's: one for a person with no device
-  whose keys check out now waits for that person alone, and one refused for
-  any other reason (a partner no longer trusted, a refusal from the server)
-  is shown as not sent, with the reason under it, while the rest go on.
+  it, in order, also one written since, which goes only once the older ones
+  went, but holds up no one else's: one for a person with no device whose keys
+  check out now, or who is not on the list now, waits for that person alone,
+  and one refused for any other reason (a partner no longer trusted or no
+  longer connected, a refusal from the server) is shown as not sent, with the
+  reason under it, while the rest go on. A receipt waits behind no message.
   Nothing is refused while the app's own server cannot be reached or takes
   this app no more for now (too old, not known, removed): everything waits.
   The outbox has no end of its own: a message there shows as waiting to send
@@ -687,19 +693,29 @@ copied it, and a saved file stays where it was saved.
   it; it is not saved. Mail a server holds for a partner, by contrast, is
   shown as sent and is deleted after 30 days if the partner has not taken it;
   the Partners page says since when it waits, and when it is only files.
+- A message is shown in its conversation and saved, with its place in the
+  outbox, the moment the person sends it, and a file once it is uploaded. The
+  app does one step at a time with its server, and one can take half a minute
+  when the network stalls: only the message's first try waits for that, so
+  nothing typed is lost if the window is closed meanwhile. One the computer
+  cannot save, as with a full disk, is not sent and comes back to where it was
+  typed, and the window says why.
 - A message, and each receipt, goes into the outbox, saved, before its first
   try, and leaves it once sent, so a try the app quits during goes at the
   next start; as it quits, the app waits up to three seconds for what it is
-  sending and for the step of its round in hand, ends the wait for new mail
-  at once, and begins nothing more, so a stopped app asks its server nothing
-  after it stopped. A message from an older app that was still being sent is shown
+  sending and for the step of its round in hand, and for what was just typed
+  until it is saved, ends the wait for new mail at once, and begins nothing
+  more, so a stopped app asks its server nothing after it stopped. A message from an older app that was still being sent is shown
   as not sent. Each item leaves the outbox as it is at that moment, so
   reading the contacts again during a pass, which may take out messages to
   someone who left or older than the organization keeps, sends nothing twice
   and nothing taken out. Receipts go into the outbox in the same save as the
   messages they answer, before the batch is acknowledged, so a connection
   lost at the acknowledgement loses none; the batch that comes again is all
-  duplicates, which get none.
+  duplicates, which get none. The keys a message moves on as it opens, what it
+  says and its receipt reach the disk together: a save in between, as of a
+  message being typed, waits for all three. A message opens only once, so a
+  stop after a save that held the keys alone would lose it.
 - The recipient's app decrypts, then returns an encrypted delivery receipt the
   same way. When the person sees the conversation in a window that has focus,
   their app returns a read receipt for the messages that arrived since they
@@ -711,8 +727,10 @@ copied it, and a saved file stays where it was saved.
   what it saw itself. Read is never earlier than delivered, the first time
   given stays, and no receipt moves a message back. A message shown as not
   sent takes a receipt too: the answer to its sending can be lost on the way
-  back after the message went, and the receipt shows it arrived. Apps from before read receipts send delivery receipts with
-  no time, which counts as the moment they arrive, and ignore read receipts.
+  back after the message went, and the receipt shows it arrived. One a receipt
+  showed arrived is not shown as not sent later, when the server refuses a
+  second try. Apps from before read receipts send delivery receipts with no
+  time, which counts as the moment they arrive, and ignore read receipts.
 - When a message was written is its sender's word, and is believed only from
   the first day of 2026, before which there was no Mohur, to the moment the
   message came: an earlier time is taken as that day, a later one, or none,
@@ -724,6 +742,11 @@ copied it, and a saved file stays where it was saved.
   and line ends, and no lone surrogates, so a message takes in the vault no
   more than twice what it says. A message that does not read is dropped with
   a line, and the log says only that: nothing it holds is logged.
+- A conversation holds one line a day, by UTC, for each reason messages in it
+  were dropped, which says how many: "7 messages could not be opened today and
+  were dropped." It moves to the end each time. Such lines appear in at most
+  200 conversations a day with one organization's people; past that only the
+  log says it. So messages that do not open fill no vault, however many come.
 - A sender the app does not know, with no pin, no conversation and no place
   in the list, is kept only once something they sent is. Otherwise the pin
   and the session their message made go and no line is left, or a partner's

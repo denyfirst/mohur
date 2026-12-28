@@ -331,23 +331,37 @@
   when it is read, on the person's other computer too, and what 0.2.0 counted
   as read stays read; a sender's time is believed only from 2026 to when the
   message came (future, past and malformed times, from one's own computers
-  too); no wait grows as the clock goes back; and keys dated ahead are
-  replaced at once.
+  too); no wait grows as the clock goes back; a message that waits for its
+  sender to be checked is dropped once both clocks say its 30 days are over;
+  and keys dated ahead are replaced at once.
   Receipts without servers: a time is believed only between sending and
   arrival (future, past and malformed times), read never before delivered,
   the first time stays, nothing moves back, only one's own sent messages that
   are named change, at most 500 ids count, reading is told once and in
   batches, and never to someone blocked or gone or by a removed app.
-  The outbox without servers: a message saved there before its first try goes
-  after a restart, one cut off by an older app is shown as not sent, quitting
-  waits for a send that is ending, and for the step of the round in hand,
-  whichever step that is, then begins nothing more and ends the wait for new
-  mail at once (as does a quit while the app starts), keys that do not check
+  The outbox without servers: a message is shown and saved the moment it is
+  sent, however long the app waits for an answer to something else, and three
+  typed while the network stalls go in order, once each, when the app starts
+  again; one the computer cannot save is taken back and goes nowhere, whatever
+  is sent meanwhile; one written while older ones wait for the same person
+  goes behind them, and a receipt behind none; one a receipt showed arrived
+  is not marked not sent by a refused second try. A message saved there before
+  its first try goes after a restart, one cut off by an older app is shown as
+  not sent, quitting waits for a send that is ending, for what was just typed
+  to be saved, and for the step of the round in hand, whichever step that is,
+  then begins nothing more and ends the wait for new mail at once (as does a
+  quit while the app starts), keys that do not check
   out keep only that person's messages waiting, a partner no longer trusted
   and a refusal at the first try say why, nothing is refused while the server
   cannot be reached, is too old for this app or does not know it, and a
   contacts read during a pass that removes someone who left and what is older
   than the organization keeps sends nothing twice and nothing taken out.
+  A message to someone between devices waits, says why, and goes to the new
+  device alone; one that waited for a partner's new key is marked not sent
+  once the partner is removed. With a vault on disk: a copy of the file taken
+  each time the app stores a session, while messages open or ones that waited
+  do, is opened as after a stop at that moment, and no message or receipt is
+  missing.
   A partner that set up its server again, without servers, with two apps
   that have real keys: its people are listed again with their new devices
   and the conversation goes on both ways, with one notice; a message from the
@@ -399,7 +413,11 @@
   something they sent is, not for a receipt or a message that does not read,
   and stays once the list names them; a message that does not read, as JSON
   or as a message, with an id of 190,000 characters or one not of the app's
-  form, is dropped with a line and logged as that alone; a file whose blob,
+  form, is dropped with a line and logged as that alone; 400 messages that do
+  not open leave one line that says so, moved to the end by the next one, and
+  another the day after; 230 people of one organization leave such lines in
+  200 conversations, which go once the list names them no more, but not where
+  something was written or for someone blocked; a file whose blob,
   key, iv, hash or size does not read as one is dropped; text loses control
   characters but tab and line ends, and lone surrogates, in a copy from
   another computer too; one sender has 1,000 messages or 4 MiB kept a day and
@@ -659,8 +677,8 @@
   adds, drops and brings back, notices, link codes and the number, and odd
   answers; a message the server says left out a device goes again to it too,
   one the app does not take stops no message, and devices that keep changing
-  make it wait; a removed device that comes back is told of each time, its
-  messages say where they came from, and 31 days after it went none is
+  make it wait; a removed device that comes back is told of each time, in one
+  line a day, its messages say where they came from, and 31 days after it went none is
   taken. On two running servers, one person on four computers: adding
   with matching numbers, every device getting each message with copies,
   receipts and a file, reads and blocks passed on (a block only to one's own

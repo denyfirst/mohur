@@ -274,6 +274,55 @@ test('what a clock ahead wrote is dated back once it is right, so it stays no lo
   assert.deepEqual(stamps()[0], [NOW, NOW]);
 });
 
+// F16: what waits for its sender to be checked went by the later clock, so
+// one that jumped ahead dropped it an hour after it came.
+test('a message that waits to be checked is dropped once both clocks say its 30 days are over, not one', async () => {
+  const kamran = 'kamran@beta.example';
+  const s = world(NOW);
+  s.date = NOW;
+  // Beta is held, as its DNS record does not give its new key.
+  const base = s.A.e.net.request;
+  s.A.e.net.request = async (method, url, opts) => {
+    const r = await base(method, url, opts);
+    return new URL(url).pathname === '/api/v1/contacts' ? { ...r, orgs: [...r.orgs, { domain: 'beta.example', name: 'Beta LLC', key: 'new' }] } : r;
+  };
+  s.A.e.net.txt = async () => { throw new Error('no answer'); };
+  const d = s.A.e.vault.data;
+  d.orgs['beta.example'] = { name: 'Beta LLC', key: 'old', blocked: false };
+  d.pins[kamran] = { name: 'Kamran', devices: { 1: { identityKey: 'k', issued: 1 } }, gone: {} };
+  await s.A.e.syncContacts();
+  assert.equal(d.orgs['beta.example'].blocked, true);
+  const come = () => s.box[`${aylin}.1`].push({ id: crypto.randomUUID(), from: kamran, fromDevice: 1, fromCert: null, type: 2, body: 'AA' });
+  come();
+  await s.A.e.pollOnce();
+  assert.equal(d.waiting.length, 1);
+
+  // The computer's clock 31 days ahead, and then the server's.
+  s.A.now = NOW + 31 * DAY;
+  await s.A.e.syncContacts();
+  assert.deepEqual([d.waiting.length, s.A.texts(kamran)], [1, []]);
+  // One that comes meanwhile is dated by the clock that is ahead, and is
+  // taken back once that is right.
+  come();
+  await s.A.e.pollOnce();
+  assert.equal(d.waiting[1].received, NOW + 31 * DAY);
+  s.A.now = NOW;
+  await s.A.e.syncContacts();
+  assert.deepEqual(d.waiting.map((w) => w.received), [NOW, NOW]);
+  s.date = NOW + 31 * DAY;
+  await s.A.e.syncContacts();
+  assert.deepEqual([d.waiting.length, s.A.texts(kamran)], [2, []]);
+
+  // Both: the days are over, and one line says so.
+  s.now = s.A.now = s.date = NOW + 30 * DAY;
+  await s.A.e.syncContacts();
+  assert.equal(d.waiting.length, 2);
+  s.now = s.A.now = s.date = NOW + 30 * DAY + 1;
+  await s.A.e.syncContacts();
+  assert.equal(d.waiting, undefined);
+  assert.deepEqual(d.convs[kamran].map((m) => m.text), ['2 messages waited 30 days for their sender to be checked, and were dropped.']);
+});
+
 test('conversations held after a removal go once either clock says their days are over', async (t) => {
   const held = () => ({ removed: { text: 'x', at: NOW }, convs: {}, held: { until: NOW + 7 * DAY, convs: { [nigar]: [message('hidden', DAY)] } } });
   const here = app(t, { data: held(), retention: 0 });

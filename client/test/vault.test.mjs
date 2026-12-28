@@ -107,6 +107,35 @@ test('the key is made once, sealed, read back, and sealed again when the system 
   await assert.rejects(Vault.open(p.file, keyFile(p)), (e) => e instanceof Unopenable && e.kind === 'key' && /cannot be unsealed/.test(e.message));
 });
 
+test('a change in several steps is never saved in part, and holds up no save after it', async (t) => {
+  const p = place(t);
+  const v = await Vault.open(p.file, keyFile(p));
+  v.data = { a: 0, b: 0 };
+  await v.save();
+  const saved = async () => { const { a, b } = (await Vault.open(p.file, keyFile(p))).data; return [a, b]; };
+  let go;
+  const gate = new Promise((r) => { go = r; });
+  const change = v.together(async () => {
+    v.data.a = 1;
+    await gate;
+    v.data.b = 1;
+    return 'done';
+  });
+  let written = false;
+  const save = v.save().then(() => { written = true; });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual([written, await saved()], [false, [0, 0]]);
+  go();
+  assert.equal(await change, 'done');
+  await save;
+  assert.deepEqual(await saved(), [1, 1]);
+  // One that fails says so, and the next save is written all the same.
+  await assert.rejects(v.together(async () => { throw new Error('no'); }), /^Error: no$/);
+  v.data.a = 2;
+  await v.save();
+  assert.deepEqual(await saved(), [2, 1]);
+});
+
 test('a new key leaves no copy from before that opens, with either key', async (t) => {
   const p = place(t);
   const v = await Vault.open(p.file, keyFile(p));
