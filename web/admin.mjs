@@ -681,8 +681,8 @@ function drawBackups(b) {
   $('bak-failed').textContent = b.failed ? `${b.failed.reason}. Tried ${when(Date.parse(b.failed.at) / 1000)}; it tries again on its own.` : '';
   const ahead = b.ahead || 0;
   $('bak-ahead').textContent = !ahead ? '' : ahead === 1
-    ? 'One copy is named after now: this server\'s clock was ahead when it was made. It goes once a copy is made with the clock right.'
-    : `${ahead} copies are named after now: this server's clock was ahead when they were made. They go once a copy is made with the clock right.`;
+    ? 'One copy is named after now: this server\'s clock was ahead when it was made, or is behind now. It goes once it has stayed so for a day.'
+    : `${ahead} copies are named after now: this server's clock was ahead when they were made, or is behind now. They go once they have stayed so for a day.`;
   $('bak-newest').replaceChildren(newest ? when(newest / 1000) : el('span', { class: 'sub' }, 'None yet'));
   $('bak-count').textContent = `${b.count || 0} of ${b.keep}`;
   $('bak-size').replaceChildren(b.newest ? mib(b.newest.size) : '—');

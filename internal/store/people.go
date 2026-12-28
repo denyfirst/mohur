@@ -30,6 +30,11 @@ type Person struct {
 	// NextDevice is the number the next device gets. Numbers only grow, so
 	// no device ever has a number another one of the person's had.
 	NextDevice uint32 `json:"nextDevice"`
+	// First is the number NextDevice began at, when a restore had moved the
+	// numbers of everyone new on: then NextDevice alone does not tell that
+	// the person ever had a device (F9). Zero when it began at 1, or when the
+	// person may have had devices the database does not know.
+	First uint32 `json:"first,omitempty"`
 	// Devices are the person's devices, oldest first. An active person has
 	// at least one and at most proto.MaxDevices; an invited one has none.
 	Devices []Device `json:"devices,omitempty"`
@@ -52,6 +57,10 @@ func (p *Person) Gone(id uint32) *GoneDevice {
 	}
 	return nil
 }
+
+// HadDevice reports whether the person has or had a device, or may have had
+// one a restored database does not know.
+func (p *Person) HadDevice() bool { return p.NextDevice > max(1, p.First) }
 
 // remove takes one device from the person and records it as removed now, by
 // the person's device by, or by the admin when that is zero.
@@ -218,7 +227,7 @@ func (s *Store) NewInvite(username, name string, partners []string) (string, Per
 		case err != ErrNotFound:
 			return err
 		}
-		next, err := firstDevice(tx, username)
+		next, known, err := firstDevice(tx, username)
 		if err != nil {
 			return err
 		}
@@ -226,6 +235,9 @@ func (s *Store) NewInvite(username, name string, partners []string) (string, Per
 			return ErrNoNumbers
 		}
 		p = Person{Username: username, Name: name, State: Invited, Created: s.now().Unix(), NextDevice: next}
+		if !known && next > 1 {
+			p.First = next
+		}
 		changed, err = s.invite(tx, &p, code, partners)
 		return err
 	})
@@ -256,7 +268,7 @@ func (s *Store) RenewInvite(username, name string, created int64, was, partners 
 			return ErrNotFound
 		case p.State == Active:
 			return ErrRefused
-		case p.NextDevice > 1 && name != p.Name:
+		case p.HadDevice() && name != p.Name:
 			return ErrNameKept
 		case p.NextDevice > proto.MaxDeviceID:
 			return ErrNoNumbers

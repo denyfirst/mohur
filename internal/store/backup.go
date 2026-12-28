@@ -269,6 +269,15 @@ type Restored struct {
 	// was taken away since the copy stays away. Unread says why it was not.
 	Kept   bool
 	Unread string
+	// Back are the people, and DevicesBack how many devices of others, that
+	// joined in a time an earlier restore took out: the database replaced
+	// never knew them, and they are back. Blind is whether that restore had
+	// nothing to compare, so one removed after the copy was made may be among
+	// them. EndedBefore are the partners such a restore ended.
+	Back        []string
+	DevicesBack int
+	Blind       bool
+	EndedBefore []string
 	// LeftSince are the people who left since the copy; they stay gone.
 	LeftSince []string
 	// Withdrawn are the people whose invites were withdrawn since.
@@ -290,6 +299,10 @@ type Restored struct {
 	Devices  int
 	Partners []string
 
+	// Asked are the partners our request to connect is sent again to: one may
+	// have accepted it since the copy was made.
+	Asked []string
+
 	// Invited are the people with no invite now, who need a new one: every
 	// invite in the copy is stopped.
 	Invited []string
@@ -310,6 +323,8 @@ type Restored struct {
 //     without one, as the Signal protocol allows.
 //   - Invites and link codes are dropped: one used since would work again.
 //   - Reset codes made before now no longer work.
+//   - Requests to connect, and acceptances, are sent to partners again: one
+//     answered since would wait for good.
 //   - Files in transit that are no longer here are forgotten, and files here
 //     the copy does not know are removed.
 //
@@ -463,7 +478,6 @@ func prepareCopy(path string, blobs *os.Root, old *replaced, now time.Time, last
 	}
 	known := map[string]bool{}
 	err = db.Update(func(tx *bolt.Tx) error {
-		beforeOwed := tx.Bucket(bucketOwed) == nil && tx.Bucket(bucketConnections) != nil
 		for _, b := range allBuckets {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
@@ -471,11 +485,6 @@ func prepareCopy(path string, blobs *os.Root, old *replaced, now time.Time, last
 		}
 		if err := migrateQueue(tx); err != nil {
 			return err
-		}
-		if beforeOwed {
-			if err := oweHandshakes(tx, now.Unix()); err != nil {
-				return err
-			}
 		}
 		people := tx.Bucket(bucketPeople)
 		var changed []Person
@@ -524,6 +533,13 @@ func prepareCopy(path string, blobs *os.Root, old *replaced, now time.Time, last
 			err = moveNumbersOn(tx, r)
 		}
 		if err != nil {
+			return err
+		}
+		if err := addLostSpan(tx, old, r.Made.Unix(), now.Unix()); err != nil {
+			return err
+		}
+		// Whatever the copy says of them, partners may have answered since.
+		if r.Asked, err = oweHandshakes(tx, now.Unix()); err != nil {
 			return err
 		}
 		// Reset codes made before now no longer work: one spent since would.

@@ -702,7 +702,7 @@ func (s *Server) peopleList(w http.ResponseWriter, _ *http.Request, _ string) {
 	out := make([]personView, 0, len(people))
 	for _, p := range people {
 		v := personView{Username: p.Username, Address: p.Username + "@" + o.Domain, Name: p.Name, State: p.State, InviteExpires: p.InviteExpires,
-			Created: p.Created, Known: p.NextDevice > 1, Devices: []deviceView{}, Removed: removedLately(p, s.now()), Partners: []string{}, PartnerDomains: []string{}}
+			Created: p.Created, Known: p.HadDevice(), Devices: []deviceView{}, Removed: removedLately(p, s.now()), Partners: []string{}, PartnerDomains: []string{}}
 		for _, d := range p.Devices {
 			v.Devices = append(v.Devices, deviceView{ID: d.ID, Label: d.Label, Joined: d.Joined, App: d.App, AddedBy: d.AddedBy, Seen: d.Seen})
 		}

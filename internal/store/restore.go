@@ -33,6 +33,13 @@ import (
 // added since is not carried: people and devices that joined, partners that
 // connected, new admin credentials. They join, connect or reset again.
 //
+// The database a copy replaces may itself be the older of the two: a restore
+// is undone, or a newer copy is put back after an older one. What it does not
+// know was then never taken away. So each restore writes down the time it
+// took out of the database (lostSpan), and who or what joined in such a time
+// and is missing with no record of its removal comes back (F1). Without one,
+// what is missing counts as removed.
+//
 // When there is no such database, as on a new server after the old one was
 // lost, or when it is damaged, nothing tells what happened since. Every device
 // number then moves on by RestoreGap, and the admin signs in again only after
@@ -48,12 +55,13 @@ const maxFloor = proto.MaxDeviceID - RestoreGap + 1
 
 // firstDevice returns the first device number for a new person with this
 // user name: above every number a restore found may have been given to it.
-func firstDevice(tx *bolt.Tx, username string) (uint32, error) {
+// known is whether a restore found that name's devices.
+func firstDevice(tx *bolt.Tx, username string) (first uint32, known bool, err error) {
 	floor, floors, err := deviceFloors(tx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return max(1, floor, floors[username]), nil
+	return max(1, floor, floors[username]), floors[username] > 0, nil
 }
 
 // deviceFloors returns the first device number for anyone new, and for user
@@ -71,6 +79,87 @@ func deviceFloors(tx *bolt.Tx) (uint32, map[string]uint32, error) {
 		floors = map[string]uint32{}
 	}
 	return floor, floors, nil
+}
+
+// lostSpan is a time a restore took out of the database: from when the copy
+// was made to when it was put back. What joined then, the database never
+// knew, so its absence says nothing of a removal.
+type lostSpan struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+	// Blind is a restore with nothing to compare: what was removed after the
+	// copy was made is not known either.
+	Blind bool `json:"blind,omitempty"`
+}
+
+func lostSpans(tx *bolt.Tx) ([]lostSpan, error) {
+	spans, err := get[[]lostSpan](tx, bucketMeta, "lost-spans")
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	return spans, nil
+}
+
+// addLostSpan writes down the time this restore takes out of the database,
+// beside those the copy knew. It covers what the replaced database old shows
+// was added since, also when a wrong clock dated that outside of it.
+func addLostSpan(tx *bolt.Tx, old *replaced, made, now int64) error {
+	s := lostSpan{From: min(made, now), To: max(made, now), Blind: old == nil}
+	cover := func(t int64) {
+		if t > 0 {
+			s.From, s.To = min(s.From, t), max(s.To, t)
+		}
+	}
+	if old != nil {
+		for u, o := range old.people {
+			p, err := get[Person](tx, bucketPeople, u)
+			if errors.Is(err, ErrNotFound) {
+				cover(o.Created)
+			} else if err != nil {
+				return err
+			}
+			for _, d := range o.Devices {
+				if p.Device(d.ID) == nil {
+					cover(d.Joined)
+				}
+			}
+		}
+	}
+	spans, err := lostSpans(tx)
+	if err != nil {
+		return err
+	}
+	return put(tx, bucketMeta, "lost-spans", append(spans, s))
+}
+
+// lostRemoved returns the devices removed from people a restore took out of
+// the database, by user name: such a device stays removed when a newer copy
+// brings the person back.
+func lostRemoved(tx *bolt.Tx) (map[string][]GoneDevice, error) {
+	gone, err := get[map[string][]GoneDevice](tx, bucketMeta, "lost-removed")
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	if gone == nil {
+		gone = map[string][]GoneDevice{}
+	}
+	return gone, nil
+}
+
+// mergeGone returns the removed devices of both lists, those in a as they
+// are there, oldest first and the newest MaxRemoved of them.
+func mergeGone(a, b []GoneDevice) []GoneDevice {
+	out := slices.Clone(a)
+	for _, g := range b {
+		if !slices.ContainsFunc(a, func(x GoneDevice) bool { return x.ID == g.ID }) {
+			out = append(out, g)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Removed < out[j].Removed })
+	if len(out) > MaxRemoved {
+		out = out[len(out)-MaxRemoved:]
+	}
+	return out
 }
 
 func putDeviceFloors(tx *bolt.Tx, floor uint32, floors map[string]uint32) error {
@@ -101,6 +190,32 @@ type replaced struct {
 	spent  resetSpent
 	floor  uint32
 	floors map[string]uint32
+	// restored is when a copy was last put back as this database, spans the
+	// times that and earlier restores took out of it, and gone the devices
+	// removed from people they took out.
+	restored int64
+	spans    []lostSpan
+	gone     map[string][]GoneDevice
+}
+
+// neverKnew reports whether what joined at t may be missing from old because
+// a restore took that time out, rather than removed from it, and whether one
+// with nothing to compare did. A time after a span counts too, as a clock may
+// have been wrong: what joined later and was removed left a record.
+func (old *replaced) neverKnew(t int64) (never, blind bool) {
+	for _, s := range old.spans {
+		if t > 0 && s.From <= t {
+			never, blind = true, blind || s.Blind
+		}
+	}
+	return never, blind
+}
+
+// invitedInSpan reports whether someone invited at t, who never joined, was
+// invited in a time a restore took out. A withdrawn invite leaves no record,
+// so unlike neverKnew it takes no later time.
+func (old *replaced) invitedInSpan(t int64) bool {
+	return slices.ContainsFunc(old.spans, func(s lostSpan) bool { return s.From <= t && t <= s.To })
 }
 
 var errNoOrg = fmt.Errorf("%w: it holds no organization", ErrNotACopy)
@@ -236,6 +351,13 @@ func loadReplaced(path string) (*replaced, error) {
 		if old.spent, err = spentCodes(tx); err != nil {
 			return err
 		}
+		old.restored = restoredAt(tx)
+		if old.spans, err = lostSpans(tx); err != nil {
+			return err
+		}
+		if old.gone, err = lostRemoved(tx); err != nil {
+			return err
+		}
 		old.floor, old.floors, err = deviceFloors(tx)
 		return err
 	})
@@ -285,12 +407,22 @@ func keepRemovals(tx *bolt.Tx, old *replaced, now int64, r *Restored) error {
 	}
 	for _, p := range people {
 		o, ok := old.people[p.Username]
-		if !ok {
+		never, blind := old.neverKnew(p.Created)
+		if !p.HadDevice() {
+			never = old.invitedInSpan(p.Created)
+		}
+		if !ok && never {
+			// Invited in a time a restore took out, and not recorded as
+			// gone: they come back, past every number given meanwhile.
+			o = Person{NextDevice: max(old.floor, old.floors[p.Username])}
+			r.Back = append(r.Back, p.Username)
+			r.Blind = r.Blind || blind
+		} else if !ok {
 			// Not in the replaced database, and not recorded as gone: an
 			// invite withdrawn since, which leaves no trace. Someone who had
 			// a device leaves only with a departure, so such a person is
 			// recorded as leaving now.
-			if p.NextDevice > 1 {
+			if p.HadDevice() {
 				d, err := departureOf(tx, p, "", now)
 				if err != nil {
 					return err
@@ -308,12 +440,31 @@ func keepRemovals(tx *bolt.Tx, old *replaced, now int64, r *Restored) error {
 			continue
 		}
 		p.NextDevice = max(p.NextDevice, o.NextDevice)
+		o.Removed = mergeGone(o.Removed, old.gone[p.Username])
+		same := func(d Device) bool {
+			x := o.Device(d.ID)
+			return x != nil && x.Cert.AuthKey == d.Cert.AuthKey
+		}
+		// A New device since the last restore took every device the person
+		// had, so it stands for those the database did not know too. And of
+		// so many removed devices the oldest records are gone.
+		all := len(o.Removed) >= MaxRemoved || !slices.ContainsFunc(p.Devices, same) &&
+			slices.ContainsFunc(o.Removed, func(g GoneDevice) bool { return ok && g.By == 0 && g.Removed >= old.restored })
 		for _, d := range slices.Clone(p.Devices) {
-			if x := o.Device(d.ID); x != nil && x.Cert.AuthKey == d.Cert.AuthKey {
+			if same(d) {
+				continue
+			}
+			g := o.Gone(d.ID)
+			if never, blind := old.neverKnew(d.Joined); never && g == nil && o.Device(d.ID) == nil && !all {
+				// Added in a time a restore took out.
+				if ok {
+					r.DevicesBack++
+				}
+				r.Blind = r.Blind || blind
 				continue
 			}
 			// Removed since, alone or with a New device.
-			if g := o.Gone(d.ID); g != nil && g.Removed > 0 {
+			if g != nil && g.Removed > 0 {
 				p.remove(d.ID, g.Removed, 0)
 				last := &p.Removed[len(p.Removed)-1]
 				last.By, last.Label, last.ByLabel = g.By, g.Label, g.ByLabel
@@ -325,15 +476,7 @@ func keepRemovals(tx *bolt.Tx, old *replaced, now int64, r *Restored) error {
 			}
 			r.DevicesRemoved++
 		}
-		for _, g := range o.Removed {
-			if p.Gone(g.ID) == nil {
-				p.Removed = append(p.Removed, g)
-			}
-		}
-		sort.SliceStable(p.Removed, func(i, j int) bool { return p.Removed[i].Removed < p.Removed[j].Removed })
-		if len(p.Removed) > MaxRemoved {
-			p.Removed = p.Removed[len(p.Removed)-MaxRemoved:]
-		}
+		p.Removed = mergeGone(p.Removed, o.Removed)
 		if p.State == Active && len(p.Devices) == 0 {
 			// Every device went since: they join again with a new invite.
 			p.State = Invited
@@ -353,16 +496,30 @@ func keepRemovals(tx *bolt.Tx, old *replaced, now int64, r *Restored) error {
 	for u, f := range old.floors {
 		floors[u] = max(floors[u], f)
 	}
+	// So do the records of the devices they lost.
+	gone, err := lostRemoved(tx)
+	if err != nil {
+		return err
+	}
+	for u, g := range old.gone {
+		gone[u] = mergeGone(gone[u], g)
+	}
 	for u, o := range old.people {
-		if tx.Bucket(bucketPeople).Get([]byte(u)) == nil && tx.Bucket(bucketLeft).Get([]byte(u)) == nil && o.NextDevice > 1 {
+		if tx.Bucket(bucketPeople).Get([]byte(u)) == nil && tx.Bucket(bucketLeft).Get([]byte(u)) == nil && o.HadDevice() {
 			floors[u] = max(floors[u], o.NextDevice)
+			if len(o.Removed) > 0 {
+				gone[u] = mergeGone(gone[u], o.Removed)
+			}
 		}
 	}
 	if err := putDeviceFloors(tx, floor, floors); err != nil {
 		return err
 	}
+	if err := put(tx, bucketMeta, "lost-removed", gone); err != nil {
+		return err
+	}
 
-	if err := keepPartnerRemovals(tx, old, r); err != nil {
+	if err := keepPartnerRemovals(tx, old, now, r); err != nil {
 		return err
 	}
 	if err := endPartnersMadeSince(tx, old, now, r); err != nil {
@@ -403,7 +560,7 @@ func endPartnersMadeSince(tx *bolt.Tx, old *replaced, now int64, r *Restored) er
 // keepPartnerRemovals ends in tx every connection the replaced database no
 // longer has, and makes no connection more trusted than either database
 // shows it.
-func keepPartnerRemovals(tx *bolt.Tx, old *replaced, r *Restored) error {
+func keepPartnerRemovals(tx *bolt.Tx, old *replaced, now int64, r *Restored) error {
 	conns, err := allConnections(tx)
 	if err != nil {
 		return err
@@ -412,18 +569,36 @@ func keepPartnerRemovals(tx *bolt.Tx, old *replaced, r *Restored) error {
 	for _, c := range conns {
 		o, ok := old.conns[c.Domain]
 		if !ok {
-			// Disconnected since.
+			// Disconnected since, or connected in a time a restore took out,
+			// which ended it. The replaced database has the keys of every
+			// connection that ended in it, and told the partner, or owes it
+			// that; one it never knew is told now, also when an earlier one
+			// with the same partner had ended.
+			e := old.ended[c.Domain]
+			if told := e.Until-int64(EndedKeep/time.Second) >= c.Created; !told && c.State != Incoming {
+				if err := keepEnded(tx, c, now); err != nil {
+					return err
+				}
+				if err := put(tx, bucketOwed, c.Domain, Owed{What: OweDisconnect, Conn: c, Since: now}); err != nil {
+					return err
+				}
+			}
 			_ = tx.Bucket(bucketDirectory).Delete([]byte(c.Domain))
 			dropHeld(tx, c.Domain)
 			if err := tx.Bucket(bucketConnections).Delete([]byte(c.Domain)); err != nil {
 				return err
 			}
-			r.Disconnected = append(r.Disconnected, c.Domain)
+			if never, _ := old.neverKnew(c.Created); never {
+				r.EndedBefore = append(r.EndedBefore, c.Domain)
+			} else {
+				r.Disconnected = append(r.Disconnected, c.Domain)
+			}
 			continue
 		}
 		people := []string{}
 		for _, u := range c.People {
-			if o.Allows(u) {
+			// Someone who comes back was never taken off the list.
+			if o.Allows(u) || trusted(o) && slices.Contains(r.Back, u) {
 				people = append(people, u)
 			}
 		}

@@ -342,6 +342,36 @@ the server does not know it and offers **Join again**, which keeps their
 conversations on that computer. Partners who connected or asked since are
 told the connection ended, and `restore` names them: connect again on the
 Partners page.
+
+To undo a restore, put the database it replaced back the same way, with the
+name `restore` printed:
+
+```sh
+sudo systemctl stop mohurd
+sudo mohurd restore /var/lib/mohur/backups/replaced-20261203T101500Z.db
+sudo systemctl start mohurd
+```
+
+People and computers added between the copy and the first restore are back,
+and need no new invite. Whoever left, and whatever was removed, before or
+after that restore stays away. Partners connected between the copy and that
+restore were told the connection ended: connect again those that `restore`
+names. A newer copy put back after an older one works the same way.
+
+If the server is a virtual machine and you rolled it back to a snapshot,
+Mohur does not know that. To put a newer copy, kept off the server, back after
+that, move the rolled-back database away first, or the people and computers it
+does not know count as removed:
+
+```sh
+sudo systemctl stop mohurd
+sudo mv /var/lib/mohur/mohur.db /var/lib/mohur/rolled-back.db
+sudo mohurd restore mohur-20261203T040000Z.db
+sudo systemctl start mohurd
+```
+
+Then `restore` has nothing to compare, as on a new server, which is told
+below. Remove `rolled-back.db` once all is well.
 If the admin's password or authenticator changed since, neither the old nor
 the new ones work: make a reset code with `sudo mohurd reset-admin` once Mohur
 runs, and the admin chooses **Forgot your password?**.
@@ -353,7 +383,8 @@ pages. The admin signs in only after a reset, as above, since the password and
 authenticator in the copy may be ones replaced since. Device numbers move on
 by 32, so a device added since is never taken for a new one. People who
 joined since, and computers added since, join again with a new invite or
-code, as above.
+code, as above. Partners connected since are not in the copy, and `restore`
+cannot name them: connect again on the Partners page.
 
 Either way, every invite in the copy stops, since one used since would work
 again: the people still to join get a new invite. Reset codes made before the
@@ -362,7 +393,8 @@ waited in the copy and were fetched since come again, and the apps drop them
 as duplicates. One-time keys in the copy are dropped, as apps may have used
 them since; apps upload new ones when they next connect. Files in transit
 that the copy does not know are removed, and files it knows that are gone are
-forgotten.
+forgotten. Requests to connect that waited in the copy are sent to the
+partners again, as one may have accepted since.
 
 ## Remove Mohur
 

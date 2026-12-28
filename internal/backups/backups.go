@@ -40,6 +40,10 @@ const (
 	// again as the database, so the database itself can always grow.
 	minFree = 512 << 20
 
+	// aheadFor is how long a file must stay named after now, while the server
+	// runs, before it goes.
+	aheadFor = 24 * time.Hour
+
 	firstLook = time.Minute // after a start
 	look      = time.Hour   // after that, and after a failure
 	partial   = store.PartialPrefix
@@ -68,8 +72,8 @@ type Failure struct {
 }
 
 // State is what the Server page shows. Count and Newest are of the copies
-// named before now; Ahead counts those named after now, made while the
-// clock ran ahead, which go once a copy is made with the clock right.
+// named before now; Ahead counts those named after now: made while the clock
+// ran ahead, or it is behind now. Those go once they stayed so (aheadFor).
 type State struct {
 	Folder  string   `json:"folder"`
 	KeyFile string   `json:"keyFile"`
@@ -91,8 +95,12 @@ type Service struct {
 	now    func() time.Time
 	free   func(dir string) (uint64, bool)
 	copyTo func(dir *os.Root, name string, made time.Time) (int64, error)
+	ran    func() time.Duration
 
 	making sync.Mutex // one copy at a time
+	// ahead is, for each file named after now, how long this server had run
+	// when it was first seen so. making guards it.
+	ahead map[string]time.Duration
 	// failed is apart from making, so the page never waits for a copy.
 	failed atomic.Pointer[Failure]
 }
@@ -102,6 +110,16 @@ func (s *Service) clock() time.Time {
 		return s.now()
 	}
 	return time.Now()
+}
+
+var started = time.Now()
+
+// running is how long this server has run, by a clock no one sets.
+func (s *Service) running() time.Duration {
+	if s.ran != nil {
+		return s.ran()
+	}
+	return time.Since(started)
 }
 
 // Dir is the folder that holds the copies.
@@ -259,10 +277,14 @@ func (s *Service) Prune() {
 // and returns how many files went. What is deleted from the server stays in
 // copies for Keep days at most, whether new copies can be made or not:
 //   - a copy, or a database a restore replaced, named Keep days ago or more;
-//   - copies past the newest Keep;
-//   - once a copy is named before now, every copy or replaced database named
-//     after now: made while the clock ran ahead, it would outlast Keep days
-//     and, as the newest, have every new copy removed.
+//   - copies past the newest Keep, of those named before now;
+//   - every copy or replaced database named after now, which would outlast
+//     Keep days, once a copy is named before now and it stayed so while the
+//     server ran for aheadFor.
+//
+// A server whose clock is behind when it starts sees every copy it has named
+// after now, and makes one named before them all. So they do not go at once
+// (F8): the clock is set right long before aheadFor has passed.
 func (s *Service) prune() int {
 	root, err := s.folder(false)
 	if err != nil {
@@ -277,9 +299,25 @@ func (s *Service) prune() int {
 	if err != nil {
 		return 0
 	}
-	now := s.clock()
+	now, ran := s.clock(), s.running()
 	right := slices.ContainsFunc(copies, func(c Copy) bool { return !c.At.After(now) })
-	gone := func(c Copy) bool { return !now.Before(c.At.Add(Keep*Every)) || (right && c.At.After(now)) }
+	ahead := map[string]time.Duration{}
+	for _, c := range slices.Concat(copies, replaced) {
+		if c.At.After(now) {
+			since, seen := s.ahead[c.Name]
+			if !seen {
+				since = ran
+			}
+			ahead[c.Name] = since
+		}
+	}
+	s.ahead = ahead
+	gone := func(c Copy) bool {
+		if since, is := ahead[c.Name]; is {
+			return right && ran-since >= aheadFor
+		}
+		return !now.Before(c.At.Add(Keep * Every))
+	}
 	removed, kept := 0, 0
 	for _, c := range copies {
 		if gone(c) || kept == Keep {
@@ -288,7 +326,9 @@ func (s *Service) prune() int {
 			}
 			continue
 		}
-		kept++
+		if !c.At.After(now) {
+			kept++
+		}
 	}
 	for _, c := range replaced {
 		if gone(c) && root.Remove(c.Name) == nil {

@@ -246,7 +246,7 @@ func TestARestoreKeepsTheEndsOfConnectionsOwedSince(t *testing.T) {
 		t.Fatalf("the removed partner is back: %v", err)
 	}
 	got := owedAt(t, back)
-	if len(got) != 1 || !sameOwed(got[gone.Domain], owed) {
+	if len(got) != 2 || !sameOwed(got[gone.Domain], owed) || got[kept.Domain].What != OweAccept {
 		t.Fatalf("owed after the restore: %+v", got)
 	}
 	if got[gone.Domain].Conn.Server != "mohur.gone.example.com" || got[gone.Domain].Conn.Key != "k" {

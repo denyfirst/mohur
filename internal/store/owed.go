@@ -74,27 +74,30 @@ func forgetOwed(tx *bolt.Tx, domain string) error {
 	return tx.Bucket(bucketOwed).Delete([]byte(domain))
 }
 
-// oweHandshakes runs once, when a database from before owed notices is
-// opened: whether its partners received our requests and acceptances is not
-// known, so each is sent again. A partner answers a repeated one as it did
-// the first; one that had missed it now agrees with us.
-func oweHandshakes(tx *bolt.Tx, now int64) error {
+// oweHandshakes runs when a database from before owed notices is opened, and
+// when a copy is put back: whether its partners received our requests and
+// acceptances, or answered since, is not known, so each is sent again. A
+// partner answers a repeated one as it did the first; one that had missed it
+// now agrees with us. It returns the partners asked again.
+func oweHandshakes(tx *bolt.Tx, now int64) ([]string, error) {
 	conns, err := allConnections(tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var asked []string
 	for _, c := range conns {
 		what := OweConnect
 		switch c.State {
 		case Outgoing:
+			asked = append(asked, c.Domain)
 		case Connected:
 			what = OweAccept
 		default:
 			continue
 		}
 		if err := put(tx, bucketOwed, c.Domain, Owed{What: what, Conn: c, Since: now}); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return asked, nil
 }

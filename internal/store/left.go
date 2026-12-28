@@ -91,7 +91,7 @@ func (d *Departure) GoneDevice(id uint32) *GoneDevice {
 // organization's choice is another by now, no one is removed (ErrStale).
 func (s *Store) Remove(username, by string, erase bool) (Departure, bool, error) {
 	return s.remove(username, by, func(tx *bolt.Tx, p Person) error {
-		if p.NextDevice > 1 && retentionIn(tx).EraseOnRemoval != erase {
+		if p.HadDevice() && retentionIn(tx).EraseOnRemoval != erase {
 			return ErrStale
 		}
 		return nil
@@ -103,7 +103,7 @@ func (s *Store) Remove(username, by string, erase bool) (Departure, bool, error)
 // meanwhile is not removed: ErrJoined.
 func (s *Store) WithdrawInvite(username string) error {
 	_, _, err := s.remove(username, "", func(_ *bolt.Tx, p Person) error {
-		if p.NextDevice > 1 {
+		if p.HadDevice() {
 			return ErrJoined
 		}
 		return nil
@@ -124,7 +124,7 @@ func (s *Store) remove(username, by string, may func(*bolt.Tx, Person) error) (D
 		if err := may(tx, p); err != nil {
 			return err
 		}
-		if p.NextDevice > 1 {
+		if p.HadDevice() {
 			if d, err = departureOf(tx, p, by, s.now().Unix()); err != nil {
 				return err
 			}
