@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -354,6 +355,99 @@ func TestAnOlderSenderStillWorks(t *testing.T) {
 		if got := c.answer(5 * time.Second); got.status != want {
 			t.Fatalf("%s: %d, want %d", from, got.status, want)
 		}
+	}
+}
+
+// A file that names no hash is refused alike until its signature checks:
+// whomever it is for, whoever it says it is from, whatever waits here from
+// them, and whether the file is here already. Signed, it hears why (F2).
+func TestNobodyLearnsWhoIsHereFromAFile(t *testing.T) {
+	alpha, beta, gamma, aylin, kamran := fedLab(t)
+	beta.join(beta.invite("hr", "Not Chosen"), 200)
+	beta.join(beta.invite("left", "Left"), 200)
+	beta.access(alpha.domain, []string{"kamran", "left"}, 200)
+	beta.adminCall("people/remove", map[string]any{"username": "left", "erase": false}, nil, 200)
+	quiet(t, alpha, beta)
+	here := randomID()
+	if s := fedRaw(t, alpha, beta, "PUT", filePath(here, aylin.address, kamran.address), []byte("here"), older); s != http.StatusOK {
+		t.Fatalf("a file: %d", s)
+	}
+	ask := func(from *org, path string, body []byte, mutate func(http.Header)) fedReply {
+		t.Helper()
+		c := openFed(t, from, beta, "PUT", path, body, len(body), func(h http.Header) {
+			h.Del(hBody)
+			if mutate != nil {
+				mutate(h)
+			}
+		})
+		c.send(len(body))
+		return c.answer(10 * time.Second)
+	}
+	unsigned := func(h http.Header) { h.Set(hSig, randomB64(64, 0)) }
+	asAlpha := func(h http.Header) { h.Set(hFrom, alpha.domain) }
+	sealed := bytes.Repeat([]byte{7}, 1000)
+	small := store.FileLimits{Sender: 100, Partner: 1 << 40, Free: roomUnknown}
+	full := store.FileLimits{Sender: 1 << 40, Partner: 100, Free: roomUnknown}
+	short := store.FileLimits{Sender: 1 << 40, Partner: 1 << 40, Reserve: 1 << 20, Free: func() (uint64, bool) { return 1 << 20, true }}
+	open := beta.st.FileLimits()
+	logged := beta.logs.String()
+	for limits, l := range map[string]store.FileLimits{"": open, ", past its sender's bound": small, ", past its partner's bound": full, ", with no room on the disk": short} {
+		beta.st.SetFileLimits(l)
+		for name, c := range map[string]struct {
+			from   *org
+			path   string
+			mutate func(http.Header)
+		}{
+			"for someone chosen":                  {alpha, filePath(randomID(), aylin.address, kamran.address), unsigned},
+			"for someone only invited":            {alpha, filePath(randomID(), aylin.address, "ceo@"+beta.domain), unsigned},
+			"for someone here and not chosen":     {alpha, filePath(randomID(), aylin.address, "hr@"+beta.domain), unsigned},
+			"for someone who left":                {alpha, filePath(randomID(), aylin.address, "left@"+beta.domain), unsigned},
+			"for no one":                          {alpha, filePath(randomID(), aylin.address, "nobody@"+beta.domain), unsigned},
+			"that is here":                        {alpha, filePath(here, aylin.address, kamran.address), unsigned},
+			"by another in a partner's name":      {gamma, filePath(randomID(), aylin.address, kamran.address), asAlpha},
+			"by another, for no one":              {gamma, filePath(randomID(), aylin.address, "nobody@"+beta.domain), asAlpha},
+			"by an organization we do not know":   {gamma, filePath(randomID(), "leyla@"+gamma.domain, kamran.address), nil},
+			"by a stranger, signed, for no one":   {gamma, filePath(randomID(), "leyla@"+gamma.domain, "nobody@"+beta.domain), nil},
+			"signed for another file, for no one": {alpha, filePath(randomID(), aylin.address, "nobody@"+beta.domain), func(h http.Header) { h.Set(hNonce, randomID()) }},
+		} {
+			got := ask(c.from, c.path, sealed, c.mutate)
+			if got.status != http.StatusForbidden || got.msg != "Refused." || got.header.Get(hConnection) != "" {
+				t.Errorf("a file %s%s: %d %q", name, limits, got.status, got.msg)
+			}
+		}
+	}
+	if left := blobsOn(t, beta); len(left) != 1 || left[0] != here {
+		t.Fatalf("files on disk: %v", left)
+	}
+	if said := strings.TrimPrefix(beta.logs.String(), logged); strings.Contains(said, alpha.domain) {
+		t.Fatalf("a partner nobody checked was logged: %s", said)
+	}
+
+	// Signed, the partner hears what is so, and only then.
+	for name, c := range map[string]struct {
+		limits store.FileLimits
+		to     string
+		want   int
+	}{
+		"for someone chosen":              {open, kamran.address, http.StatusOK},
+		"for someone here and not chosen": {open, "hr@" + beta.domain, http.StatusNotFound},
+		"for someone only invited":        {open, "ceo@" + beta.domain, http.StatusNotFound},
+		"for no one":                      {open, "nobody@" + beta.domain, http.StatusNotFound},
+		"for no one, with no room":        {small, "nobody@" + beta.domain, http.StatusNotFound},
+		"past its sender's bound":         {small, kamran.address, http.StatusServiceUnavailable},
+		"past its partner's bound":        {full, kamran.address, http.StatusServiceUnavailable},
+		"with no room on the disk":        {short, kamran.address, http.StatusServiceUnavailable},
+	} {
+		beta.st.SetFileLimits(c.limits)
+		if got := ask(alpha, filePath(randomID(), aylin.address, c.to), sealed, nil); got.status != c.want {
+			t.Errorf("a signed file %s: %d, want %d", name, got.status, c.want)
+		}
+	}
+	// The same file again is taken as here, also when there is room for no
+	// other.
+	beta.st.SetFileLimits(small)
+	if got := ask(alpha, filePath(here, aylin.address, kamran.address), []byte("here"), nil); got.status != http.StatusOK {
+		t.Fatalf("a retry of a file that is here: %d", got.status)
 	}
 }
 

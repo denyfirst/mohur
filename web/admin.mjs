@@ -1238,11 +1238,13 @@ function clockLine(p) {
 }
 
 // heldLine says since when mail waits here for a partner and when the first
-// of it is deleted, once it has waited longer than a few tries.
+// of it is deleted, once it has waited longer than a few tries, and whether
+// only files wait.
 function heldLine(p) {
   if (!p.heldSince || Date.now() / 1000 - p.heldSince < 10 * 60) return null;
+  const why = p.heldFiles ? ' Its server has no room for them now, or the line is slow. What was written after a file in the same conversation waits with it; other messages go.' : '';
   return el('span', { class: 'must-update', 'data-kind': 'quiet' }, glyph('i-wait'),
-    el('span', {}, el('strong', {}, `Messages for ${p.name} wait here since ${when(p.heldSince)}.`),
+    el('span', {}, el('strong', {}, `${p.heldFiles ? 'Files' : 'Messages'} for ${p.name} wait here since ${when(p.heldSince)}.`), why,
       ` Any it has not taken within 30 days are deleted, the first on ${shortDay(p.heldSince + 30 * 86400)}.`));
 }
 

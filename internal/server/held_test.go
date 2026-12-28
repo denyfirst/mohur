@@ -53,7 +53,7 @@ func (d *device) say(to *device, body string, want int, blobs ...string) {
 // heldBodies is what waits on o for a partner, oldest first.
 func heldBodies(t *testing.T, o *org, domain string) []string {
 	t.Helper()
-	held, err := o.st.HeldFor(domain, store.MaxHeld)
+	held, err := heldFor(o.st, domain, store.MaxHeld)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,4 +424,16 @@ func TestKeysWaitForAPartnerThatCannotGiveThemNow(t *testing.T) {
 func (s *Server) deliverHeld(ctx context.Context) {
 	s.startHeld(ctx)
 	s.heldWork.Wait()
+}
+
+// heldFor is up to limit envelopes waiting for a partner, oldest first.
+func heldFor(s *store.Store, domain string, limit int) ([]store.Held, error) {
+	var out []store.Held
+	err := s.EachHeld(domain, func(h store.Held) bool {
+		if len(out) < limit {
+			out = append(out, h)
+		}
+		return len(out) < limit
+	})
+	return out, err
 }

@@ -85,7 +85,7 @@ func TestAnUnansweredRequestToAPartnerNamesNobody(t *testing.T) {
 	blob := aylin.upload(kamran.address, []byte("sealed file"))
 	for what, err := range map[string]error{
 		"keys": alpha.srv.fedCall(context.Background(), unmade, "GET", keys, nil, nil),
-		"file": alpha.srv.putBlob(context.Background(), unmade, blob),
+		"file": alpha.srv.putBlob(context.Background(), unmade, blob, nil),
 	} {
 		if err == nil || waitable(err) || !strings.Contains(err.Error(), "port") {
 			t.Fatalf("a request for a %s that cannot be made: %v", what, err)

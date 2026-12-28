@@ -49,6 +49,11 @@ type Server struct {
 	spends    limiter          // one-time prekey budgets
 	retries   map[string]retry // partners whose held mail waits for its next try
 	serving   map[string]bool  // partners whose held mail is being sent now
+	// behind holds, for each partner that takes mail while files for it wait,
+	// the conversations with mail that waits; other mail for it goes at once.
+	// since is, while a partner's held mail is being sent, the conversations of
+	// what was held since that was last read.
+	behind, since map[string]map[conversation]bool
 	// challengeKey makes and checks app sign-in challenges; signedNow and
 	// signedBefore are the challenges that signed in since signedSince and
 	// in the minute before it.
@@ -60,6 +65,8 @@ type Server struct {
 	directory int64
 	// heldWork is the held mail being sent, one worker per partner.
 	heldWork sync.WaitGroup
+	// fileQuiet is how long a file going to a partner may stand still.
+	fileQuiet atomic.Int64
 	// owedNext is when each partner's owed notice is next tried, paying the
 	// partners whose notice is being sent now, and owedWork those tries.
 	owedNext map[string]retry
@@ -128,12 +135,13 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]pendingSeed{}, waiters: map[string][]chan struct{}{},
-		limits: limiter{windows: map[string]*window{}}, spends: newSpends(), retries: map[string]retry{}, serving: map[string]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
+		limits: limiter{windows: map[string]*window{}}, spends: newSpends(), retries: map[string]retry{}, serving: map[string]bool{}, behind: map[string]map[conversation]bool{}, since: map[string]map[conversation]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
 	s.stopping = make(chan struct{})
 	s.olderBy = map[string]bool{}
 	s.appMail, s.fedMail, s.asks = mailRoom("apps"), mailRoom("partners"), personRoom()
 	s.reqIdle = sync.NewCond(&s.reqMu)
 	s.setPace(defaultPace)
+	s.fileQuiet.Store(int64(fileQuiet))
 	if _, err := rand.Read(s.challengeKey[:]); err != nil {
 		panic("mohur: random source failed")
 	}

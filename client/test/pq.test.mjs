@@ -54,6 +54,38 @@ class Mem {
   }
 }
 
+// Why a server keeps the order of what waits in a conversation, whatever holds
+// up a message there: ARCHITECTURE.md gives these numbers.
+test('a message that comes after six later exchanges, or 2,000 later messages, does not open', async () => {
+  const seal = async (from, to) => (await S.signalEncrypt(Buffer.from('m'), to.addr, from.addr, from.sessions, from.identity)).serialize();
+  const open = (raw, from, to) => S.signalDecrypt(S.SignalMessage.deserialize(raw), from.addr, to.addr, to.sessions, to.identity);
+  const pair = async () => {
+    const a = new Mem('a@alpha.test');
+    const b = new Mem('b@beta.test');
+    await S.processPreKeyBundle(await b.bundle(), b.addr, a.addr, a.sessions, a.identity);
+    await S.signalDecryptPreKey(S.PreKeySignalMessage.deserialize(await seal(a, b)), a.addr, b.addr, b.sessions, b.identity, b.pre, b.signed, b.kyber);
+    await open(await seal(b, a), b, a);
+    return [a, b];
+  };
+  for (const [exchanges, opens] of [[5, true], [6, false]]) {
+    const [a, b] = await pair();
+    const late = await seal(a, b);
+    for (let i = 0; i < exchanges; i++) {
+      await open(await seal(a, b), a, b);
+      await open(await seal(b, a), b, a);
+    }
+    if (opens) await open(late, a, b);
+    else await assert.rejects(open(late, a, b), /decryption failed/, `after ${exchanges} exchanges`);
+  }
+  for (const [messages, opens] of [[1990, true], [2010, false]]) {
+    const [a, b] = await pair();
+    const late = await seal(a, b);
+    for (let i = 0; i < messages; i++) await open(await seal(a, b), a, b);
+    if (opens) await open(late, a, b);
+    else await assert.rejects(open(late, a, b), /decryption failed/, `after ${messages} messages`);
+  }
+});
+
 test('sessions use the PQ prekey and later messages carry the PQ ratchet', async () => {
   const a = new Mem('a@alpha.test');
   const b = new Mem('b@beta.test');
