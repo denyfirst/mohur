@@ -8,7 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { Engine } from '../src/core/engine.mjs';
 import { Unreachable } from '../src/core/net.mjs';
-import { DAY, heard, passed } from '../src/core/time.mjs';
+import { DAY, heard, passed, whole } from '../src/core/time.mjs';
 import { aylin, nigar, MIN, world } from '../testing/world.mjs';
 
 const HOUR = 60 * MIN;
@@ -30,18 +30,28 @@ test('time the app sees pass counts as it passes', () => {
   }
 });
 
-test('a longer stretch counts one day at once, and the rest after seven days seen', () => {
+test('a longer stretch counts one day at once, and the rest after thirty days seen', () => {
   let t = after(heard(NOW, NOW), YEAR);
   assert.equal(t.at, NOW + DAY);
-  t = after(t, ...Array(6).fill(DAY), DAY - 1);
-  assert.equal(t.at, NOW + 8 * DAY - 1);
+  t = after(t, ...Array(29).fill(DAY), DAY - 1);
+  assert.equal(t.at, NOW + 31 * DAY - 1);
   t = after(t, 1);
-  assert.deepEqual(t, { at: NOW + YEAR + 7 * DAY, clock: NOW + YEAR + 7 * DAY, gaps: [] });
+  assert.deepEqual(t, { at: NOW + YEAR + 30 * DAY, clock: NOW + YEAR + 30 * DAY, gaps: [] });
   // The line itself: a day and a moment leaves that moment to wait.
-  assert.deepEqual(after(heard(NOW, NOW), DAY + 1).gaps, [{ ms: 1, wait: 7 * DAY }]);
+  assert.deepEqual(after(heard(NOW, NOW), DAY + 1).gaps, [{ ms: 1, wait: 30 * DAY }]);
 });
 
-test('an app closed at weekends is never ahead, and no more than two weekends behind', () => {
+test('the time with every stretch in full goes on as the clock does, and back with it', () => {
+  for (const off of [0, YEAR, -3 * HOUR]) {
+    const t = after(heard(NOW, NOW + off), HOUR, 10 * DAY, DAY, 40 * DAY, MIN);
+    assert.ok(t.at < NOW + 5 * DAY);
+    assert.equal(whole(t), NOW + 51 * DAY + HOUR + MIN);
+    assert.equal(whole(after(t, -20 * DAY)), NOW + 31 * DAY + HOUR + MIN);
+  }
+  assert.equal(whole(heard(NOW, NOW + YEAR)), NOW);
+});
+
+test('an app closed at weekends is never ahead, and no more than six weekends behind', () => {
   let t = heard(NOW, NOW);
   let most = 0;
   for (let week = 0; week < 60; week++) {
@@ -52,7 +62,7 @@ test('an app closed at weekends is never ahead, and no more than two weekends be
       assert.ok(t.gaps.length <= 8);
     }
   }
-  assert.equal(most, 2 * 40 * HOUR);
+  assert.equal(most, 6 * 40 * HOUR);
 });
 
 test('a clock put back takes back what it had jumped over, and time never goes back with it', () => {
@@ -60,7 +70,7 @@ test('a clock put back takes back what it had jumped over, and time never goes b
   assert.deepEqual(t, { at: NOW + DAY, clock: NOW, gaps: [{ ms: 0, wait: 0 }].slice(1) });
   // Of two stretches the later one goes first, and the rest of the other stays.
   t = after(heard(NOW, NOW), 3 * DAY, 4 * DAY, -4 * DAY);
-  assert.deepEqual(t.gaps, [{ ms: DAY, wait: 6 * DAY }]);
+  assert.deepEqual(t.gaps, [{ ms: DAY, wait: 29 * DAY }]);
   // Put back without a jump before it, nothing passes and nothing is owed.
   assert.deepEqual(after(heard(NOW, NOW), -YEAR), { at: NOW, clock: NOW - YEAR, gaps: [] });
   assert.equal(after(heard(NOW, NOW), -YEAR, DAY).at, NOW + DAY);
@@ -80,7 +90,7 @@ function app(t, { data = {}, clock = NOW, retention = 7 } = {}) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, 'sent'));
   for (const id of [FILE, COPY]) fs.writeFileSync(path.join(dir, 'sent', id), 'sealed');
-  const a = { clock, date: undefined, saves: 0, dir };
+  const a = { clock, ticks: undefined, date: undefined, saves: 0, dir };
   const vault = {
     file: path.join(dir, 'vault.bin'), save: async () => { a.saves++; },
     data: {
@@ -100,8 +110,12 @@ function app(t, { data = {}, clock = NOW, retention = 7 } = {}) {
       return { orgs: [], people: [], directory: 1, retention };
     },
   };
-  a.e = new Engine(vault, net, { appVersion: '0.2.0', clock: () => a.clock });
-  a.e.token = 't';
+  // Started again, it knows no more than its vault does.
+  a.start = () => {
+    a.e = new Engine(vault, net, { appVersion: '0.2.0', clock: () => a.clock, ticks: () => a.ticks ?? performance.now() });
+    a.e.token = 't';
+  };
+  a.start();
   a.ids = () => (a.e.vault.data.convs[nigar] || []).map((m) => m.id);
   a.copies = () => fs.readdirSync(path.join(dir, 'sent'));
   // open is the app opened for a moment: it tidies as it starts. Its loop
@@ -186,16 +200,67 @@ test('an app that hears no server still deletes in time, by the days it sees, an
   assert.deepEqual(b.ids(), all);
   b.e.vault.data.convs[nigar].push(message('later', -30 * DAY));
   const each = [];
-  for (let n = 1; n <= 8; n++) {
+  for (let n = 1; n <= 30; n++) {
     b.clock += DAY;
     await b.open();
     each.push(b.ids().join(' '));
   }
   // What was there goes as the days add up to its seven, and what came after
-  // the stretch on the very day it is due.
-  assert.deepEqual(each, [...Array(5).fill(0).map((_, i) => (i ? 'new later' : `${FILE} new later`)), 'later', 'later', '']);
+  // the stretch once the stretch counts in full.
+  assert.deepEqual(each, [`${FILE} new later`, ...Array(4).fill('new later'), ...Array(24).fill('later'), '']);
   // The time carried on is kept, or each start would count from the same day.
-  assert.ok(b.saves >= 8);
+  assert.ok(b.saves >= 30);
+});
+
+// C69: the wrong clock and the server that cannot be reached go together, as
+// no certificate is good a year from now.
+test('a clock a year ahead that is set right within thirty days of use loses nothing', async (t) => {
+  const a = app(t, { retention: 90 });
+  a.clock += YEAR;
+  for (let n = 0; n < 29; n++) {
+    await a.open();
+    assert.deepEqual(a.ids(), all, `day ${n}`);
+    a.clock += DAY;
+  }
+  a.clock -= YEAR;
+  await a.open();
+  assert.deepEqual(a.ids(), all);
+  assert.deepEqual(a.copies(), [], 'a copy of a file goes after its thirty days');
+});
+
+test('a right clock is not called wrong after days closed, or asleep, with no server to ask', async (t) => {
+  const off = (a) => a.e.snapshot({}).clockOff;
+  for (const closed of [true, false]) {
+    for (const ahead of [0, 3 * HOUR, -3 * HOUR]) {
+      const a = app(t);
+      a.ticks = 0;
+      a.clock = NOW + ahead;
+      await a.sync(NOW);
+      assert.equal(off(a), ahead);
+      for (const days of [10, 1, 40]) {
+        a.clock += days * DAY;
+        a.ticks += days * DAY;
+        if (closed) a.start();
+        await a.open();
+        assert.equal(off(a), ahead, `${closed ? 'closed' : 'asleep'} for ${days} days, ${ahead / HOUR} hours ahead`);
+      }
+      // The next answer decides.
+      await a.sync(a.clock - HOUR);
+      assert.equal(off(a), HOUR);
+    }
+  }
+});
+
+test('a clock that jumps while the app runs is still called wrong, until it is set right', async (t) => {
+  const a = app(t);
+  a.ticks = 0;
+  await a.sync(NOW);
+  a.clock += 10 * DAY;
+  await a.open();
+  assert.equal(a.e.snapshot({}).clockOff, 9 * DAY);
+  a.clock -= 10 * DAY;
+  await a.sync(NOW);
+  assert.equal(a.e.snapshot({}).clockOff, 0);
 });
 
 test('time carried on is saved once an hour, not at every look', async (t) => {
@@ -253,7 +318,7 @@ test('what a clock ahead wrote is dated back once it is right, so it stays no lo
   const a = app(t, { clock: NOW + YEAR });
   const d = a.e.vault.data;
   d.convs[nigar].push(message('ahead', -YEAR), message('odd', 0, { at: 9e15 }), message('words', 0, { at: 'soon' }), message('never', 0, { at: undefined }));
-  d.pins[nigar] = { name: 'Nigar', devices: {}, gone: { 2: { identityKey: 'k', at: NOW + YEAR }, 3: { identityKey: 'k', at: NOW - DAY } } };
+  d.pins[nigar] = { name: 'Nigar', devices: {}, gone: { 2: { identityKey: 'k', at: NOW + YEAR }, 3: { identityKey: 'k', at: NOW - DAY } }, missing: NOW + YEAR };
   d.signal.retired = [{ id: 1, at: NOW + YEAR }, { id: 2, at: NOW - DAY }];
   d.signal.preKeyAt = { 5: { made: 0, gone: NOW + YEAR }, 6: { made: 0 } };
   const stamps = () => d.convs[nigar].slice(3).map((m) => [m.at, m.received]);
@@ -267,7 +332,7 @@ test('what a clock ahead wrote is dated back once it is right, so it stays no lo
   const right = a.e.vault.data.time.at;
   assert.equal(right, NOW + DAY, 'the day the jump counted');
   assert.deepEqual(stamps()[0], [right, right]);
-  assert.deepEqual([d.pins[nigar].gone[2].at, d.pins[nigar].gone[3].at], [right, NOW - DAY]);
+  assert.deepEqual([d.pins[nigar].gone[2].at, d.pins[nigar].gone[3].at, d.pins[nigar].missing], [right, NOW - DAY, right]);
   assert.deepEqual(d.signal.retired.map((r) => r.at), [right, NOW - DAY]);
   assert.deepEqual(d.signal.preKeyAt, { 5: { made: 0, gone: right }, 6: { made: 0 } });
   await a.sync(NOW);

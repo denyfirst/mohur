@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -105,6 +106,124 @@ test('the key is made once, sealed, read back, and sealed again when the system 
   await assert.rejects(Vault.open(p.file, keyFile(p, { available: async () => false })), (e) => !(e instanceof Unopenable) && /no protected storage/.test(e.message));
   fs.writeFileSync(p.key, 'garbage');
   await assert.rejects(Vault.open(p.file, keyFile(p)), (e) => e instanceof Unopenable && e.kind === 'key' && /cannot be unsealed/.test(e.message));
+});
+
+// F7: Windows asks for a key to be sealed again, and that fails or stops.
+test('a key that cannot be sealed again stays as it is, and the vault opens', async (t) => {
+  const p = place(t);
+  const v = await Vault.open(p.file, keyFile(p));
+  v.data = { secret: 'kept' };
+  await v.save();
+  const older = fs.readFileSync(p.key, 'utf8').replace('sealed:', 'older:');
+  fs.writeFileSync(p.key, older);
+  const other = 'sealed:' + crypto.randomBytes(32).toString('base64');
+  let there;
+  const ways = {
+    'sealing fails': async () => { there = fs.readFileSync(p.key, 'utf8'); throw new Error('no user store'); },
+    'what was sealed does not open': async () => Buffer.from('garbage'),
+    'what was sealed is another key': async () => Buffer.from(other),
+    'nothing was sealed': async () => undefined,
+  };
+  for (const [way, seal] of Object.entries(ways)) {
+    const lines = [];
+    assert.equal((await Vault.open(p.file, keyFile(p, { seal, log: (m) => lines.push(m) }))).data.secret, 'kept', way);
+    assert.equal(fs.readFileSync(p.key, 'utf8'), older, way);
+    assert.equal(lines.length, 1, way);
+    assert.match(lines[0], /^the vault key was not sealed again, and stays as it was: /);
+    assert.ok(!lines[0].includes(older.slice(6)), 'the key itself is in no log');
+  }
+  assert.equal(there, older, 'nothing was written before the key was sealed');
+  // The next start that can seal it does.
+  assert.equal((await Vault.open(p.file, keyFile(p))).data.secret, 'kept');
+  assert.equal(fs.readFileSync(p.key, 'utf8'), older.replace('older:', 'sealed:'));
+  assert.deepEqual(names(p), ['vault.bin', 'vault.key']);
+});
+
+test('a key sealed again takes the old one\'s place only once it is written whole', async (t) => {
+  const p = place(t);
+  const v = await Vault.open(p.file, keyFile(p));
+  v.data = { secret: 'kept' };
+  await v.save();
+  const older = fs.readFileSync(p.key, 'utf8').replace('sealed:', 'older:');
+  fs.writeFileSync(p.key, older);
+  // The file cannot take its place, as when the disk fails.
+  let before;
+  const rename = t.mock.method(fsp, 'rename', async (from, to) => {
+    before = [path.basename(from), fs.readFileSync(from, 'utf8'), path.basename(to), fs.readFileSync(to, 'utf8')];
+    throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
+  });
+  assert.equal((await Vault.open(p.file, keyFile(p))).data.secret, 'kept');
+  rename.mock.restore();
+  assert.match(before[0], /^vault\.key\.[0-9a-f]{12}\.tmp$/);
+  assert.deepEqual(before.slice(1), [older.replace('older:', 'sealed:'), 'vault.key', older]);
+  assert.equal(fs.readFileSync(p.key, 'utf8'), older);
+  assert.deepEqual(names(p), ['vault.bin', 'vault.key']);
+  // What a stop right before that leaves goes at the next start: it holds a
+  // key. So does one of the key being changed to.
+  for (const n of ['vault.key.0a1b2c3d4e5f.tmp', 'vault.key.next.0a1b2c3d4e5f.tmp']) fs.writeFileSync(path.join(p.dir, n), 'sealed:');
+  assert.equal((await Vault.open(p.file, keyFile(p))).data.secret, 'kept');
+  assert.deepEqual(names(p), ['vault.bin', 'vault.key']);
+});
+
+test('a first key that would not open again is not kept, and never takes the place of another', async (t) => {
+  const p = place(t);
+  for (const seal of [async () => { throw new Error('no user store'); }, async () => Buffer.from('garbage')]) {
+    await assert.rejects(Vault.open(p.file, keyFile(p, { seal })), (e) => !(e instanceof Unopenable));
+    assert.deepEqual(names(p), []);
+  }
+  // Another start made one meanwhile.
+  const theirs = 'sealed:' + crypto.randomBytes(32).toString('base64');
+  const seal = async (text) => { fs.writeFileSync(p.key, theirs); return sealing.seal(text); };
+  await assert.rejects(Vault.open(p.file, keyFile(p, { seal })), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(p.key, 'utf8'), theirs);
+});
+
+test('a new key that cannot be read just now is not deleted while the vault may be under it', async (t) => {
+  const p = place(t);
+  const next = p.key + '.next';
+  const kf = Object.assign(keyFile(p), { keep: async () => { throw new Error('stopped'); } });
+  const v = await Vault.open(p.file, kf);
+  v.data = { secret: 'renewed' };
+  assert.equal(await v.renew(), true);
+  const sealed = fs.readFileSync(next, 'utf8');
+  const oldKey = fs.readFileSync(p.key, 'utf8');
+  const there = () => [fs.readFileSync(p.key, 'utf8'), fs.readFileSync(next, 'utf8')];
+  // Another program holds the file.
+  const read = fsp.readFile;
+  const busy = t.mock.method(fsp, 'readFile', async (f, ...rest) => {
+    if (f === next) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return read(f, ...rest);
+  });
+  await assert.rejects(Vault.open(p.file, keyFile(p)), (e) => e.code === 'EBUSY' && !(e instanceof Unopenable));
+  busy.mock.restore();
+  assert.deepEqual(there(), [oldKey, sealed]);
+  // Windows does not unseal it this time.
+  const unseal = async (s) => { if (s.toString() === sealed) throw new Error('not now'); return sealing.unseal(s); };
+  await assert.rejects(Vault.open(p.file, keyFile(p, { unseal })), (e) => e instanceof Unopenable);
+  assert.deepEqual(there(), [oldKey, sealed]);
+  assert.equal((await Vault.open(p.file, keyFile(p))).data.secret, 'renewed');
+  assert.deepEqual(names(p), ['vault.bin', 'vault.key']);
+  // One the vault is not under goes, once the vault opened without it.
+  await keyFile(p).make();
+  const made = fs.readFileSync(next, 'utf8');
+  const blind = async (s) => { if (s.toString() === made) throw new Error('not now'); return sealing.unseal(s); };
+  assert.equal((await Vault.open(p.file, keyFile(p, { unseal: blind }))).data.secret, 'renewed');
+  assert.deepEqual(names(p), ['vault.bin', 'vault.key']);
+});
+
+test('a new key that would not open again is not changed to', async (t) => {
+  const p = place(t);
+  const kf = keyFile(p);
+  const v = await Vault.open(p.file, kf);
+  v.data = { n: 1 };
+  await v.save();
+  const oldKey = fs.readFileSync(p.key);
+  kf.seal = async () => Buffer.from('garbage');
+  v.data = { n: 2 };
+  assert.equal(await v.renew(), false);
+  assert.deepEqual(fs.readFileSync(p.key), oldKey);
+  assert.deepEqual(names(p), ['vault.bin', 'vault.key']);
+  assert.equal((await Vault.open(p.file, keyFile(p))).data.n, 2);
 });
 
 test('a change in several steps is never saved in part, and holds up no save after it', async (t) => {
@@ -261,7 +380,7 @@ test('removing the vault deletes it, what writes left, and both keys', async (t)
   v.data = { secret: 'gone' };
   await v.save();
   await keyFile(p).make();
-  fs.writeFileSync(path.join(p.dir, 'vault.bin.0a1b2c3d4e5f.tmp'), 'old');
+  for (const n of ['vault.bin', 'vault.key', 'vault.key.next']) fs.writeFileSync(path.join(p.dir, n + '.0a1b2c3d4e5f.tmp'), 'old');
   fs.writeFileSync(path.join(p.dir, 'notes.txt'), 'not ours');
   await v.remove();
   assert.deepEqual(names(p), ['notes.txt']);

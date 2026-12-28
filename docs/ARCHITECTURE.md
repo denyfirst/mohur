@@ -344,22 +344,25 @@ the admin can ask them.
 A person or a device number the server does not know at all, as after a
 restore from a copy made before they joined, gets 401 with `code: "unknown"`.
 So does every other sign-in that proves no key: a known device signed with
-another key, or a removed one that did not sign with the key it had. Each
-of them takes one signature check, against a key nobody holds when the
-server knows none, so no answer and no delay tells who has Mohur, or with
-how many devices.
-Nothing is proved by that answer, so the app only says so, signs in again
-only once a minute, and offers **Join again**, as a removed app does too. Join
-again sets what the app holds aside and shows the join screen, for a new
-invite or a code from another of the person's computers; until then the
-person can go back to reading. A sign-in still under way then changes
-nothing after it: its session is not kept, and a late removed answer does not
-stop the computer that joins next. Joining the same organization brings back
-the conversations, read marks, blocks and the keys the app trusted for people,
-those of its own organization only under the same organization key, so a
-changed key is still noticed. The old keys, sessions and anything still
-waiting to go out stay behind, the waiting messages shown as not sent. Joining
-another organization deletes what was set aside, as the app says first.
+another key, or a removed one that did not sign with the key it had. Each of
+them takes one signature check, against a key nobody holds when the server
+knows none, so no answer and no delay tells who has Mohur, or with how many
+devices. Nothing is proved by that answer, so the app only says so, signs in
+again only once a minute, and offers **Join again**, as a removed app does
+too. Join again sets what the app holds aside and shows the join screen, for a
+new invite or a code from another of the person's computers; until then the
+person can go back to reading. Going back keeps the keys that may have gone
+out with an invite or a code: the server may have added the computer though
+its answer was lost, and takes that invite again only with the same keys. They
+go once the app has joined, or once its server knows it again. A sign-in still
+under way when a person joins again changes nothing after it: its session is
+not kept, and a late removed answer does not stop the computer that joins
+next. Joining the same organization brings back the conversations, read marks,
+blocks and the keys the app trusted for people, those of its own organization
+only under the same organization key, so a changed key is still noticed. The
+old keys, sessions and anything still waiting to go out stay behind, the
+waiting messages shown as not sent. Joining another organization deletes what
+was set aside, as the app says first.
 
 When the server cannot read or write what it keeps, as on a full disk, a
 sign-in, joining and every call about devices answer 503 or 500 and say so.
@@ -394,9 +397,13 @@ while it lasts.
 - **Pins go with the list and with what the app holds.** Each read of the
   list drops the pins of people it does not name and of whom the app holds
   nothing: no conversation, session, block, departure, message waiting to be
-  checked and none waiting to go. A list that names them again takes them as
-  new. The people of a partner whose key is not confirmed are left as they
-  were. So a partner naming new people at every read grows no vault. A
+  checked and none waiting to go. Those it holds only a session with, as with
+  someone whose messages the organization's retention deleted, stay so that
+  what they send opens if the list names them again, but no more than 200 of
+  each organization: past that, those who left the list first go, their
+  sessions with them. A list that names someone again whose pins are gone
+  takes them as new. The people of a partner whose key is not confirmed are
+  left as they were. So a partner naming new people at every read grows no vault. A
   change in the directory is read no sooner than 30 seconds after the last
   read, as a partner can change its own every 10 seconds and each read checks
   every certificate in it.
@@ -434,7 +441,8 @@ while it lasts.
   the conversation with them, if there is one: "Aylin added a device. It was
   confirmed by alpha.denyfirst.dev." A device added to one's own account
   shows as a notice on the person's other devices, except the one that
-  approved it and those added before a device joined. It says the
+  approved it, whose person pressed Add there, also when the answer to that
+  was lost, and those added before a device joined. It says the
   computer's name and when it was added, with **It was me** and **Remove
   it**, and goes with its device.
 - **So is a removed device that comes back.** A removed computer deletes its
@@ -549,16 +557,21 @@ partner's people keep their copies as their own organization chooses.
   removed, so a later choice neither spares nor reaches anyone removed
   before.
 
-A clock that is wrong, or jumps, deletes nothing before its time. An app
-deletes by age only when two clocks say so: its computer's, and its server's,
-which every answer carries in its `Date`. What a message's age counts from is
-taken from the later of the two. So a computer set a year ahead loses nothing,
-nor does one that was behind once it is set right, and a server whose clock is
-wrong deletes nothing at its apps. While an app hears no server, as one that
-was removed, it carries the server's time on by its own clock: what it sees
-pass counts as it passes, and a longer stretch, when it was closed or the
-clock jumped, counts as one day at once and in full after seven more days it
-has seen. So it then deletes somewhat late, never early. A time later than
+A clock that is wrong, or jumps, deletes nothing before its time while the app
+hears its server. An app deletes by age only when two clocks say so: its
+computer's, and its server's, which every answer carries in its `Date`. What a
+message's age counts from is taken from the later of the two. So a computer
+that was behind loses nothing once it is set right, and a server whose clock
+is wrong deletes nothing at its apps. While an app hears no server, as one
+that was removed, it carries the server's time on by its own clock: what it
+sees pass counts as it passes, and a longer stretch, when it was closed or the
+clock jumped, counts as one day at once and in full after thirty more days it
+has seen. So it then deletes somewhat late. It deletes early in one case: a
+clock far ahead also makes every certificate look expired, so the app hears no
+server, and if it stays so through thirty days of use, what the clock jumped
+over counts, and messages go by it. Nothing on the computer tells that from an
+app that was closed for as long; until then, setting the clock right loses
+nothing, and the app says why its server cannot be reached. A time later than
 both clocks, written while one of them was ahead, is taken back to now, so
 nothing stays for it. A message that waits for its sender to be checked goes
 by the same two clocks. What a removed app hides for some days (see A person's
@@ -569,7 +582,11 @@ kept, go by the computer's own, or a server could date what people write and
 keep old keys alive. So the window says when the computer's clock and its
 server's, as the last answer gave it, are five minutes or more apart, as
 Kerberos allows: how far, which way, and that the times on messages, here and
-on those the person sends, follow the computer's clock.
+on those the person sends, follow the computer's clock. Days the app was
+closed, or the computer slept, with no server to hear since, do not make a
+right clock wrong: for this alone they count in full at once, unless the clock
+moved ahead by more than the time that passed while the app ran, as a counter
+no one sets tells.
 
 Making the time shorter asks first, since it cannot be undone. Choosing either
 is recorded in the event log. The server's own times are fixed and the Server
@@ -845,7 +862,10 @@ copied it, and a saved file stays where it was saved.
   extension: a shortcut's icon is fetched from wherever the file says as soon
   as its folder is shown, which can hand the person's Windows sign-in to a
   stranger's server, and "invoice.pdf.pif" shows as "invoice.pdf". Such a file
-  is offered with `.download` at the end of its name, as browsers do.
+  is offered with `.download` at the end of its name, as browsers do. The
+  name it is saved under decides: one too long is cut, and if the cut leaves a
+  name Windows acts on, or a program where the name sent was none, that one
+  gets `.download` too.
 - Every file saved is marked as coming from the internet, with a
   `Zone.Identifier` stream, so SmartScreen asks before running it and Office
   opens it closed to changes, its macros blocked. One's own sent files too: a
@@ -992,15 +1012,15 @@ the person's own devices:
 
 Each block and unblock carries when it was made, and on every device the
 latest change for each person wins, in whatever order the changes arrive. A
-change is dated by the earlier of the device's clock and its server's, and is
-always later than the last one that device knows of, by a millisecond at
-least. So a device whose clock is wrong decides nothing for good: the next
-change made after its own was heard of comes after it. A change from another
-device dated more than a day past both clocks is taken as that day, so no
-time, a stolen device's neither, keeps a block for ever. Two changes at the
-same moment leave the person blocked. From a device the person no longer has,
-which may be a stolen one, a block is taken for the 31 days its messages are,
-and unblocking is not.
+change is dated by the earlier of the device's clock and its server's, carried
+on in full over days the app was closed, and is always later than the last one
+that device knows of, by a millisecond at least. So a device whose clock is
+wrong decides nothing for good: the next change made after its own was heard
+of comes after it. A change from another device dated more than a day past
+both clocks is taken as that day, so no time, a stolen device's neither, keeps
+a block for ever. Two changes at the same moment leave the person blocked.
+From a device the person no longer has, which may be a stolen one, a block is
+taken for the 31 days its messages are, and unblocking is not.
 
 Each device also passes the whole list, with times, to the person's other
 devices whenever the set of them changes, and once a week. A computer added
@@ -1568,15 +1588,22 @@ mobile apps.
   file a write could not finish is deleted then, and any left by a stop is
   deleted when the vault is next opened, as it holds what the vault held:
   otherwise it would outlast the organization's retention and an erase.
+- A key that is there is replaced the same way. Nothing opens the vault
+  without it, so a key is sealed first, the sealing is opened again to see that
+  it holds the same key, and only then does a file with it take the old one's
+  place. When the operating system asks for the key to be sealed again and that
+  fails, or the app stops in the middle, the file stays as it was, the app
+  opens with it, and the next start tries again.
 - When a removed app erases, when what it held for joining again is deleted
   after its days, and when it joins again and what it set aside goes, the
   vault is written under a new key and the old key is deleted, so no copy of
   the vault from before, wherever one was left, opens again. The
   new key is written beside the old one first, and takes its place only once
   the vault is written under it, so after any stop one of the two opens the
-  vault. When an erase cannot be written, a full disk say, and nothing is held
-  to come back, the vault and its keys are deleted instead, which needs no
-  room; the app then starts as a new one.
+  vault. A new key that cannot be read just then is not deleted before the
+  vault has opened without it. When an erase cannot be written, a full disk
+  say, and nothing is held to come back, the vault and its keys are deleted
+  instead, which needs no room; the app then starts as a new one.
 - A second start of the app opens nothing: it brings the first one's window to
   the front and ends, so two apps never write one vault.
 - A vault this computer can no longer open is told apart from one it cannot

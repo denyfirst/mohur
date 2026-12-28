@@ -309,6 +309,51 @@ test('the pins of people no longer listed go once this app holds nothing of them
   assert.equal(Object.keys(d.pins).filter((a) => a.startsWith('p')).length, 200);
 });
 
+// F20: a session kept the keys of whoever a list ever named, for good.
+test('of people no longer listed whom this app only has a session with, 200 of each organization stay, the last to leave', { timeout: 30000 }, async () => {
+  const s = world();
+  await s.A.e.syncContacts();
+  const d = s.A.e.vault.data;
+  const session = Object.values(d.signal.sessions)[0] || 'AA';
+  const add = (a) => {
+    d.pins[a] = { name: 'x', devices: { 1: { identityKey: 'k', issued: 1 } }, gone: {} };
+    d.signal.sessions[`${a}.1`] = session;
+    d.signal.sessions[`${a}.2`] = session;
+  };
+  const here = (domain, k) => Object.keys(d.pins).filter((a) => a.startsWith(k) && a.endsWith('@' + domain)).length;
+  const sessions = (k) => Object.keys(d.signal.sessions).filter((a) => a.startsWith(k)).length;
+  const listed = await someone(s, 'back@alpha.example');
+  await listed.e.sendText(aylin, 'hi');
+  await s.A.e.pollOnce();
+  delete d.convs['back@alpha.example'];
+  delete s.listed['back@alpha.example'];
+  for (let i = 0; i < 150; i++) add(`first${i}@alpha.example`);
+  add('talked@alpha.example');
+  d.convs['talked@alpha.example'] = [{ id: 'C'.repeat(22), dir: 'in', kind: 'text', text: 'hi', at: s.now, received: s.now }];
+  for (let i = 0; i < 150; i++) add(`first${i}@beta.example`);
+  await s.A.e.syncContacts(true);
+  assert.deepEqual([here('alpha.example', 'first'), here('beta.example', 'first')], [150, 150], 'under the number nothing goes');
+  s.now += DAY;
+  // Listed again meanwhile, one counts as left anew, and what they send opens.
+  s.listed['back@alpha.example'] = [1];
+  await s.A.e.syncContacts(true);
+  await listed.e.sendText(aylin, 'back again');
+  await s.A.e.pollOnce();
+  assert.deepEqual(s.A.texts('back@alpha.example'), ['in: back again']);
+  delete d.convs['back@alpha.example'];
+  delete s.listed['back@alpha.example'];
+  for (let i = 0; i < 150; i++) add(`second${i}@alpha.example`);
+  await s.A.e.syncContacts(true);
+  assert.deepEqual([here('alpha.example', 'first'), here('alpha.example', 'second'), here('alpha.example', 'back')], [49, 150, 1]);
+  assert.deepEqual([sessions('first'), sessions('second')], [2 * (49 + 150), 300], 'their sessions go with them');
+  assert.equal(here('beta.example', 'first'), 150, 'another organization has its own number');
+  assert.ok(d.pins['talked@alpha.example'] && d.signal.sessions['talked@alpha.example.1'], 'a conversation keeps its keys');
+  // Whoever is left stays from then on, by the time they left.
+  s.now += DAY;
+  await s.A.e.syncContacts(true);
+  assert.equal(here('alpha.example', 'first'), 49);
+});
+
 // The window gets the conversation it has open alone (S37).
 test('the window gets the conversation it has open alone, its newest messages, and how many came before', () => {
   const s = world();

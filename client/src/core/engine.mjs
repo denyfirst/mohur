@@ -12,7 +12,7 @@ import { b64, unb64, sign, ContextSession, ContextLink, ContextRemove, readTXT, 
 import { HttpError, Unreachable } from './net.mjs';
 import { actsAlone, canRun, cleanFileName, cutName, MAX_NAME } from './files.mjs';
 import { applyReceipt, batches, within, MAX_IDS } from './receipts.mjs';
-import { DAY, heard, passed } from './time.mjs';
+import { DAY, heard, passed, whole } from './time.mjs';
 
 // One-time prekeys. A batch of 100 goes up when the server holds fewer than
 // 20 of this device's, and a server holds at most 200. One the server no
@@ -117,6 +117,9 @@ const KEPT_MOST = 256 << 20;
 // this many in all, or people listed one after another would each leave one
 // (F6).
 const LINES_DAY = 200;
+// Of how many people of one organization this app keeps no more than their
+// keys once the list names them no longer (F20).
+const UNLISTED_MOST = 200;
 // What the person hears of a message this computer could not save, and so did
 // not send.
 const UNSAVED = 'This computer could not save your message, so it was not sent. Check that its disk has room, and send it again.';
@@ -448,6 +451,7 @@ export class Engine extends EventEmitter {
       migratePins(at.pins, this.clock());
       migrateRead(at);
     }
+    this.#since = { clock: this.clock(), ticks: this.ticks() };
     const d = vault.data;
     if (d && !d.time) {
       const at = newestIn(this.#parts()) || this.clock();
@@ -496,6 +500,7 @@ export class Engine extends EventEmitter {
   #heard = (t) => {
     if (!this.joined) return;
     this.vault.data.time = heard(t, this.clock());
+    this.#since = { clock: this.clock(), ticks: this.ticks() };
     // The window hears of a clock that moved by CLOCK_OFF since it last
     // heard, as one that comes to be off, or is set right, does; not of
     // every answer.
@@ -509,12 +514,25 @@ export class Engine extends EventEmitter {
   // #clockOff is how far this computer's clock was ahead of its server's, or
   // behind it when below 0, at the server's last answer: the times on
   // messages follow this computer's clock, so the window says so when it is
-  // CLOCK_OFF or more. 0 otherwise.
+  // CLOCK_OFF or more. 0 otherwise. Days the app was closed for, with no
+  // server to ask since, do not make a right clock wrong, so they count in
+  // full here (F17), unless the clock is known to have jumped.
   #clockOff() {
     const t = this.vault.data && this.vault.data.time;
-    const off = t && Number.isFinite(t.clock) && Number.isFinite(t.at) ? t.clock - t.at : 0;
+    const off = t && Number.isFinite(t.clock) && Number.isFinite(t.at) ? t.clock - (this.#jumped() ? t.at : whole(t)) : 0;
     return Math.abs(off) >= CLOCK_OFF ? off : 0;
   }
+
+  // #jumped says whether this computer's clock moved ahead by more than the
+  // time that passed, by the counter no one sets, since the app started or
+  // last heard its server: someone set it, or it is wrong. What passed while
+  // the app was closed no counter tells.
+  #jumped() {
+    const s = this.#since;
+    return (this.clock() - s.clock) - (this.ticks() - s.ticks) >= CLOCK_OFF;
+  }
+
+  #since = { clock: 0, ticks: 0 };
 
   #clockTold = 0;
 
@@ -526,6 +544,17 @@ export class Engine extends EventEmitter {
 
   #earliest() { return Math.min(...this.#bothClocks()); }
   #latest() { return Math.max(...this.#bothClocks()); }
+
+  // #dated is the time to give what the person decides now, which their other
+  // computers compare with what was decided there: the earlier clock, with
+  // the days this app was closed for counted in full. Counted as one, a
+  // decision after a week away would lose to one made in that week (F15). A
+  // clock known to have jumped dates nothing so far ahead.
+  #dated() {
+    const now = this.clock();
+    const { time } = this.vault.data || {};
+    return time && !this.#jumped() ? Math.min(now, whole(passed(time, now))) : this.#earliest();
+  }
 
   // #tick carries the server's time on, and reports whether that is worth
   // saving.
@@ -557,6 +586,7 @@ export class Engine extends EventEmitter {
       for (const w of Array.isArray(d.waiting) ? d.waiting : []) if (w && w.received > now) set(w, 'received', now);
       for (const pin of Object.values(d.pins || {})) {
         for (const g of Object.values((pin && pin.gone) || {})) if (g.at > now) set(g, 'at', now);
+        if (pin && pin.missing > now) set(pin, 'missing', now);
       }
       // A block's time may be up to a day later (#setBlock). Only one more
       // than a day past that is from a clock that was ahead.
@@ -709,19 +739,28 @@ export class Engine extends EventEmitter {
       if (!d.removed && !d.unknown) throw new Error('This app is still part of its organization.');
       this.running = false;
       this.token = null;
-      this.vault.data = { v: d.v, me: null, kept: d, time: d.time };
+      const { again, ...kept } = d;
+      this.vault.data = { ...(again || { v: d.v, me: null }), kept, time: d.time };
       await this.vault.save();
       this.changed();
     });
   }
 
-  // backToKept returns to what was set aside, unjoined as before. Keys made
-  // for a join that did not finish go.
+  // backToKept returns to what was set aside, unjoined as before. Keys that
+  // may have gone out with an invite or a code are set aside in turn, for
+  // when the person joins again after all: the server may have added this
+  // computer with them, its answer lost, and takes the same invite only with
+  // the same keys (F19). They go once the app joined, or its server knows it
+  // again.
   async backToKept() {
     return this.serial(async () => {
-      const d = this.vault.data;
-      if (!d || !d.kept) throw new Error('There is nothing to go back to.');
-      this.vault.data = { ...d.kept, time: d.time };
+      const { kept, time, ...rest } = this.vault.data || {};
+      if (!kept) throw new Error('There is nothing to go back to.');
+      const p = rest.pending;
+      const again = p && (p.join || p.ask) ? rest : null;
+      // As after forgetLink: with a code, the person enters it again.
+      if (again) delete p.link;
+      this.vault.data = { ...kept, time, ...(again ? { again } : {}) };
       await this.vault.save();
       this.changed();
     });
@@ -861,6 +900,7 @@ export class Engine extends EventEmitter {
     this.token = res.token;
     if (d.unknown) {
       delete d.unknown;
+      delete d.again;
       await this.vault.save();
       this.changed();
     }
@@ -987,7 +1027,7 @@ export class Engine extends EventEmitter {
     if (cert.address === this.me.address) {
       // There is at most one for each device the person has: a notice goes
       // with its device.
-      if (!back && (!d.devicesKnown || this.#approved.has(cert.device))) return;
+      if (!back && (!d.devicesKnown || this.#approved.has(cert.identityKey))) return;
       (d.notices ||= []).push({ id: newId(), kind: 'device-added', device: cert.device, at: this.clock(), ...(back ? { back } : {}) });
       return;
     }
@@ -1029,8 +1069,11 @@ export class Engine extends EventEmitter {
   }
 
   // #dropUnknown drops the pins of people the list just read does not name
-  // and this app holds nothing of: no conversation, session, block,
-  // departure, message waiting to be checked or waiting to go. A list that
+  // and this app holds nothing of: no conversation, block, departure, message
+  // waiting to be checked or waiting to go. Those it has a session with stay
+  // meanwhile, UNLISTED_MOST of each organization: what they send once they
+  // are listed again would not open without it. Past that, those the list
+  // left out first go first, their sessions with them (F20). A list that
   // names someone again takes them as new. Without this, a partner naming
   // new people at every read would grow every vault for good (S50). A
   // conversation of notices alone holds nothing anyone wrote, so it goes too:
@@ -1051,10 +1094,29 @@ export class Engine extends EventEmitter {
     for (const [address, conv] of Object.entries(d.convs)) {
       if (Array.isArray(conv) && conv.every((m) => m && m.dir === 'system') && !stays(address)) delete d.convs[address];
     }
-    for (const id of Object.keys(d.signal.sessions)) keep.add(id.slice(0, id.lastIndexOf('.')));
-    for (const address of Object.keys(d.pins)) {
-      if (stays(address) || (Array.isArray(own(d.convs, address)) && d.convs[address].length)) continue;
-      delete d.pins[address];
+    const sessions = new Map();
+    for (const id of Object.keys(d.signal.sessions)) {
+      const address = id.slice(0, id.lastIndexOf('.'));
+      sessions.set(address, [...(sessions.get(address) || []), id]);
+    }
+    const only = new Map();
+    for (const [address, pin] of Object.entries(d.pins)) {
+      if (stays(address) || (Array.isArray(own(d.convs, address)) && d.convs[address].length)) {
+        delete pin.missing;
+      } else if (sessions.has(address)) {
+        pin.missing ||= this.#latest();
+        const domain = address.slice(address.indexOf('@') + 1);
+        only.set(domain, [...(only.get(domain) || []), address]);
+      } else {
+        delete d.pins[address];
+      }
+    }
+    for (const list of only.values()) {
+      list.sort((a, b) => d.pins[a].missing - d.pins[b].missing);
+      for (const address of list.slice(0, Math.max(0, list.length - UNLISTED_MOST))) {
+        for (const id of sessions.get(address)) delete d.signal.sessions[id];
+        delete d.pins[address];
+      }
     }
   }
 
@@ -1594,7 +1656,7 @@ export class Engine extends EventEmitter {
     return this.serial(async () => {
       this.#person(address);
       if (this.#blocked(address) === on) return;
-      const at = Math.max(this.#earliest(), this.#blockedAt(address) + 1);
+      const at = Math.max(this.#dated(), this.#blockedAt(address) + 1);
       this.#setBlock(address, on, at);
       await this.vault.save();
       this.changed();
@@ -3016,8 +3078,9 @@ export class Engine extends EventEmitter {
 
   // #link is the code this computer shows, while it waits.
   #link = null;
-  // #approved holds the devices this computer approved while it runs; they
-  // need no notice here.
+  // #approved holds the keys of the devices this computer approved while it
+  // runs; they need no notice here, also when the answer to that was lost
+  // (F30).
   #approved = new Set();
 
   static parseLinkCode(text) {
@@ -3180,11 +3243,11 @@ export class Engine extends EventEmitter {
     const sig = sign(key, ContextLink, l.id, this.me.address, l.asked.label, l.asked.identityKey, l.asked.authKey);
     // From here on the server may have added it, whatever is heard of it.
     l.approved = true;
+    this.#approved.add(l.asked.identityKey);
     const res = await this.api('POST', '/api/v1/devices/link/approve', { body: { link: l.id, sig } }).catch((e) => {
       throw e instanceof Unreachable ? new Unreachable('Your server did not answer. If this question stays, press Add again.') : e;
     });
     this.#link = null;
-    if (Number.isInteger(res && res.device)) this.#approved.add(res.device);
     // The computer is added once the server said so; the list read after
     // that shows it, or the next one does. Whom this person blocked goes to
     // it at once, before anyone else knows of it.

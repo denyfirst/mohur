@@ -194,6 +194,38 @@ test('the latest change wins, in whatever order the changes come', async () => {
   assert.deepEqual(Object.keys(s.A.e.vault.data.unblocked), [nigar]);
 });
 
+// F15: dated by the days it counted, a block made after ten days away would
+// be older than an unblocking made five days before it.
+test('a block made after days closed or asleep, with no network, outlasts an unblocking made before it', async () => {
+  for (const closed of [true, false]) {
+    for (const off of [0, 365 * DAY, -365 * DAY]) {
+      const s = await two();
+      s.A.now = NOW + off;
+      await s.A.e.syncContacts(true);
+      later(s, 5 * DAY);
+      await s.A2.e.block(nigar);
+      later(s, MIN);
+      await s.A2.e.unblock(nigar);
+      later(s, 5 * DAY);
+      s.A.now = s.now + off;
+      if (closed) s.A.e = new Engine({ data: s.A.e.vault.data, save: async () => {} }, s.A.e.net, { appVersion: '0.2.0', clock: () => s.A.now, ticks: () => s.now });
+      down(s.A);
+      await s.A.e.block(nigar);
+      // By its own clock when that is behind: no more is known then.
+      const at = s.now + Math.min(off, 0);
+      assert.equal(s.A.e.vault.data.blocked[nigar], at, `${closed} ${off / DAY}`);
+      if (off < 0) continue;
+      up(s.A);
+      later(s, MIN);
+      s.A.now = s.now + off;
+      await s.A.e.pollOnce();
+      await s.A.e.flushOutbox();
+      await s.A2.e.pollOnce();
+      assert.deepEqual([blocks(s.A), blocks(s.A2)], [[nigar], [nigar]], `${closed} ${off / DAY}`);
+    }
+  }
+});
+
 test('a computer whose clock is a year ahead, or behind, decides nothing for good', async () => {
   for (const off of [365 * DAY, -365 * DAY]) {
     const s = await two();

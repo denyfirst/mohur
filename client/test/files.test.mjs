@@ -82,6 +82,29 @@ test('a long name fits Windows, counted as Windows counts, and keeps its extensi
   assert.equal(cutName('abcd. efgh', 6), 'abcd');
 });
 
+// F18: the end that made the name harmless is what the cut takes off.
+test('a long name cut to the room there is does not turn into one Windows acts on, or runs unsaid', () => {
+  const folders = ['C:/Users/Aylin/Downloads', 'D:/' + 'd'.repeat(20), 'C:/' + 'd'.repeat(100), 'C:/' + 'd'.repeat(300)];
+  let crafted = 0;
+  for (const ext of ['.url', '.lnk', '.exe', '.js', '.scf', '.pif', '.{20D04FE0-3AEA-1069-A2D8-08002B30309D}']) {
+    for (const end of ['. '.repeat(30) + 'Z', '.' + 'z'.repeat(80), ' '.repeat(60) + '.pdf']) {
+      for (let long = 20; long < 260; long++) {
+        const sent = 'Invoice'.padEnd(long, '_') + ext + end;
+        for (const folder of folders) {
+          const got = nameToSave(sent, folder);
+          assert.equal(actsAlone(got), false, `${sent} in ${folder}`);
+          assert.ok(!canRun(got) || canRun(cleanFileName(sent)), `${sent} in ${folder}`);
+          assert.ok(got.length <= MAX_NAME && (folder.length > 190 || path.win32.join(folder, got).length <= 259));
+          if (got.endsWith('.download')) crafted++;
+        }
+      }
+    }
+  }
+  assert.ok(crafted > 50, String(crafted));
+  // A program the window said is one stays one.
+  assert.match(nameToSave('a'.repeat(300) + '.exe', folders[0]), /^a+\.exe$/);
+});
+
 test('what Windows runs says so, and what it acts on by itself is saved under a name it leaves alone', () => {
   const runs = ['setup.exe', 'Q4-figures.js', 'invoice.JSE', 'a.py', 'a.jar', 'console.msc', 'sheet.xll', 'office.rdp', 'x.settingcontent-ms', 'x.application',
     'patch.reg', 'disk.iso', 'disk.vhdx', 'tool.ps1', 'run.sh', '.exe', 'x.pdf.exe', 'theme.themepack'];

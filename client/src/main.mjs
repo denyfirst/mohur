@@ -59,6 +59,7 @@ function vaultKeys() {
     available: () => safeStorage.isAsyncEncryptionAvailable(),
     seal: (text) => safeStorage.encryptStringAsync(text),
     unseal: (sealed) => safeStorage.decryptStringAsync(sealed),
+    log: (m) => console.log('[mohur]', m),
   });
 }
 
