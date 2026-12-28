@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -403,19 +404,36 @@ func (s *Server) fedCall(ctx context.Context, c store.Connection, method, path s
 // calls it frees the files once the envelopes are delivered.
 func (s *Server) forward(ctx context.Context, c store.Connection, envs []proto.Envelope) error {
 	files := blobsOf(envs)
-	if len(files) > 0 && s.mustUpdate(c.Domain) {
-		// An older Mohur takes a whole file before it refuses it, so it is
-		// asked something small first, and a file goes once it answers as
-		// this version does.
-		if err := s.fedCall(ctx, c, "GET", "/fed/v1/directory", nil, nil); err != nil {
+	if len(files) > 0 {
+		if err := s.takesFiles(ctx, c); err != nil {
 			return err
 		}
 	}
 	for _, id := range files {
-		if err := s.putBlob(ctx, c, id); err != nil {
+		if err := s.putBlob(ctx, c, id, nil); err != nil {
 			return err
 		}
 	}
+	err := s.deliver(ctx, c, envs)
+	if err != nil && len(files) > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// The files took the time of this try: that says nothing of the partner.
+		return fileWaits{err}
+	}
+	return err
+}
+
+// takesFiles asks a partner that ran an older Mohur something small before a
+// file goes to it: an older Mohur takes a whole file before it refuses it, so
+// a file goes once the partner answers as this version does.
+func (s *Server) takesFiles(ctx context.Context, c store.Connection) error {
+	if !s.mustUpdate(c.Domain) {
+		return nil
+	}
+	return s.fedCall(ctx, c, "GET", "/fed/v1/directory", nil, nil)
+}
+
+// deliver sends envelopes to a partner that has their files.
+func (s *Server) deliver(ctx context.Context, c store.Connection, envs []proto.Envelope) error {
 	return s.fedCall(ctx, c, "POST", "/fed/v1/deliver", map[string]any{"envelopes": envs}, nil)
 }
 
@@ -434,7 +452,40 @@ func blobsOf(envs []proto.Envelope) []string {
 	return out
 }
 
-func (s *Server) putBlob(ctx context.Context, c store.Connection, id string) error {
+// fileWaits is a file a partner did not take now, though its server answers:
+// it has no room for that file, or the file did not go in the time of the try.
+// What names it waits, with what was sent after it in the same conversation;
+// everything else for the partner goes (F3).
+type fileWaits struct{ error }
+
+func (e fileWaits) Unwrap() error { return e.error }
+
+func onlyFile(err error) bool { return errors.As(err, new(fileWaits)) }
+
+// A file goes to a partner for as long as it moves: one that did not for
+// fileQuiet is given up for now. A partner takes a file no slower than its pace
+// allows (defaultPace), 54 minutes for the largest, so none goes for longer.
+const (
+	fileQuiet = time.Minute
+	fileMost  = 55 * time.Minute
+)
+
+// moving reads a file as it is sent, and puts off its end each time it moved.
+type moving struct {
+	r     io.Reader
+	end   *time.Timer
+	quiet time.Duration
+}
+
+func (m moving) Read(b []byte) (int, error) {
+	m.end.Reset(m.quiet)
+	return m.r.Read(b)
+}
+
+// putBlob sends a partner one file. It asks first (Expect), so a partner that
+// has the file already, or has no room for it, says so before any of it goes.
+// takes, when set, is called once the partner asks for the file.
+func (s *Server) putBlob(ctx context.Context, c store.Connection, id string, takes func()) error {
 	b, err := s.st.Blob(id)
 	if err != nil {
 		return localError{err}
@@ -443,32 +494,50 @@ func (s *Server) putBlob(ctx context.Context, c store.Connection, id string) err
 	if err != nil {
 		return localError{err}
 	}
+	defer f.Close()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		_ = f.Close()
 		return localError{err}
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		_ = f.Close()
 		return localError{err}
 	}
-	defer f.Close()
+	try, stop := context.WithTimeout(ctx, fileMost)
+	defer stop()
+	quiet := time.Duration(s.fileQuiet.Load())
+	end := time.AfterFunc(quiet, stop)
+	defer end.Stop()
+	if takes != nil {
+		try = httptrace.WithClientTrace(try, &httptrace.ClientTrace{Got100Continue: takes})
+	}
 	path := "/fed/v1/blobs/" + id + "?from=" + b.From + "&to=" + b.To
-	req, err := http.NewRequestWithContext(ctx, "PUT", "https://"+c.Server+path, f)
+	req, err := http.NewRequestWithContext(try, "PUT", "https://"+c.Server+path, moving{f, end, quiet})
 	if err != nil {
 		return localError{cause(err)}
 	}
 	req.ContentLength = b.Size
 	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Expect", "100-continue")
 	if err := s.signRequest(req, c.Domain, h.Sum(nil)); err != nil {
 		return localError{err}
 	}
-	resp, err := s.disc.Client().Do(req)
+	// The client's own time is for requests that take minutes at most.
+	client := *s.disc.Client()
+	client.Timeout = 0
+	resp, err := client.Do(req) // #nosec G704 -- verified partner server, as in fedCall
 	if err != nil {
-		return noAnswer{req, err}
+		err = noAnswer{req, err}
+		if try.Err() != nil {
+			return fileWaits{err}
+		}
+		return err
 	}
 	defer resp.Body.Close()
-	return s.answered(c, resp, "a file was refused")
+	err = s.answered(c, resp, "a file was refused")
+	if resp.StatusCode == http.StatusServiceUnavailable && fromMohur(resp) && !partnerNewer(err) {
+		return fileWaits{err}
+	}
+	return err
 }
 
 // fedRequest is what a federation request's headers say. sum is the SHA-256
@@ -913,12 +982,16 @@ func (s *Server) fedDeliver(w http.ResponseWriter, _ *http.Request, c store.Conn
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
+// errAnswered is a file whose sender was refused, and told so.
+var errAnswered = errors.New("answered")
+
 // fedBlob receives an encrypted file from a partner. Its signature is checked
 // over the hash the sender named before a byte of the file is read, and the
 // file is recorded only if it is the one that hash names. A sender older than
-// this release names none: its file is stored while it is hashed, as one of
-// olderReads, and removed again unless the signature covers that hash and the
-// partner may send it.
+// 0.3.0 names none: its file is read whole to learn that hash, as one of
+// olderReads, and recorded only once the signature covers it and the partner
+// may send it. Until then every refusal is the same, whomever the file is for
+// and whatever waits here (F2).
 func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 	f, err := s.fedHeaders(r)
 	if err != nil {
@@ -933,69 +1006,43 @@ func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "Refused.")
 		return
 	}
-	named := f.sum != nil
-	stored := false
-	if !named {
-		done, err := s.olderRead(f.from, proto.MaxBlob)
-		if err != nil {
+	take := func(sum []byte) error {
+		f.sum = sum
+		if !s.fedBlobFrom(w, r, f, toUser) {
+			return errAnswered
+		}
+		return nil
+	}
+	if f.sum != nil {
+		if take(f.sum) != nil {
+			return
+		}
+		if _, err := s.st.Blob(id); err == nil {
+			// A retry of a file we already have. A sender that waits to be asked
+			// for the file is answered at once, and sends none of it again. One
+			// that does not, on HTTP/1, is read to the end, or the answer could
+			// be lost as the connection closes on what it still sends.
+			if r.ProtoMajor < 2 && r.Header.Get("Expect") == "" {
+				_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, proto.MaxBlob))
+			}
+			s.sameBlob(w, id, from, to)
+			return
+		}
+		_, err = s.st.PutBlobSum(id, from, to, r.ContentLength, http.MaxBytesReader(w, r.Body, proto.MaxBlob), f.sum)
+	} else {
+		done, busy := s.olderRead(f.from, proto.MaxBlob)
+		if busy != nil {
 			fail(w, http.StatusServiceUnavailable, "Try again later.")
 			return
 		}
 		defer done()
-		var ok bool
-		if f.sum, stored, ok = s.olderBlob(w, r, f, id, from, to); !ok {
-			return
-		}
+		err = s.olderBlob(id, from, to, r.ContentLength, http.MaxBytesReader(w, r.Body, proto.MaxBlob), take)
 	}
-	// drop removes a file an older sender's request stored before it was
-	// refused.
-	drop := func() {
-		if stored {
-			_ = s.st.DeleteBlob(id)
-		}
-	}
-	c, err := s.st.Connection(f.from)
-	if errors.Is(err, store.ErrNotFound) {
-		drop()
-		s.noConnection(w, r, f)
-		return
-	}
-	key, kerr := proto.PublicKey(c.Key)
-	if err != nil || kerr != nil {
-		drop()
-		fail(w, http.StatusForbidden, "Refused.")
-		return
-	}
-	if ok, older := s.fedSigned(r, f, key); !ok {
-		drop()
-		s.refuseSigned(w, older)
-		return
-	}
-	if c.State != store.Connected {
-		drop()
-		fail(w, http.StatusForbidden, "Refused.")
-		return
-	}
-	if p, err := s.st.Person(toUser); err != nil || p.State != store.Active || !c.Allows(toUser) {
-		drop()
-		fail(w, http.StatusNotFound, "Refused.")
-		return
-	}
-	if !named {
-		// The file was read already: the one stored, or one here before it.
-		s.sameBlob(w, id, from, to)
-		return
-	}
-	if _, err := s.st.Blob(id); err == nil {
-		// A retry of a file we already have.
-		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, proto.MaxBlob))
-		s.sameBlob(w, id, from, to)
-		return
-	}
-	_, err = s.st.PutBlobSum(id, from, to, r.ContentLength, http.MaxBytesReader(w, r.Body, proto.MaxBlob), f.sum)
 	switch {
+	case errors.Is(err, errAnswered):
 	case errors.Is(err, store.ErrExists):
-		// Another try of the same file was stored while this one came.
+		// It was here, or another try of the same file was stored while this
+		// one came.
 		s.sameBlob(w, id, from, to)
 	case errors.Is(err, store.ErrHash):
 		// The signature does not cover this file.
@@ -1004,13 +1051,14 @@ func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 		// The person it is for left while it came.
 		fail(w, http.StatusNotFound, "Refused.")
 	case filesFull(err):
-		// The partner keeps the file and tries again, once files here went.
-		s.fileRefused(err, c.Domain)
+		// The partner, whose signature was checked, keeps the file and tries
+		// again, once files here went.
+		s.fileRefused(err, f.from)
 		fail(w, http.StatusServiceUnavailable, "Try again later.")
 	case errors.Is(err, store.ErrStorage):
 		// This server failing passes: the partner keeps the file and tries
-		// again.
-		s.log.Warn("a file from a partner could not be stored", "partner", c.Domain, "err", err)
+		// again. It is not named, as its signature may not be checked yet.
+		s.log.Warn("a file from a partner could not be stored", "err", err)
 		fail(w, http.StatusServiceUnavailable, "Try again later.")
 	case err != nil:
 		fail(w, http.StatusBadRequest, "Refused.")
@@ -1019,43 +1067,51 @@ func (s *Server) fedBlob(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// olderBlob reads the file of a sender that named no hash, as it must be read
-// to learn the hash its signature covers: stored, unless a file with its id
-// is here already. stored says which. It answers the request itself when the
-// file cannot be read or kept.
-func (s *Server) olderBlob(w http.ResponseWriter, r *http.Request, f fedRequest, id, from, to string) (sum []byte, stored, ok bool) {
-	h := sha256.New()
-	body := io.TeeReader(http.MaxBytesReader(w, r.Body, proto.MaxBlob), h)
-	if _, err := s.st.Blob(id); err == nil {
-		if _, err := io.Copy(io.Discard, body); err != nil {
-			fail(w, http.StatusBadRequest, "Refused.")
-			return nil, false, false
-		}
-		return h.Sum(nil), false, true
+// fedBlobFrom checks who sends a file, over the body hash f names, and that
+// they may send one to the person here named to. It answers the request itself
+// when they may not.
+func (s *Server) fedBlobFrom(w http.ResponseWriter, r *http.Request, f fedRequest, to string) bool {
+	c, err := s.st.Connection(f.from)
+	if errors.Is(err, store.ErrNotFound) {
+		s.noConnection(w, r, f)
+		return false
 	}
-	_, err := s.st.PutBlob(id, from, to, r.ContentLength, body)
-	switch {
-	case errors.Is(err, store.ErrExists):
-		// Another try of the same file was stored while this one came.
-		return h.Sum(nil), false, true
-	case errors.Is(err, store.ErrNotHere):
+	key, kerr := proto.PublicKey(c.Key)
+	if err != nil || kerr != nil {
+		fail(w, http.StatusForbidden, "Refused.")
+		return false
+	}
+	if ok, older := s.fedSigned(r, f, key); !ok {
+		s.refuseSigned(w, older)
+		return false
+	}
+	if c.State != store.Connected {
+		fail(w, http.StatusForbidden, "Refused.")
+		return false
+	}
+	if p, err := s.st.Person(to); err != nil || p.State != store.Active || !c.Allows(to) {
 		fail(w, http.StatusNotFound, "Refused.")
-		return nil, false, false
-	case filesFull(err):
-		// Its signature is not checked yet, so the partner it names is not
-		// logged.
-		s.fileRefused(err, "")
-		fail(w, http.StatusServiceUnavailable, "Try again later.")
-		return nil, false, false
-	case errors.Is(err, store.ErrStorage):
-		s.log.Warn("a file from a partner could not be stored", "partner", f.from, "err", err)
-		fail(w, http.StatusServiceUnavailable, "Try again later.")
-		return nil, false, false
-	case err != nil:
-		fail(w, http.StatusBadRequest, "Refused.")
-		return nil, false, false
+		return false
 	}
-	return h.Sum(nil), true, true
+	return true
+}
+
+// olderBlob stores the file of a sender that named no hash. take is given the
+// file's hash once it was read whole, and before anything is recorded or told.
+func (s *Server) olderBlob(id, from, to string, size int64, body io.Reader, take func(sum []byte) error) error {
+	if _, err := s.st.Blob(id); err != nil {
+		_, err := s.st.PutBlobChecked(id, from, to, size, body, take)
+		return err
+	}
+	// A retry of a file we already have.
+	h := sha256.New()
+	if _, err := io.Copy(h, body); err != nil {
+		return store.ErrRefused
+	}
+	if err := take(h.Sum(nil)); err != nil {
+		return err
+	}
+	return store.ErrExists
 }
 
 // filesFull reports whether a file was refused for one of the bounds on

@@ -368,7 +368,7 @@ func TestAMessageWaitsNoLongerThanItsFile(t *testing.T) {
 	at(0)
 	beta.gate.Store(gateCut)
 	aylin.say(kamran, randomB64(64, 0), 200, blob)
-	held, err := alpha.st.HeldFor(heldPartner, 10)
+	held, err := heldFor(alpha.st, heldPartner, 10)
 	if err != nil || len(held) != 1 {
 		t.Fatalf("held %v, %v", held, err)
 	}
@@ -424,7 +424,7 @@ func TestAPartnersWaitGoesWithIt(t *testing.T) {
 		t.Fatal("the wait outlived the partner")
 	}
 
-	alpha.srv.retryLater("gone.e2e.test")
+	alpha.srv.retryLater("gone.e2e.test", nil)
 	alpha.srv.deliverHeld(ctx)
 	if waits("gone.e2e.test") {
 		t.Fatal("the wait outlived the held mail")

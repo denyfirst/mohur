@@ -125,6 +125,9 @@ func New(cfg Config) (*Verifier, error) {
 			TLSClientConfig:       &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second,
+			// A file asks its partner first (Expect); one that says nothing for
+			// this long is sent it all the same.
+			ExpectContinueTimeout: 5 * time.Second,
 			MaxIdleConnsPerHost:   4,
 			IdleConnTimeout:       90 * time.Second,
 			ForceAttemptHTTP2:     true,

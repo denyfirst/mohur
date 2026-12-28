@@ -1022,6 +1022,9 @@ type partnerView struct {
 	// came; it is deleted QueueLifetime after that unless the partner takes
 	// it first.
 	HeldSince int64 `json:"heldSince,omitempty"`
+	// HeldFiles says that the partner takes mail, and that what waits is files
+	// it did not take now, with what was sent after each in its conversation.
+	HeldFiles bool `json:"heldFiles,omitempty"`
 	// Clock is how far the partner's clock was from ours at its last answer,
 	// in seconds, when a minute or more; Now is our time then, so the page
 	// can tell which clock is off against the admin's computer (C162).
@@ -1092,7 +1095,7 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 			v.UpdateWords = s.updateWords()
 		}
 		if since, ok := s.st.HeldSince(c.Domain); ok {
-			v.HeldSince = since
+			v.HeldSince, v.HeldFiles = since, s.onlyFilesWait(c.Domain)
 		}
 		if off, ok := s.clockOffBy(c.Domain); ok {
 			v.Clock, v.Now = off, s.now().Unix()

@@ -24,9 +24,10 @@
   changed keeps its list until it is read again, reads it once before the
   apps are woken, and notices that keep coming do so at most every ten
   seconds; a list read before the notice is not kept.
-  Mail for a partner that cannot be reached waits on the sender's server, in
-  the order it was sent, and is tried again less and less often; it waits on
-  servers 30 days in all.
+  Mail for a partner that cannot be reached waits on the sender's server and
+  is tried again less and less often, each conversation in the order it was
+  written; a file the partner has no room for holds up only its own
+  conversation. Mail waits on servers 30 days in all.
   A Server page shows the running version and, on Check now or a daily
   check an admin turns on, whether a newer signed release is out;
   `sudo mohurd upgrade` installs it. The server copies its database every
@@ -165,9 +166,10 @@
   refusing our signature waits on the sender's server and is tried after
   30 seconds, then twice as long each time, at most every ten minutes;
   later mail goes behind it, and all of it arrives in order with its file,
-  on every device it is for, the file going once a try. Held mail is
+  on every device it is for, the file going once. Held mail is
   dropped when its sender is taken off the partner's list, also while it
-  is being sent, when the partner refuses it, where only the refused
+  is being sent, one by one after a refusal or between a message's files,
+  when the partner refuses it, where only the refused
   envelope of a batch goes, or when the partner is removed, with its wait,
   and then holds up nothing behind it; a held file stays until the last
   envelope that names it has gone; a paused connection keeps it; at most
@@ -176,6 +178,15 @@
   this version. A partner keeps mail that waited on the way only for the
   rest of its 30 days, and a clock ahead gives none extra; a message waits
   no longer than its file.
+  A file the partner has no room for, whether by its sender's bound, the
+  partner's or the disk's, waits with what was written after it in its
+  conversation, and is not sent over and over; the others' mail goes, at
+  once from then on, and all of it once there is room. Files that each take
+  longer than one may stand still go through a slow line in one round, with
+  new mail going meanwhile, a file that stands still is given up for a
+  while, and one the partner already has is not sent again. While the
+  partner comes and goes at random, each of four conversations with files
+  arrives whole, once and in order.
   Each device has its own bound of 10,000 waiting envelopes and 64 MB: a
   full one holds up none of the person's others, a copy for one's own full
   device is left out, a colleague's app waits when every device of the
@@ -192,9 +203,9 @@
   Files waiting are bounded: 5 GB from one sender, 20 GB from one
   partner's people together, and 2 GB kept free on the disk, counting
   uploads still coming in by the size they declare. Past a bound, our
-  person is told why, a partner keeps the mail and tries again, and the
-  admin's log names the partner at most once a minute, an older partner
-  that names no hash never; mail goes on throughout. A file longer than it
+  person is told why, a partner keeps the message and tries again, and the
+  admin's log names the partner at most once a minute, and only once its
+  signature checked; mail goes on throughout. A file longer than it
   declared, or for someone who leaves while it comes, is not kept.
   The log does not say who writes with whom: no address, and no person
   beside a partner, also not when a file, mail or a request for keys gets no
@@ -603,10 +614,13 @@
   byte of its body is read, whether a connection exists and whoever a file
   is for; a signed one is taken only with the body it named, a file that
   is not the one named leaves nothing on disk, each path takes only the
-  body it needs, and a malformed body hash is refused. A sender older than
-  this release still delivers, sends files and reads, with its bodies read
+  body it needs, and a malformed body hash is refused. A sender from before
+  0.3.0 still delivers, sends files and reads, with its bodies read
   first and bounded, two large ones at a time; a third waits with 503 while
-  small ones and newer senders go. A nonce the server could not write is
+  small ones and newer senders go. Without a signature that checks, a file
+  from one is refused in the same words whomever it is for, also someone who
+  left or no one, and whatever bound it is past, and leaves nothing on disk
+  and no partner's name in the log. A nonce the server could not write is
   not new. A request to connect makes the server look up only a public
   address on port 443, never a private, reserved or NAT64 one, four at a
   time and 60 a minute; servers on a private network connect by each admin

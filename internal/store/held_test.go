@@ -25,7 +25,7 @@ func TestHeldMailKeepsItsOrderAndItsTime(t *testing.T) {
 	}
 	bodies := func(domain string) []string {
 		t.Helper()
-		held, err := s.HeldFor(domain, MaxHeld)
+		held, err := heldFor(s, domain, MaxHeld)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +74,7 @@ func TestHeldMailKeepsItsOrderAndItsTime(t *testing.T) {
 	if d, _ := s.HeldDomains(); !slices.Equal(d, []string{beta}) {
 		t.Fatalf("domains = %v", d)
 	}
-	held, err := s.HeldFor(beta, 2)
+	held, err := heldFor(s, beta, 2)
 	if err != nil || len(held) != 2 || held[0].Key >= held[1].Key {
 		t.Fatalf("a limit of two: %+v, %v", held, err)
 	}
@@ -87,7 +87,7 @@ func TestHeldMailKeepsItsOrderAndItsTime(t *testing.T) {
 	if got := bodies(beta); !slices.Equal(got, []string{"one", "three"}) {
 		t.Fatalf("after releasing two: %v", got)
 	}
-	rest, _ := s.HeldFor(beta, MaxHeld)
+	rest, _ := heldFor(s, beta, MaxHeld)
 	if err := s.Release(beta, rest[0], rest[1]); err != nil {
 		t.Fatal(err)
 	}
@@ -230,4 +230,16 @@ func TestMailThatWaitedOnTheWayWaitsOnlyTheRest(t *testing.T) {
 			t.Fatalf("%v later: %v, want %v", step.after, got, step.want)
 		}
 	}
+}
+
+// heldFor is up to limit envelopes waiting for a partner, oldest first.
+func heldFor(s *Store, domain string, limit int) ([]Held, error) {
+	var out []Held
+	err := s.EachHeld(domain, func(h Held) bool {
+		if len(out) < limit {
+			out = append(out, h)
+		}
+		return len(out) < limit
+	})
+	return out, err
 }

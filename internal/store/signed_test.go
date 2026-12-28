@@ -1,8 +1,10 @@
 package store
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,4 +80,72 @@ func TestAFileIsKeptOnlyIfItIsTheOneItsSenderSigned(t *testing.T) {
 	if _, err := s.PutBlob(blobID("unsigned"), from, to, -1, strings.NewReader("sealed")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A file whose sender is known only from its hash: check is given the hash of
+// the whole file, once, before anything is recorded, and is asked first also
+// when there is no room for the file, which is then read and kept nowhere.
+func TestAFileIsCheckedBeforeItIsRecordedOrRefusedForRoom(t *testing.T) {
+	s, dir := openStore(t)
+	const from, to = "aylin@alpha.example.com", "kamran@beta.example.com"
+	data := []byte("sealed file")
+	sum := sha256.Sum256(data)
+	no := errors.New("not signed")
+	free := func() (uint64, bool) { return 1 << 40, true }
+	roomy := FileLimits{Sender: 1 << 30, Partner: 1 << 30, Free: free}
+	for name, c := range map[string]struct {
+		limits FileLimits
+		body   string
+		says   error
+		want   error
+		asked  int
+	}{
+		"room, taken":           {roomy, string(data), nil, nil, 1},
+		"room, refused":         {roomy, string(data), no, no, 1},
+		"the sender's bound":    {FileLimits{Sender: 5, Partner: 1 << 30, Free: free}, string(data), nil, ErrSenderFiles, 1},
+		"the partner's bound":   {FileLimits{Sender: 1 << 30, Partner: 5, Free: free}, string(data), nil, ErrPartnerFiles, 1},
+		"the disk":              {FileLimits{Sender: 1 << 30, Partner: 1 << 30, Reserve: 1 << 41, Free: free}, string(data), nil, ErrNoRoom, 1},
+		"the bound, refused":    {FileLimits{Sender: 5, Partner: 1 << 30, Free: free}, string(data), no, no, 1},
+		"empty":                 {roomy, "", nil, ErrRefused, 0},
+		"empty, past the bound": {FileLimits{Sender: 5, Partner: 1 << 30, Free: free}, "", nil, ErrRefused, 0},
+	} {
+		s.SetFileLimits(c.limits)
+		id, asked := blobID(strings.ReplaceAll(name, " ", "-")), 0
+		_, err := s.PutBlobChecked(id, from, to, int64(len(data)), strings.NewReader(c.body), func(got []byte) error {
+			asked++
+			if !bytes.Equal(got, sum[:]) {
+				t.Errorf("%s: check was given another hash", name)
+			}
+			if _, err := s.Blob(id); !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s: recorded before it was checked", name)
+			}
+			return c.says
+		})
+		if !errors.Is(err, c.want) || asked != c.asked {
+			t.Errorf("%s: %v, asked %d times; want %v, %d", name, err, asked, c.want, c.asked)
+		}
+		if _, err := s.Blob(id); (err == nil) != (c.want == nil) {
+			t.Errorf("%s: recorded: %v", name, err == nil)
+		}
+	}
+	s.SetFileLimits(FileLimits{Sender: 5, Partner: 1 << 30, Free: free})
+	if _, err := s.PutBlobChecked(blobID("cut"), from, to, 100, &cutOff{data: data}, func([]byte) error { t.Error("asked for a file cut off"); return nil }); !errors.Is(err, ErrRefused) {
+		t.Errorf("cut off: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "blobs"))
+	if err != nil || len(entries) != 1 {
+		t.Errorf("%d files are kept, and one was taken: %v", len(entries), err)
+	}
+}
+
+// cutOff is a sender that stops in the middle of a file.
+type cutOff struct{ data []byte }
+
+func (c *cutOff) Read(b []byte) (int, error) {
+	if len(c.data) == 0 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n := copy(b, c.data)
+	c.data = c.data[n:]
+	return n, nil
 }

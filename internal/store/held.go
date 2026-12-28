@@ -127,27 +127,28 @@ func (s *Store) HeldSince(domain string) (int64, bool) {
 	return since, found
 }
 
-// HeldFor returns up to limit envelopes waiting for a partner, oldest first,
-// leaving out any whose time is over.
-func (s *Store) HeldFor(domain string, limit int) ([]Held, error) {
-	var out []Held
+// EachHeld calls f with each envelope waiting for a partner, oldest first,
+// leaving out any whose time is over, until f returns false. f runs while the
+// database is read, so it must not change it.
+func (s *Store) EachHeld(domain string, f func(Held) bool) error {
 	now := s.now().Unix()
-	err := s.db.View(func(tx *bolt.Tx) error {
+	return s.db.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketHeld).Bucket([]byte(domain))
 		if b == nil {
 			return nil
 		}
 		c := b.Cursor()
-		for k, v := c.First(); k != nil && len(out) < limit; k, v = c.Next() {
+		for k, v := c.First(); k != nil; k, v = c.Next() {
 			var e proto.Envelope
 			if len(k) != 8 || json.Unmarshal(v, &e) != nil || heldUntil(e) <= now {
 				continue
 			}
-			out = append(out, Held{Key: binary.BigEndian.Uint64(k), Env: e})
+			if !f(Held{Key: binary.BigEndian.Uint64(k), Env: e}) {
+				return nil
+			}
 		}
 		return nil
 	})
-	return out, err
 }
 
 // Release deletes held envelopes that were delivered or will never go, with

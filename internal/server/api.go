@@ -854,8 +854,9 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 			return
 		}
 		// Mail already waiting for this partner keeps its place: this goes
-		// behind it, and the hold loop sends them in order.
-		if s.st.Holds(domain) {
+		// behind it, and the hold loop sends them in order. While the partner
+		// takes mail and only files wait, that is so for their conversations.
+		if s.waitsBehind(domain, envs) {
 			if !s.hold(w, conn, envs) {
 				return
 			}
@@ -863,7 +864,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 		}
 		// The app waits for this answer, so the first try is short. A try that
 		// runs out of time is finished by the hold loop; a file the partner
-		// already has is taken again without a copy.
+		// already has is not sent again.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), directTry)
 		err = s.forward(ctx, conn, envs)
 		cancel()
@@ -884,6 +885,12 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c clientSession) {
 		case endedThere(err):
 			fail(w, http.StatusForbidden, "Your organization is not connected with "+domain+".")
 			return
+		case onlyFile(err):
+			// The partner answers, but did not take a file of this message
+			// now: it waits, and what follows it, and nothing else does.
+			if !s.hold(w, conn, envs) {
+				return
+			}
 		case waitable(err):
 			if !s.hold(w, conn, envs) {
 				return

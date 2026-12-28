@@ -393,7 +393,7 @@ func TestHeldFilesStayUntilTheLastEnvelopeThatNamesThem(t *testing.T) {
 	if b, _ := s.Blob(shared); b.Held != 3 {
 		t.Fatalf("held by %d", b.Held)
 	}
-	held, _ := s.HeldFor(beta, 10)
+	held, _ := heldFor(s, beta, 10)
 	for i, h := range held {
 		if err := s.Release(beta, h); err != nil {
 			t.Fatal(err)
@@ -426,7 +426,7 @@ func TestHeldFilesStayUntilTheLastEnvelopeThatNamesThem(t *testing.T) {
 		b.Held = 0
 		return put(tx, bucketBlobs, old, b)
 	})
-	held, _ = s.HeldFor(beta, 10)
+	held, _ = heldFor(s, beta, 10)
 	if err := s.Release(beta, held...); err != nil || gone(old) {
 		t.Fatalf("old file: %v, gone %v", err, gone(old))
 	}
@@ -435,21 +435,21 @@ func TestHeldFilesStayUntilTheLastEnvelopeThatNamesThem(t *testing.T) {
 	if err := s.Hold(beta, []proto.Envelope{env("first", now)}); err != nil {
 		t.Fatal(err)
 	}
-	stale, _ := s.HeldFor(beta, 1)
+	stale, _ := heldFor(s, beta, 1)
 	if err := s.DropHeld(beta); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Hold(beta, []proto.Envelope{env("newer", now)}); err != nil {
 		t.Fatal(err)
 	}
-	fresh, _ := s.HeldFor(beta, 1)
+	fresh, _ := heldFor(s, beta, 1)
 	if fresh[0].Key != stale[0].Key {
 		t.Fatalf("keys %d and %d", fresh[0].Key, stale[0].Key)
 	}
 	if err := s.Release(beta, stale[0]); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.HeldFor(beta, 10); len(got) != 1 || got[0].Env.Body != "newer" {
+	if got, _ := heldFor(s, beta, 10); len(got) != 1 || got[0].Env.Body != "newer" {
 		t.Fatalf("a stale read released %v", got)
 	}
 	if err := s.DropHeld(beta); err != nil {

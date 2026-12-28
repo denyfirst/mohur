@@ -298,9 +298,10 @@ func TestAFileForSomeoneWhoLeavesWhileItComesIsNotKept(t *testing.T) {
 	}
 }
 
-// An older partner, which names no hash, so that its file is stored before
-// its signature is checked, is held to the same bounds; what it is refused
-// is not logged with the partner it names, which nothing has checked yet.
+// An older partner, which names no hash, so that its file is read before its
+// signature is checked, is held to the same bounds, and hears of them only once
+// its signature checked: anyone else is refused, and nothing is logged with the
+// partner they name.
 func TestAnOlderPartnersFilesAreBoundToo(t *testing.T) {
 	alpha, beta, _, aylin, kamran := fedLab(t)
 	var room atomic.Uint64
@@ -315,6 +316,13 @@ func TestAnOlderPartnersFilesAreBoundToo(t *testing.T) {
 	put := func(to string) int {
 		t.Helper()
 		id := randomID()
+		before := beta.logs.String()
+		if s := fedRaw(t, alpha, beta, "PUT", filePath(id, aylin.address, to), sealed[:1000], func(r *http.Request) { older(r); r.Header.Set(hSig, randomB64(64, 0)) }); s != http.StatusForbidden {
+			t.Fatalf("not signed: %d", s)
+		}
+		if said := strings.TrimPrefix(beta.logs.String(), before); said != "" {
+			t.Fatalf("a file that was not signed was logged: %s", said)
+		}
 		s := fedRaw(t, alpha, beta, "PUT", filePath(id, aylin.address, to), sealed[:1000], older)
 		if _, err := beta.st.Blob(id); err == nil {
 			t.Fatalf("a refused file was kept (%d)", s)
@@ -328,8 +336,10 @@ func TestAnOlderPartnersFilesAreBoundToo(t *testing.T) {
 	if s := put(kamran.address); s != http.StatusServiceUnavailable {
 		t.Fatalf("past the partner's bound: %d", s)
 	}
-	if strings.Contains(beta.logs.String(), "waiting here are at their limit") {
-		t.Fatalf("an unchecked partner was logged:\n%s", beta.logs)
+	for _, said := range []string{"that person's files waiting here are at their limit", "its people's files waiting here are at their limit"} {
+		if !strings.Contains(beta.logs.String(), said) {
+			t.Fatalf("the log does not say %q:\n%s", said, beta.logs)
+		}
 	}
 	beta.st.SetFileLimits(store.FileLimits{Sender: 1 << 40, Partner: 1 << 40, Reserve: 10 << 20, Free: free})
 	room.Store(10<<20 + 500)

@@ -152,7 +152,7 @@ func TestMailWaitsSinceTheOldestStillKept(t *testing.T) {
 	if _, ok := s.HeldSince("gamma.example.com"); ok {
 		t.Fatal("another partner's mail counted")
 	}
-	held, err := s.HeldFor(d, MaxHeld)
+	held, err := heldFor(s, d, MaxHeld)
 	if err != nil || len(held) != 2 {
 		t.Fatalf("held: %d, %v", len(held), err)
 	}

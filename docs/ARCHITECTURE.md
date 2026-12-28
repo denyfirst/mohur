@@ -308,7 +308,10 @@ colleagues and partners keep their conversations with them, to read, and
 nothing can be sent. A removed device is signed out at once. Its waiting mail
 and an unused code it showed are dropped, and its number is never given
 again. Apps here and partners are told to read the directory again, and stop
-encrypting to it.
+encrypting to it. Mail on its way to the person meanwhile, such as what waited
+on a partner's server, is taken and dropped too: it was encrypted to the old
+device, and the new one could not open it. Its sender goes on seeing Sent, and
+never Delivered, as for any device removed before it took its mail.
 
 Numbers run from 1 to 127, the range the Signal library in the apps takes,
 and are never given twice, a restore included (see Backups). Someone who used
@@ -622,22 +625,36 @@ copied it, and a saved file stays where it was saved.
   its organization key. The partner's server checks the signature against the
   pinned key before it reads the body, then the connection, the sender's
   domain and the recipient.
-- A file goes to a partner once for each try, however many of the
-  recipient's devices the message is for. A message the partner refuses as
-  malformed or too large is shown as not sent; it would be refused again.
+- A file goes to a partner once, however many of the recipient's devices the
+  message is for. The server asks before it sends one (`Expect`), so a
+  partner that has the file already, or has no room for it, says so before
+  any of it goes. A message the partner refuses as malformed or too large is
+  shown as not sent; it would be refused again.
 - When the partner's server cannot be reached, is busy, cannot store it now
   or does not take the signature, the sender's server keeps the ciphertext
   and tells the app it was sent. It tries again after 30 seconds, then after
-  twice as long each time, at most every ten minutes, and sends the partner
-  its waiting mail in the order it was sent, up to 32 envelopes a request;
-  later mail goes behind it. Each partner's waiting mail is sent on its own,
-  so one that is slow, or keeps getting new mail, holds up no other. Mail
-  goes only while its sender is still chosen for that partner, read again
-  before each request. Mail the partner refuses, or whose file is gone, is
-  dropped and holds up nothing behind it; when the partner refuses a
-  request, each envelope in it is tried alone, so only the one it refuses
+  twice as long each time, at most every ten minutes, up to 32 envelopes a
+  request; later mail goes behind it. What one device wrote to another
+  arrives in the order it was sent. Each partner's waiting mail is sent on
+  its own, so one that is slow, or keeps getting new mail, holds up no
+  other. Mail goes only while its sender is still chosen for that partner,
+  read again before each request. Mail the partner refuses, or whose file is
+  gone, is dropped and holds up nothing behind it; when the partner refuses
+  a request, each envelope in it is tried alone, so only the one it refuses
   is dropped. A held file stays until the last waiting envelope that names
-  it has gone. While a partner runs an older Mohur, a held file goes only
+  it has gone.
+- A file that waits holds up only its own conversation: the messages that
+  one device wrote to the other after it. They stay behind it, as a message
+  that comes after six later exchanges, or 2,000 later messages, no longer
+  opens (libsignal). Waiting mail that follows no file goes first. Then the
+  files go, one message at a time, and once the partner asks for one, new
+  mail that follows none of them goes at once. When the partner answers that
+  it cannot take a file now, as it has no room or fails to store it, that
+  conversation is tried again later and the others go on. A file goes for as
+  long as it moves, so any number of them gets through a slow line; one that
+  stood still for a minute, or took 55, which is more than a partner allows
+  for the largest, is given up for now, and no other file is tried until the
+  next time. While a partner runs an older Mohur, a held file goes only
   once a small signed request shows it updated, as an older Mohur takes a
   whole file before it refuses it. A paused connection keeps its mail, and
   removing the partner drops it and its wait. At most 5,000 messages wait
@@ -669,7 +686,7 @@ copied it, and a saved file stays where it was saved.
   them, where the server says it (`waits` in its refusal) or the app knows
   it; it is not saved. Mail a server holds for a partner, by contrast, is
   shown as sent and is deleted after 30 days if the partner has not taken it;
-  the Partners page says since when it waits.
+  the Partners page says since when it waits, and when it is only files.
 - A message, and each receipt, goes into the outbox, saved, before its first
   try, and leaves it once sent, so a try the app quits during goes at the
   next start; as it quits, the app waits up to three seconds for what it is
@@ -749,7 +766,7 @@ copied it, and a saved file stays where it was saved.
   and one that declares none counts as 100 MB. Files still coming in hold
   their room, so two uploads that begin together cannot both take the last
   of a bound. One of our people past their bound is told why and how much
-  may wait; a partner is answered so that it keeps the mail and tries
+  may wait; a partner is answered so that it keeps that message and tries
   again, and the admin's log says which partner, at most once a minute and
   only once its signature checked, never which person. The room on the
   disk is read on Linux. A file for, or from, someone here who left while
@@ -848,21 +865,22 @@ refused; a nonce counts as seen once it is written, and one this server
 could not write is refused.
 
 A federation request names the SHA-256 of its body in `Mohur-Body`, the hash
-its signature covers. The receiver checks the signature, and keeps the
-nonce, before it reads a byte of the body, and takes the body only if it is
-the one named; a file is recorded only then. Until the signature checks,
-every refusal is the same 403 `Refused.`, whether a connection exists and
-whoever a file is for, so a stranger learns nothing of an organization's
-partners or of who is chosen for them; only a signed request hears that a
-person is not chosen or that the connection ended. Each path takes only the
-body it needs: none for a read, 64 bytes for a notice, 12 MiB for a
-delivery and one file. Releases before this one send no `Mohur-Body`, which
-they ignore when they receive it, and still work: their body is read first,
-before anything that depends on a connection, and a delivery or a file
-from them is read one at a time for each partner it claims to be and two
-at a time in all. Another waits with 503, which they try again on, so
-whoever claims to be a partner holds at most 24 MiB of bodies in memory and
-200 MB of disk.
+its signature covers. The receiver checks the signature, and keeps the nonce,
+before it reads a byte of the body, and takes the body only if it is the one
+named; a file is recorded only then. Until the signature checks, every refusal
+is the same 403 `Refused.`, whether a connection exists and whoever a file is
+for, so a stranger learns nothing of an organization's partners or of who is
+chosen for them; only a signed request hears that a person is not chosen, that
+there is no room for a file or that the connection ended. Each path takes only
+the body it needs: none for a read, 64 bytes for a notice, 12 MiB for a
+delivery and one file. Releases before 0.3.0 send no `Mohur-Body`, which they
+ignore when they receive it, and still work: their body is read first and
+whole, before anything that depends on a connection, on a person or on what
+waits here is told, a file is recorded only once its signature checked, and a
+delivery or a file from them is read one at a time for each partner it claims
+to be and two at a time in all. Another waits with 503, which they try again
+on, so whoever claims to be a partner holds at most 24 MiB of bodies in memory
+and 200 MB of disk.
 
 A list that an app or a partner sends, in a request or an answer, is read
 one entry at a time and refused once it holds more than any Mohur sends: 32
@@ -905,8 +923,9 @@ between the two organizations' people wait, at most 30 days, and on Mohur
 about a week. For an older partner it gives the words to send its admin, with
 a Copy button: the same words its server wrote in its journal. A partner whose
 mail has waited here ten minutes shows since when, and the day the first of
-it is deleted unless the partner takes it; after a day it is listed with the
-partners that need the admin, whatever the cause.
+it is deleted unless the partner takes it, and says so when only files wait
+while other mail goes; after a day it is listed with the partners that need
+the admin, whatever the cause.
 
 A request whose time is more than five minutes from the receiver's is
 refused with words that say the clocks differ, and every federation answer

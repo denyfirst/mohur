@@ -366,10 +366,37 @@ func (s *Store) PutBlobSum(id, from, to string, size int64, r io.Reader, sum []b
 	if len(sum) != sha256.Size {
 		return Blob{}, ErrHash
 	}
-	return s.putBlob(id, from, to, size, r, sum)
+	return s.putBlob(id, from, to, size, r, func(got []byte) error {
+		if !bytes.Equal(got, sum) {
+			return ErrHash
+		}
+		return nil
+	})
 }
 
-func (s *Store) putBlob(id, from, to string, size int64, r io.Reader, sum []byte) (Blob, error) {
+// PutBlobChecked is PutBlob for a file whose sender is known only from its
+// hash: check is given the SHA-256 of the whole file, and a file it refuses is
+// removed before it is recorded, with its error. A file past the bounds is
+// read to its end all the same, and kept nowhere, so check is asked first and
+// a sender it refuses never learns that there was no room.
+func (s *Store) PutBlobChecked(id, from, to string, size int64, r io.Reader, check func(sum []byte) error) (Blob, error) {
+	b, err := s.putBlob(id, from, to, size, r, check)
+	if !errors.Is(err, ErrSenderFiles) && !errors.Is(err, ErrPartnerFiles) && !errors.Is(err, ErrNoRoom) {
+		return b, err
+	}
+	h := sha256.New()
+	if n, rerr := io.Copy(h, io.LimitReader(r, proto.MaxBlob+1)); rerr != nil || n == 0 || n > proto.MaxBlob {
+		return Blob{}, ErrRefused
+	}
+	if cerr := check(h.Sum(nil)); cerr != nil {
+		return Blob{}, cerr
+	}
+	return Blob{}, err
+}
+
+// putBlob is PutBlob; check, when set, is given the file's SHA-256 before the
+// file is recorded, and its error refuses the file.
+func (s *Store) putBlob(id, from, to string, size int64, r io.Reader, check func(sum []byte) error) (Blob, error) {
 	if !proto.ID(id) {
 		return Blob{}, ErrRefused
 	}
@@ -393,12 +420,15 @@ func (s *Store) putBlob(id, from, to string, size int64, r io.Reader, sum []byte
 	src := &errReader{r: io.LimitReader(r, size+1)}
 	h := sha256.New()
 	var dst io.Writer = f
-	if sum != nil {
+	if check != nil {
 		dst = io.MultiWriter(f, h)
 	}
 	n, err := io.Copy(dst, src)
-	wrong := err == nil && sum != nil && !bytes.Equal(h.Sum(nil), sum)
-	if err == nil && !wrong {
+	var refused error
+	if err == nil && check != nil && n > 0 && n <= size {
+		refused = check(h.Sum(nil))
+	}
+	if err == nil && refused == nil {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {
@@ -408,9 +438,9 @@ func (s *Store) putBlob(id, from, to string, size int64, r io.Reader, sum []byte
 	case src.err != nil || n > size || (err == nil && n == 0):
 		_ = s.blobs.Remove(tmp)
 		return Blob{}, ErrRefused
-	case wrong:
+	case refused != nil:
 		_ = s.blobs.Remove(tmp)
-		return Blob{}, ErrHash
+		return Blob{}, refused
 	case err != nil:
 		_ = s.blobs.Remove(tmp)
 		return Blob{}, storageError(err)
