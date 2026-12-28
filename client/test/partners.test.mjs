@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
 import * as Signal from '@signalapp/libsignal-client';
-import { Engine } from '../src/core/engine.mjs';
+import { Engine, NotSent } from '../src/core/engine.mjs';
 import { HttpError, Unreachable } from '../src/core/net.mjs';
 import { b64, sign, ContextDevice, ContextLeft } from '../src/core/proto.mjs';
 
@@ -21,16 +21,16 @@ function org(domain, name) {
   return { domain, name, key: b64(publicKey.export({ format: 'der', type: 'spki' }).subarray(12)), privateKey };
 }
 
-function certify(o, address, name, identityKey) {
-  const c = { address, name, device: 1, identityKey, authKey: b64(crypto.randomBytes(32)), issued: 1001 };
+function certify(o, address, name, identityKey, id = 1) {
+  const c = { address, name, device: id, identityKey, authKey: b64(crypto.randomBytes(32)), issued: 1001 };
   return { ...c, sig: sign(o.privateKey, ContextDevice, c.address, c.name, String(c.device), c.identityKey, c.authKey, String(c.issued)) };
 }
 
-// device is a joined app's vault for address at o: device 1, with real keys
-// and its own signed pair, and the keys its server hands out for it.
-function device(o, address, name) {
+// device is a joined app's vault for address at o: device 1, or id, with real
+// keys and its own signed pair, and the keys its server hands out for it.
+function device(o, address, name, id = 1) {
   const identity = Signal.PrivateKey.generate();
-  const cert = certify(o, address, name, b64(identity.getPublicKey().serialize()));
+  const cert = certify(o, address, name, b64(identity.getPublicKey().serialize()), id);
   const auth = crypto.generateKeyPairSync('ed25519');
   const spk = Signal.PrivateKey.generate();
   const kem = Signal.KEMKeyPair.generate();
@@ -42,8 +42,8 @@ function device(o, address, name) {
     signal: { sessions: {}, prekeys: {}, kyberUsed: [], nextPreKey: 1,
       signed: { 1: b64(Signal.SignedPreKeyRecord.new(1, now, spk.getPublicKey(), spk, spkSig).serialize()) },
       kyber: { 1: b64(Signal.KyberPreKeyRecord.new(1, now, kem, kemSig).serialize()) } },
-    pins: { [address]: { name, devices: { 1: { identityKey: cert.identityKey, issued: cert.issued } }, gone: {} } },
-    me: { address, name, device: 1, domain: o.domain, server: 'mohur.' + o.domain, orgKey: o.key, orgName: o.name,
+    pins: { [address]: { name, devices: { [id]: { identityKey: cert.identityKey, issued: cert.issued } }, gone: {} } },
+    me: { address, name, device: id, domain: o.domain, server: 'mohur.' + o.domain, orgKey: o.key, orgName: o.name,
       cert, auth: b64(auth.privateKey.export({ format: 'der', type: 'pkcs8' })), identity: b64(identity.serialize()), registrationId: 5 },
   };
   const bundle = { cert, registrationId: 5, signedPreKey: { id: 1, pub: b64(spk.getPublicKey().serialize()), sig: b64(spkSig) },
@@ -107,7 +107,7 @@ function app(s, dev, other, certs) {
         case '/api/v1/send': {
           await w.answer(opts.body);
           for (const env of opts.body.envelopes) {
-            s.app(env.to).inbox.push({ id: crypto.randomUUID(), from: dev.address, fromDevice: 1, fromCert: dev.cert, type: env.type, body: env.body });
+            s.app(env.to).inbox.push({ id: crypto.randomUUID(), from: dev.address, fromDevice: dev.cert.device, fromCert: dev.cert, type: env.type, body: env.body });
           }
           w.sent++;
           return { ids: [] };
@@ -330,7 +330,7 @@ test('a certificate that does not read as one is dropped once the contacts were 
     s.A.inbox.push({ id: crypto.randomUUID(), from: kamran, fromDevice: 1, fromCert, type: 2, body: 'AA' });
   }
   await s.A.e.pollOnce();
-  assert.equal(s.A.conv(kamran).filter((m) => /could not be opened/.test(m.text || '')).length, 5);
+  assert.deepEqual(s.A.conv(kamran).filter((m) => /could not be opened/.test(m.text || '')).map((m) => m.text), ['5 messages could not be opened today and were dropped.']);
   assert.equal(s.A.conv(kamran).some((m) => REBUILT.test(m.text || '')), false);
   // Nothing was dropped from what the app trusts, and it goes on.
   await s.A.e.sendText(kamran, 'Still here.');
@@ -513,6 +513,85 @@ test('what waited and still does not check out is dropped once the list says so'
   assert.equal(s.A.e.vault.data.waiting.length, 3);
   delete s.A.dnsKey;
   await s.A.e.syncContacts();
-  assert.equal(s.A.conv(kamran).filter((m) => m.text === 'A message could not be opened and was dropped.').length, 3);
+  assert.deepEqual(s.A.conv(kamran).filter((m) => /could not be opened/.test(m.text || '')).map((m) => m.text), ['3 messages could not be opened today and were dropped.']);
   assert.equal(s.A.e.vault.data.waiting, undefined);
+});
+
+// F12: Kamran's admin pressed New device while a message to him waited. The
+// app still held his old device, so the message went to it: no one could
+// open it, and it showed as sent.
+test('a message to someone between devices waits, says why, and goes to the new one once they are listed again', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  let now = 1000;
+  s.A.e.ticks = () => now;
+  const asked = [];
+  s.A.answer = () => { throw new Unreachable('offline'); };
+  const id = await s.A.e.sendText(kamran, 'The contract is ready.');
+  s.A.answer = (body) => { asked.push(body.envelopes.map((e) => `${e.to}.${e.toDevice}`)); };
+
+  s.A.certs = () => [s.aylin.cert];
+  await s.A.e.syncContacts();
+  const status = () => s.A.conv(kamran).filter((m) => m.dir === 'out').slice(1).map((m) => [m.status, m.reason]);
+  const why = 'Kamran Əliyev is not on your list now. Your message waits until they are listed again.';
+  for (let i = 0; i < 5; i++) {
+    now += 60 * 60000;
+    await s.A.e.flushOutbox();
+    assert.deepEqual([status(), asked], [[['waiting', why]], []]);
+  }
+  // One written now waits as well, and a receipt still goes: it is for what
+  // his old device sent.
+  await s.A.e.sendText(kamran, 'Did you get it?');
+  assert.deepEqual([status(), asked], [[['waiting', undefined], ['waiting', why]], []]);
+  await s.A.e.markRead(kamran);
+  assert.deepEqual(asked, [['kamran@beta.example.1']]);
+  asked.length = 0;
+  await s.A.e.flushOutbox();
+
+  // He joined on a new computer: device 2, with keys of its own. What waited
+  // goes at the next look, with no wait of up to ten minutes before it.
+  const fresh = device(s.beta, kamran, 'Kamran Əliyev', 2);
+  s.kamran = fresh;
+  s.K = app(s, fresh, () => s.alpha, () => [fresh.cert, s.aylin.cert]);
+  await s.K.e.syncContacts();
+  s.A.certs = () => [s.aylin.cert, fresh.cert];
+  await s.A.e.syncContacts();
+  await s.A.e.flushOutbox();
+  assert.deepEqual([status(), asked], [[['sent', undefined], ['sent', undefined]], [['kamran@beta.example.2'], ['kamran@beta.example.2']]]);
+  assert.equal(s.A.conv(kamran).find((m) => m.id === id).status, 'sent');
+  await s.K.e.pollOnce();
+  assert.deepEqual(s.K.texts(aylin), ['in: The contract is ready.', 'in: Did you get it?']);
+});
+
+// F14: Beta came back with a key its DNS does not give, so a message there
+// waited; then Alpha's admin removed Beta, and it went on waiting for a
+// confirmation that nothing could bring.
+test('what waits for a partner\'s new key is not sent once the partner is removed, and says so', { timeout: 30000 }, async () => {
+  const s = world();
+  await talk(s);
+  let now = 1000;
+  s.A.e.ticks = () => now;
+  s.A.answer = () => { throw new Unreachable('offline'); };
+  await s.A.e.sendText(kamran, 'Before the change.');
+  s.A.answer = () => {};
+  s.A.partnerKey = org('beta.example', 'Beta LLC').key;
+  await s.A.e.syncContacts();
+  const pass = async () => { now += 60 * 60000; await s.A.e.flushOutbox(); };
+  await pass();
+  const last = () => { const m = s.A.conv(kamran).findLast((x) => x.dir === 'out'); return [m.status, m.reason]; };
+  assert.deepEqual(last(), ['waiting', 'Beta LLC\'s key is not confirmed yet. Your message waits until it is.']);
+  assert.deepEqual([row(s, kamran).awayOrg, rowOf(s, kamran).unconfirmed], [false, 'record']);
+  // A message from there that waits to be checked goes on waiting.
+  s.A.e.vault.data.waiting = [{ env: { id: 'w', from: kamran, fromDevice: 1, fromCert: null, type: 2, body: 'AA' }, size: 10, arrived: Date.now(), received: Date.now() }];
+
+  s.A.off = true;
+  s.A.certs = () => [s.aylin.cert];
+  const sent = s.A.sent;
+  await s.A.e.syncContacts();
+  await pass();
+  assert.deepEqual([last(), s.A.sent - sent, s.A.e.vault.data.outbox], [['failed', 'Your organization is not connected with beta.example.'], 0, []]);
+  assert.deepEqual([row(s, kamran).awayOrg, rowOf(s, kamran).unconfirmed], [true, '']);
+  assert.equal(s.A.e.vault.data.waiting.length, 1);
+  // One written now says the same.
+  await assert.rejects(s.A.e.sendText(kamran, 'Hello?'), (e) => e instanceof NotSent && e.message === 'Your organization is not connected with beta.example.');
 });
