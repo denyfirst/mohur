@@ -53,7 +53,7 @@ const reportsPerMinute = 5
 // list now or not (C77).
 func (s *Server) unreportable(o store.Org, reporter, user, domain string) string {
 	if domain == o.Domain {
-		if p, err := s.st.Person(user); err == nil && p.NextDevice > 1 {
+		if p, err := s.st.Person(user); err == nil && p.HadDevice() {
 			return ""
 		}
 		if _, err := s.st.Departure(user); err == nil {

@@ -625,7 +625,7 @@ func TestTheReplacedDatabaseIsACopyLikeAnyOther(t *testing.T) {
 	}
 	again, err := Restore(r.Before, dir, keyFile, at.Add(time.Minute))
 	if err != nil || !again.Kept || !again.BeforeCopy || !again.Made.Equal(at) || again.Before == r.Before ||
-		!slices.Equal(again.LeftSince, []string{"murad"}) {
+		!slices.Equal(again.Back, []string{"murad"}) || len(again.LeftSince) != 0 {
 		t.Fatalf("putting back the replaced database: %+v, %v", again, err)
 	}
 	back, err := Open(dir, keyFile)
@@ -633,8 +633,8 @@ func TestTheReplacedDatabaseIsACopyLikeAnyOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer back.Close()
-	if _, err := back.Person("murad"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("murad, whom the first restore left out, came back: %v", err)
+	if p, err := back.Person("murad"); err != nil || len(p.Devices) != 1 {
+		t.Fatalf("murad, whom the first restore left out, did not come back: %+v, %v", p, err)
 	}
 	if copies, _ := filepath.Glob(filepath.Join(dir, "backups", "replaced-*.db")); len(copies) != 2 {
 		t.Fatalf("the copies kept: %v", copies)

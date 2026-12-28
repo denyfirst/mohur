@@ -36,7 +36,7 @@ func TestThePrivacyPageTellsWhatIsKeptOfAPerson(t *testing.T) {
 		told map[string]string
 	}{
 		{Person{}, map[string]string{"Username": "About you: your user name and display name", "Name": "About you: your user name and display name",
-			"State": invited, "Created": invited, "InviteExpires": invited, "NextDevice": device, "Devices": device, "Removed": removed}},
+			"State": invited, "Created": invited, "InviteExpires": invited, "NextDevice": device, "First": device, "Devices": device, "Removed": removed}},
 		{Device{}, map[string]string{"ID": device, "Label": device, "Cert": device, "RegistrationID": device, "SignedPreKey": device, "KyberPreKey": device,
 			"PreKeys": device, "Joined": device, "AddedBy": device, "App": device, "Seen": device}},
 		{GoneDevice{}, map[string]string{"ID": removed, "AuthKey": leftKey, "Removed": leftKey, "By": leftKey, "Label": removed, "ByLabel": removed}},

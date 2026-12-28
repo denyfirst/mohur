@@ -20,6 +20,7 @@ var start = time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)
 type lab struct {
 	*Service
 	at  time.Time
+	ran time.Duration // how long the server has run
 	log bytes.Buffer
 }
 
@@ -40,6 +41,7 @@ func newLab(t *testing.T, set bool) *lab {
 	l := &lab{at: start}
 	l.Service = &Service{Store: st, Data: dir, KeyFile: keyFile, Log: slog.New(slog.NewTextHandler(&l.log, nil))}
 	l.now = func() time.Time { return l.at }
+	l.Service.ran = func() time.Duration { return l.ran }
 	l.free = func(string) (uint64, bool) { return 1 << 40, true }
 	return l
 }
@@ -421,10 +423,10 @@ func TestCopiesGoOnceSevenDaysOldEvenWhenNoneCanBeMade(t *testing.T) {
 }
 
 // Copies made while the clock ran ahead do not count for the seven and are
-// shown apart. Once a copy is made with the clock right they go, as they
-// would otherwise outlast seven days and, as the newest, have every new copy
-// removed. Until then they are the only copies, and stay.
-func TestCopiesNamedAfterNowGoOnceACopyIsMadeWithTheClockRight(t *testing.T) {
+// shown apart. Once a copy is made with the clock right, and they stayed
+// named after now while the server ran for a day, they go, as they would
+// otherwise outlast seven days. While they are the only copies, they stay.
+func TestCopiesNamedAfterNowGoADayAfterTheClockIsRight(t *testing.T) {
 	l := newLab(t, true)
 	ahead := start.Add(30 * Every)
 	for i := range Keep + 1 {
@@ -442,6 +444,8 @@ func TestCopiesNamedAfterNowGoOnceACopyIsMadeWithTheClockRight(t *testing.T) {
 	if _, err := l.Make(); err == nil {
 		t.Fatal("a copy was made on a full disk")
 	}
+	l.ran += 2 * aheadFor
+	l.Prune()
 	if got := l.copies(t); len(got) != Keep {
 		t.Fatalf("with no copy named before now, the copies named after it went: %v", got)
 	}
@@ -452,6 +456,84 @@ func TestCopiesNamedAfterNowGoOnceACopyIsMadeWithTheClockRight(t *testing.T) {
 	}
 	if st := l.State(); st.Count != 1 || st.Ahead != 0 || st.Newest == nil || st.Newest.Name != c.Name {
 		t.Fatalf("the page then: %+v", st)
+	}
+}
+
+// A server that starts with its clock behind sees every copy it has named
+// after now. It makes one, but the others and the database a restore replaced
+// stay, and count again once the clock is set (F8).
+func TestCopiesStayWhenTheServerStartsWithItsClockBehind(t *testing.T) {
+	l := newLab(t, true)
+	var made []string
+	for i := range Keep {
+		l.at = start.Add(time.Duration(i) * Every)
+		made = append([]string{l.mustMake(t).Name}, made...)
+	}
+	replaced := filepath.Join(l.Dir(), store.ReplacedName(l.at))
+	if err := os.WriteFile(replaced, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	right := l.at.Add(time.Hour)
+	stay := func(when string, want ...string) {
+		t.Helper()
+		if got := l.copies(t); !slices.Equal(got, want) {
+			t.Fatalf("%s: %v, want %v", when, got, want)
+		}
+		if _, err := os.Stat(replaced); err != nil {
+			t.Fatalf("%s: the replaced database: %v", when, err)
+		}
+	}
+
+	l.at = start.Add(-365 * Every)
+	l.tick()
+	behind := at(l.at)
+	stay("at the first look", append(slices.Clone(made), behind)...)
+	if st := l.State(); st.Count != 1 || st.Ahead != Keep {
+		t.Fatalf("the page with the clock behind: %+v", st)
+	}
+	for range 23 {
+		l.at, l.ran = l.at.Add(time.Hour), l.ran+time.Hour
+		l.tick()
+	}
+	stay("23 hours later", append(slices.Clone(made), behind)...)
+
+	// The clock is set: the copy named a year ago goes, and the seven count.
+	l.at, l.ran = right, l.ran+time.Hour
+	l.tick()
+	stay("with the clock set", made...)
+	if st := l.State(); st.Count != Keep || st.Ahead != 0 || st.Newest == nil || st.Newest.Name != made[0] {
+		t.Fatalf("the page with the clock set: %+v", st)
+	}
+
+	// Behind again, the day begins again, and ends with the copies going.
+	l.at = start.Add(-365 * Every)
+	l.tick()
+	l.ran += aheadFor - time.Second
+	l.Prune()
+	stay("behind again", append(slices.Clone(made), behind)...)
+	l.ran += time.Second
+	l.Prune()
+	if got := l.copies(t); !slices.Equal(got, []string{behind}) {
+		t.Fatalf("a day named after now: %v", got)
+	}
+	if _, err := os.Stat(replaced); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a replaced database a day named after now: %v", err)
+	}
+}
+
+// Copies named after now take no place among the newest seven, so none named
+// before now goes for them.
+func TestCopiesNamedAfterNowTakeNoPlaceOfTheSeven(t *testing.T) {
+	l := newLab(t, true)
+	l.at = start.Add(30 * Every)
+	ahead := l.mustMake(t).Name
+	want := []string{ahead}
+	for i := range Keep {
+		l.at = start.Add(time.Duration(i) * Every)
+		want = slices.Insert(want, 1, l.mustMake(t).Name)
+	}
+	if got := l.copies(t); !slices.Equal(got, want) {
+		t.Fatalf("%v, want %v", got, want)
 	}
 }
 
@@ -481,6 +563,11 @@ func TestADatabaseARestoreReplacedGoesAfterSevenDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.mustMake(t)
+	if _, err := os.Stat(ahead); err != nil {
+		t.Fatalf("a replaced database named after now went at once: %v", err)
+	}
+	l.ran += aheadFor
+	l.Prune()
 	for _, p := range []string{replaced, second, ahead} {
 		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s is kept: %v", filepath.Base(p), err)

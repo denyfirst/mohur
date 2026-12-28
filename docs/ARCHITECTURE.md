@@ -1574,11 +1574,13 @@ copy and why the last attempt failed, and never waits for a copy being made.
 What is deleted from the server stays in copies for seven days at most, so
 what goes is decided by the names' times on every attempt, one that makes no
 copy too, and every hour while no copy is due: a copy named seven days ago or
-more goes, and so do copies past the newest seven. Copies named after now,
-made while the clock ran ahead, do not count, and the Server page shows them
-apart; once a copy is named before now they go, since they would otherwise
-outlast seven days and, as the newest, have every new copy removed. Until
-then they are the only copies, and stay.
+more goes, and so do copies past the newest seven. Copies named after now do
+not count, and the Server page shows them apart. Either the clock ran ahead
+when they were made, and they would outlast seven days, or it is behind now,
+as after a start before it is set, and they are the good ones. So they go
+only after they stayed named after now while the server ran for a day, and
+while a copy is named before now; a restart begins that day again. The same
+holds for a database a restore replaced.
 
 A copy holds the sealed secrets as sealed as the database does; it is of use
 only with the instance key, which the operator keeps apart. Files in transit
@@ -1625,18 +1627,46 @@ invites withdrawn, partners disconnected, the people chosen for each partner,
 spent recovery and reset codes, a partner's key changed since (paused until
 the admin accepts the newer one), and each person's next device number, which
 only grows. People who joined since are not in the copy, and the numbers they
-had stay taken for them. What was added since is not carried: people, devices,
+had stay taken for them, as do the records of the devices they lost. What was
+added since is not carried: people, devices,
 partners and admin credentials come again by invite, code, connection or
 reset. An admin whose credentials in the copy differ from those it replaces,
 other than recovery codes spent since, signs in only after a reset; until
 then sign-in answers so for every name.
 
+The database it replaces may be the older of the two, as when a restore is
+undone, or a newer copy is put back after an older one. What that database
+never knew was not taken away. So each restore writes into the database the
+time it took out: from when the copy was made to the restore, wider when the
+replaced database shows something added outside of it, as a wrong clock does.
+Copies keep these times. Someone who was invited, or a device that joined, in
+or after such a time, and is missing from the replaced database with no record
+of leaving or removal, comes back; everyone who had a device leaves a record.
+A withdrawn invite leaves none, so someone only invited comes back only when
+that was in such a time.
+Without such a time, what is missing without a record counts as removed, as
+it does when the person has 100 removed devices on record, since older
+records are gone. A New device since the restore took every device the person
+had, so it stands for the ones that database did not know too. Partners
+connected in such a time stay disconnected, since the first restore told them
+the connection ended; one that was not told is told now, and `restore` names
+them all. A virtual machine rolled back to a snapshot has no such time written
+down.
+
 When there is no such database, as on a new server, or it is damaged, nothing
 tells what happened since. Then every person's next device number, and the
 first one for anyone new, moves on by 32, never past 127, and the first never
-past 96, so a new person always has 32 numbers. The admin signs in only after
+past 96, so a new person always has 32 numbers. A new person's record keeps
+the number it began with, so someone only invited still counts as one who
+never had a device: their invite can be withdrawn, and their user name is
+free again. The admin signs in only after
 a reset. `restore` says what may be back: the people, devices and partners in
 the copy.
+
+A partner may have accepted our request, or missed our acceptance, since the
+copy was made. So after every restore each request that waits in the copy,
+and each acceptance, is sent again; a partner answers a repeated one as it did
+the first.
 
 Either way, every invite in the copy stops, as one used since would work
 again, and reset codes made in an earlier minute than the restore no longer
@@ -1650,8 +1680,8 @@ is kept with the copies, so the restore can be undone and what that database
 holds goes within seven days, as from any copy. One read as this
 organization's becomes a sealed copy, made as the server makes copies, from
 a copy of the file, through the folder's `os.Root`; restore takes it like any
-other, and what was taken away since stays away. Any other is kept as it
-was, by a link. Either is named `replaced-TIME.db` for the restore, apart
+other: what was added since the first copy comes back, and what was taken
+away since stays away. Any other is kept as it was, by a link. Either is named `replaced-TIME.db` for the restore, apart
 from the daily copies, so it never meets one made in the same second, does
 not count among the newest seven, and goes seven days on. Either is kept
 before the rename, which leaves no moment without a

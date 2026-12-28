@@ -128,3 +128,34 @@ func TestRestoreSaysWhatItDidAndWhatToDoNext(t *testing.T) {
 		t.Fatalf("the output lacks %q:\n%s", want, out.String())
 	}
 }
+
+// What restore prints of each thing it did: a line for it, with the names,
+// and no line when there was none.
+func TestTheRestoreReportSaysEachThing(t *testing.T) {
+	org := store.Org{Name: "Alpha LLC", Domain: "alpha.e2e.test"}
+	plain := restoreReport(store.Restored{Org: org, Kept: true})
+	unread := restoreReport(store.Restored{Org: org, Unread: "there was none"})
+	for _, c := range []struct {
+		name string
+		r    store.Restored
+		want string
+	}{
+		{"back", store.Restored{Kept: true, Back: []string{"murad", "nigar"}}, "  - People added in a time an earlier restore took out are back: murad, nigar.\n"},
+		{"devices back", store.Restored{Kept: true, DevicesBack: 2}, "  - 2 computers added in such a time are back.\n"},
+		{"blind", store.Restored{Kept: true, Blind: true}, "whatever was removed after this copy was made is back too: remove it again on the People page.\n"},
+		{"ended before", store.Restored{Kept: true, EndedBefore: []string{"beta.e2e.test"}}, "were told the connection ended. Connect again on the Partners page: beta.e2e.test.\n"},
+		{"asked", store.Restored{Kept: true, Asked: []string{"gamma.e2e.test"}}, "are sent again, since the partner may have accepted since: gamma.e2e.test.\n"},
+		{"asked on a new server", store.Restored{Unread: "there was none", Asked: []string{"gamma.e2e.test"}}, "are sent again, since the partner may have accepted since: gamma.e2e.test.\n"},
+	} {
+		c.r.Org = org
+		if out := restoreReport(c.r); strings.Count(out, c.want) != 1 {
+			t.Errorf("%s: the report lacks %q:\n%s", c.name, c.want, out)
+		}
+		if strings.Contains(plain, c.want) || strings.Contains(unread, c.want) {
+			t.Errorf("%s: said when there was none", c.name)
+		}
+	}
+	if want := "Partners connected since the copy are not in it, and nothing here names them: connect again on the Partners page.\n"; !strings.Contains(unread, want) || strings.Contains(plain, want) {
+		t.Errorf("a new server is not told to connect again the partners added since:\n%s", unread)
+	}
+}

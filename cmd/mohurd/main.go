@@ -266,6 +266,18 @@ func restoreReport(r store.Restored) string {
 	line("")
 	if r.Kept {
 		line("The database it replaced was read, so what was taken away since the copy stays away:")
+		if len(r.Back) > 0 {
+			line("  - People added in a time an earlier restore took out are back: %s.", list(r.Back))
+		}
+		if r.DevicesBack > 0 {
+			line("  - %d computers added in such a time are back.", r.DevicesBack)
+		}
+		if r.Blind {
+			line("    That restore had no database to compare with, so whatever was removed after this copy was made is back too: remove it again on the People page.")
+		}
+		if len(r.EndedBefore) > 0 {
+			line("  - Partners connected in such a time were told the connection ended. Connect again on the Partners page: %s.", list(r.EndedBefore))
+		}
 		if len(r.LeftSince) > 0 {
 			line("  - People who left since stay gone: %s.", list(r.LeftSince))
 		}
@@ -292,7 +304,12 @@ func restoreReport(r store.Restored) string {
 		if len(r.Partners) > 0 {
 			line("  - Partners in the copy: %s. Disconnect again any that was disconnected since.", list(r.Partners))
 		}
+		line("Partners connected since the copy are not in it, and nothing here names them: connect again on the Partners page.")
 		line("Device numbers move on by %d, so a device added since is never taken for a new one. People who joined since, and computers added since, join again with a new invite or code; their app says it is not known and offers Join again.", store.RestoreGap)
+	}
+	if len(r.Asked) > 0 {
+		line("")
+		line("Requests to connect that the copy holds are sent again, since the partner may have accepted since: %s.", list(r.Asked))
 	}
 	if len(r.Invited) > 0 {
 		line("")

@@ -199,7 +199,7 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 			}
 		}
 		if beforeOwed {
-			if err := oweHandshakes(tx, time.Now().Unix()); err != nil {
+			if _, err := oweHandshakes(tx, time.Now().Unix()); err != nil {
 				return err
 			}
 		}

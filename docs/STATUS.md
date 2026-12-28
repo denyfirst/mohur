@@ -767,8 +767,9 @@
   that does not check out, or was cut short, is removed; the newest seven
   stay, for seven days at most, also while no copy can be made and every
   hour while none is due; copies named after now do not count, are shown
-  apart and go once a copy is made with the clock right, staying while
-  they are the only ones; other files are left alone. The database a
+  apart and go once they stayed so while the server ran for a day, staying
+  while they are the only ones, so a server that starts with its clock
+  behind keeps its copies; other files are left alone. The database a
   restore replaces is kept with the copies, as replaced-TIME.db apart from
   the daily copies, even in the second one is made, and restores in one
   second each keep theirs (-2, -3 and on): as a sealed copy that
@@ -796,7 +797,13 @@
   away when the database it replaces can be read: people who left, devices
   removed, invites withdrawn, partners disconnected or no longer chosen,
   spent codes, and device numbers. Without it, numbers move on by 32 and
-  the admin resets. Every invite in the copy stops. The install lab checks
+  the admin resets, and someone only invited after that still counts as one
+  who never had a device. A restore undone, or a newer copy put back after an
+  older one, also on a new server, brings back who and what was added
+  between, also when a clock was wrong, and not who left or what was removed,
+  before or after the first restore; the restored server lets those computers
+  sign in again. Requests to partners are sent again after a restore, and one
+  accepted since connects. Every invite in the copy stops. The install lab checks
   the first copy after a start and its modes, those refusals, a restore on
   the same server, which reads the database it replaces, and one on a new
   server, where the admin is asked for a reset and signs in after it.
@@ -881,7 +888,9 @@
   was lost; and the 54 restore checks, one of them on Linux: what a restore
   keeps from the database it replaces, what it does without one, invites
   and reset codes from before it, links in the data directory, and device
-  numbers past 127. So were the 30 join-again checks: the server's answer for
+  numbers past 127; and the 56 checks of what comes back when a restore is
+  undone, who is new after one, requests sent again, and copies named after
+  now. So were the 30 join-again checks: the server's answer for
   a device it does not know, what the app sets aside and takes back, from
   which organization and under which key, a sign-in still under way meanwhile,
   and what the app says before it deletes anything.
