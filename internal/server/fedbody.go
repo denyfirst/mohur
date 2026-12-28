@@ -18,11 +18,10 @@ const hBody = "Mohur-Body"
 
 // The most a federation request's body may hold on each path: nothing for a
 // read, an empty object for a notice, up to proto.MaxEnvelopesSend envelopes
-// for a delivery (maxFedBody) and one file for a blob (proto.MaxBlob).
+// for a delivery (maxMailBody) and one file for a blob (proto.MaxBlob).
 const (
-	fedNoBody  = 0
-	fedNotice  = 64
-	maxFedBody = 2 * proto.MaxEnvelopesSend * proto.MaxBody
+	fedNoBody = 0
+	fedNotice = 64
 )
 
 // readFedBody reads a request's body, at most limit bytes. Too large is 413;

@@ -186,7 +186,7 @@ func TestEveryDeviceGetsItsOwnMail(t *testing.T) {
 	if got := kamran.inbox(); len(got) != 1 {
 		t.Fatalf("kamran has %d envelopes", len(got))
 	}
-	if kept, err := beta.st.Inbox("kamran", kamran.id+7, 10); err != nil || len(kept) != 0 {
+	if kept, err := beta.st.Inbox("kamran", kamran.id+7, 10, store.MaxQueuedBytes); err != nil || len(kept) != 0 {
 		t.Fatalf("queued for a device that is not there: %d, %v", len(kept), err)
 	}
 

@@ -105,7 +105,7 @@ func TestNoSenderTakesAllThatMayWaitForADevice(t *testing.T) {
 		t.Fatalf("a message for both devices: %v %v", got, err)
 	}
 	// What the device takes makes room for as much again.
-	envs, err := l.s.Inbox("aylin", l.one, 2)
+	envs, err := l.s.Inbox("aylin", l.one, 2, MaxQueuedBytes)
 	if err != nil || len(envs) != 2 || envs[0].From != kamran {
 		t.Fatalf("the inbox: %v, %v", envs, err)
 	}
@@ -230,5 +230,31 @@ func TestTheCountIsOfWhatIsKept(t *testing.T) {
 	}
 	if n, m := l.waits(l.one).all.n, l.waits(l.two).all.n; n != 0 || m != 5 {
 		t.Fatalf("after the device was removed: %d and %d", n, m)
+	}
+}
+
+// An answer of the inbox holds no more bytes than it may, but always the
+// oldest envelope, however large; and what is kept for a device is counted
+// in bytes, for each device alone.
+func TestTheInboxIsReadUpToAsManyBytes(t *testing.T) {
+	l := newQueueLab(t)
+	if n, err := l.s.Waiting("aylin", l.one); err != nil || n != 0 {
+		t.Fatalf("nothing waits: %d, %v", n, err)
+	}
+	l.send("five", 5, l.mail(l.one, 5, strings.Repeat("a", 1000), "murad@alpha.e2e.test"))
+	l.send("one for the other", 1, l.mail(l.two, 1, body, "murad@alpha.e2e.test"))
+	all, err := l.s.Waiting("aylin", l.one)
+	if other, _ := l.s.Waiting("aylin", l.two); err != nil || all < 5000 || all > 10000 || other <= 0 || other >= 1000 {
+		t.Fatalf("%d bytes wait, and %d for the other, %v", all, other, err)
+	}
+	each := int(all / 5)
+	for _, c := range []struct{ most, want int }{{MaxQueuedBytes, 5}, {5 * each, 5}, {5*each - 1, 4}, {2 * each, 2}, {each, 1}, {1, 1}, {0, 1}} {
+		envs, err := l.s.Inbox("aylin", l.one, 100, c.most)
+		if err != nil || len(envs) != c.want || envs[0].ID != "m1" {
+			t.Errorf("at most %d bytes: %d envelopes, want %d, %v", c.most, len(envs), c.want, err)
+		}
+	}
+	if n, err := l.s.Waiting("nobody", 1); err != nil || n != 0 {
+		t.Fatalf("for nobody: %d, %v", n, err)
 	}
 }

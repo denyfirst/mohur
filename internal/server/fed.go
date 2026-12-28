@@ -743,6 +743,16 @@ func (s *Server) fed(limit int64, h func(http.ResponseWriter, *http.Request, sto
 			s.setVersion(c.Domain, "")
 		}
 		if named {
+			// Mail is read only once there is room for it. An older sender's
+			// was read already, a few at a time (olderRead).
+			if limit > fedNotice {
+				give, ok := s.fedMail.take(r.Context(), c.Domain, bodySize(r), s.log)
+				if !ok {
+					fail(w, http.StatusServiceUnavailable, "Try again later.")
+					return
+				}
+				defer give()
+			}
 			var ok bool
 			if body, ok = signedBody(w, r, f, limit); !ok {
 				return

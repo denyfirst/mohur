@@ -179,6 +179,7 @@ func New(c Config) (*Manager, error) {
 func (m *Manager) TLSConfig() *tls.Config {
 	return &tls.Config{
 		MinVersion:     tls.VersionTLS12,
+		CipherSuites:   certs.Suites(),
 		NextProtos:     []string{"h2", "http/1.1", acme.ALPNProto},
 		GetCertificate: m.getCertificate,
 	}

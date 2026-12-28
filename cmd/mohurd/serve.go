@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -27,6 +29,18 @@ func httpServer(h http.Handler, tlsConfig *tls.Config, log *slog.Logger) *http.S
 		MaxHeaderBytes:    16 << 10,
 		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: 32},
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelDebug),
+	}
+}
+
+// memoryLimit is where Go begins to free memory sooner instead of letting
+// its heap grow, below the 1 GB the service may use (MemoryMax in
+// scripts/install.sh).
+const memoryLimit = 768 << 20
+
+// limitMemory sets memoryLimit, unless GOMEMLIMIT sets another.
+func limitMemory() {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(memoryLimit)
 	}
 }
 

@@ -14,7 +14,7 @@ import (
 func got(t *testing.T, d *device, body string) bool {
 	t.Helper()
 	user, _, _ := proto.Address(d.address)
-	envs, err := d.org.st.Inbox(user, d.id, 2*store.MaxQueued)
+	envs, err := d.org.st.Inbox(user, d.id, 2*store.MaxQueued, store.MaxQueuedBytes)
 	if err != nil {
 		t.Fatal(err)
 	}

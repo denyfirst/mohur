@@ -205,7 +205,7 @@ func TestMailThatWaitedOnTheWayWaitsOnlyTheRest(t *testing.T) {
 	ids := func(at time.Time) []string {
 		t.Helper()
 		now = at
-		envs, err := s.Inbox("aylin", p.Devices[0].ID, 100)
+		envs, err := s.Inbox("aylin", p.Devices[0].ID, 100, MaxQueuedBytes)
 		if err != nil {
 			t.Fatal(err)
 		}

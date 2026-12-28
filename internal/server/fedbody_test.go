@@ -181,7 +181,7 @@ func TestAFederationRequestIsRefusedAlikeBeforeItsBodyIsRead(t *testing.T) {
 		t.Fatalf("a signed file for someone not chosen: %d after %v", got.status, got.took)
 	}
 	// A signed delivery larger than any is refused as too large, unread.
-	got = openFed(t, alpha, beta, "POST", "/fed/v1/deliver", nil, maxFedBody+1, nil).answer(5 * time.Second)
+	got = openFed(t, alpha, beta, "POST", "/fed/v1/deliver", nil, maxMailBody+1, nil).answer(5 * time.Second)
 	if got.status != http.StatusRequestEntityTooLarge || got.took > 2*time.Second {
 		t.Fatalf("a signed delivery too large: %d after %v", got.status, got.took)
 	}

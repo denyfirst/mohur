@@ -1,6 +1,10 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -127,5 +131,42 @@ func TestSignInSaysWhatHappenedAndLogsIt(t *testing.T) {
 	}
 	if n := strings.Count(logs, `why="a wrong name or password"`); n != 8 {
 		t.Errorf("%d wrong names or passwords logged, want 8", n)
+	}
+}
+
+// Someone who keeps trying names and passwords at the admin's sign-in is
+// stopped at their own address, and stops nobody else: the admin signs in
+// from another at the same time.
+func TestWrongTriesFromOneAddressDoNotKeepTheAdminOut(t *testing.T) {
+	alpha, clock := accountLab(t)
+	h := alpha.srv.Handler()
+	try := func(remote, password, code string) int {
+		t.Helper()
+		in, _ := json.Marshal(map[string]string{"username": "admin", "password": password, "code": code})
+		r := httptest.NewRequest("POST", alpha.url("/admin/api/signin"), bytes.NewReader(in))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", "https://"+alpha.server)
+		r.Header.Set("X-Mohur", "1")
+		r.RemoteAddr = remote
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	const theirs, ours = "203.0.113.7:443", "198.51.100.9:443"
+	for i := range 21 {
+		want := http.StatusUnauthorized
+		if i == 20 {
+			want = http.StatusForbidden
+		}
+		if got := try(theirs, "a wrong password", "000000"); got != want {
+			t.Fatalf("wrong try %d: %d, want %d", i+1, got, want)
+		}
+	}
+	code := nextCode(alpha, clock)
+	if got := try(theirs, adminPassword, code); got != http.StatusForbidden {
+		t.Fatalf("the stopped address with the right password: %d", got)
+	}
+	if got := try(ours, adminPassword, code); got != http.StatusOK {
+		t.Fatalf("the admin from another address: %d", got)
 	}
 }

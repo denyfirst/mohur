@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ import (
 
 	"golang.org/x/crypto/acme"
 
+	"github.com/denyfirst/mohur/internal/certs"
 	"github.com/denyfirst/mohur/internal/store"
 )
 
@@ -680,6 +682,9 @@ func TestTheConfigurationAnswersLetsEncryptsCheck(t *testing.T) {
 	c := m.TLSConfig()
 	if c.MinVersion != tls.VersionTLS12 || c.GetCertificate == nil {
 		t.Fatal("the configuration has no minimum version or no certificate")
+	}
+	if !slices.Equal(c.CipherSuites, certs.Suites()) {
+		t.Fatalf("TLS 1.2 ciphers %v", c.CipherSuites)
 	}
 	found := false
 	for _, p := range c.NextProtos {

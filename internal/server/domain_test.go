@@ -156,6 +156,10 @@ func TestTheDomainCheckSaysWhatIsWrong(t *testing.T) {
 			"The record exists but does not match this server. Replace it with the record shown here."},
 		{"another Mohur answering at the name", []string{record}, gateImpostor,
 			"The record is right, but https://" + alpha.server + " does not answer with this server's details. Check that mohur.alpha.e2e.test points at this server, and at nothing else."},
+		{"a server without the document at the name", []string{record}, gateNoDoc,
+			"The record is right, but https://" + alpha.server + " does not answer with this server's details. Check that mohur.alpha.e2e.test points at this server, and at nothing else."},
+		{"a web page at the name", []string{record}, gateWebPage,
+			"The record is right, but https://" + alpha.server + " does not answer with this server's details. Check that mohur.alpha.e2e.test points at this server, and at nothing else."},
 		{"the server not reached", []string{record}, gateDocCut,
 			"The record is right, but https://" + alpha.server + " could not be reached with a valid certificate."},
 	} {
@@ -207,6 +211,27 @@ func TestConnectingSaysWhatIsWrongWithTheRecord(t *testing.T) {
 	}
 	l.dns.SetFail(name, false)
 	l.dns.SetTXT(name, record)
+	// The record is right, and the server is what does not answer, or not
+	// as Mohur does.
+	const odd = "That organization's server answered, but not as Mohur does. Try again in a few minutes. If it stays so, ask its admin to check their Domain page."
+	for _, c := range []struct {
+		name string
+		gate int32
+		want string
+	}{
+		{"no document", gateNoDoc, odd},
+		{"a web page", gateWebPage, odd},
+		{"another Mohur", gateImpostor, "That domain's DNS record and its server do not agree, so it cannot be trusted. Ask its admin to check their Domain page."},
+		{"cut off", gateDocCut, "That organization's Mohur server could not be reached with a valid certificate."},
+	} {
+		beta.gate.Store(c.gate)
+		for _, path := range []string{"partners/preview", "partners/connect"} {
+			if a := alpha.partners(path, beta.domain, http.StatusBadGateway); a.Error != c.want {
+				t.Errorf("%s, %s: %q", c.name, path, a.Error)
+			}
+		}
+		beta.gate.Store(gateOpen)
+	}
 	if _, err := alpha.st.Connection(beta.domain); err == nil {
 		t.Fatal("a refused domain was kept as a partner")
 	}

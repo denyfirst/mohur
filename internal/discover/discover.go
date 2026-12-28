@@ -5,6 +5,7 @@
 package discover
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -31,7 +32,10 @@ var (
 	ErrBadRecord   = errors.New("the domain's Mohur DNS record cannot be read")
 	ErrLookup      = errors.New("DNS did not answer")
 	ErrUnreachable = errors.New("the organization's server could not be reached securely")
-	ErrMismatch    = errors.New("the server's signed details do not match the domain's DNS record")
+	// ErrNotMohur is a server that answered, over a connection that checks
+	// out, with something else than an organization's document.
+	ErrNotMohur = errors.New("the organization's server did not answer as Mohur does")
+	ErrMismatch = errors.New("the server's signed details do not match the domain's DNS record")
 	// ErrNotPublic is a stranger's server that is not at a public address
 	// on port 443, where a stranger's lookup never goes (Stranger).
 	ErrNotPublic = errors.New("the organization's server is not at a public address on port 443")
@@ -290,6 +294,9 @@ func (v *Verifier) TXTAt(ctx context.Context, name, domain string) (proto.TXT, e
 	return t, nil
 }
 
+// maxDocument is the most of an organization's document that is read.
+const maxDocument = 16 << 10
+
 // Document fetches a server's signed organization document over verified TLS.
 func (v *Verifier) Document(ctx context.Context, server string) (proto.OrgDoc, error) {
 	return v.document(ctx, v.client, server)
@@ -311,13 +318,19 @@ func (v *Verifier) document(ctx context.Context, client *http.Client, server str
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		return proto.OrgDoc{}, ErrNotMohur
+	}
+	// An answer that is cut off or does not end in time is no answer; one
+	// that came, or is longer than any document, is what the server says.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDocument))
+	if err != nil {
 		return proto.OrgDoc{}, ErrUnreachable
 	}
 	var d proto.OrgDoc
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 16<<10))
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&d); err != nil {
-		return proto.OrgDoc{}, ErrUnreachable
+		return proto.OrgDoc{}, ErrNotMohur
 	}
 	return d, nil
 }
