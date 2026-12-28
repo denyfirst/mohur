@@ -11,7 +11,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Engine } from '../src/core/engine.mjs';
-import { Net } from '../src/core/net.mjs';
+import { Net, Unreachable } from '../src/core/net.mjs';
 import { b64 } from '../src/core/proto.mjs';
 import { Vault } from '../src/core/vault.mjs';
 
@@ -267,6 +267,62 @@ test('an app its server does not know says so, sets its conversations aside to j
   assert.equal(zaur.vault.data.pins['ghost@alpha.again.test'], undefined);
   assert.equal(JSON.stringify(zaur.vault.data.pins[KAMRAN]), kamranPin);
   assert.equal(texts(zaur, KAMRAN).at(-1), 'Welcome back.');
+});
+
+// F19: the server made the computer, its answer was lost, and the person went
+// back to read before trying the same invite again.
+test('an invite whose answer was lost still works after going back and joining again', async () => {
+  const tural = await engine('tural');
+  await joinAs(tural, 'beta.again.test', 'tural', 'Tural Məmmədov', []);
+  const first = tural.me.device;
+  const forget = async (device) => {
+    tural.vault.data.me.device = device;
+    tural.token = null;
+    await tural.syncContacts().catch((e) => { assert.match(e.message, /does not know this computer/); });
+  };
+  await forget(90);
+  const request = tural.net.request;
+  // What an invite left that was not used goes once the server knows the
+  // app again.
+  await tural.joinAgain();
+  tural.net.request = async (...args) => {
+    if (String(args[1]).endsWith('/api/v1/join')) throw new Unreachable('socket hang up');
+    return request.apply(tural.net, args);
+  };
+  await assert.rejects(tural.join('beta.again.test/ABCD-EFGH-IJKL-MNOP-QRST'), /socket hang up/);
+  tural.net.request = request;
+  await tural.backToKept();
+  assert.equal(tural.vault.data.again.pending.domain, 'beta.again.test');
+  await forget(first);
+  assert.deepEqual([tural.snapshot().unknown, tural.vault.data.again], ['', undefined]);
+  await forget(90);
+  // With nothing sent, nothing is kept.
+  await tural.joinAgain();
+  await tural.backToKept();
+  assert.equal(tural.vault.data.again, undefined);
+
+  const { invite } = await adminCall('beta.again.test', 'people/reset', { username: 'tural' });
+  await tural.joinAgain();
+  tural.net.request = async (...args) => {
+    const answer = await request.apply(tural.net, args);
+    if (String(args[1]).endsWith('/api/v1/join')) throw new Unreachable('socket hang up');
+    return answer;
+  };
+  await assert.rejects(tural.join(invite), /socket hang up/);
+  tural.net.request = request;
+  await tural.backToKept();
+  assert.match(tural.snapshot().unknown, /does not know this computer/);
+  // The app is closed and opened in between.
+  const vault = await Vault.open(tural.vault.file, async () => tural.vault.key);
+  const later = new Engine(vault, tural.net, { label: 'tural', appVersion });
+  await later.joinAgain();
+  assert.deepEqual(later.snapshot(), { joined: false, kept: { org: 'Beta LLC', domain: 'beta.again.test', empty: true } });
+  await later.join(invite);
+  assert.deepEqual([later.vault.data.kept, later.vault.data.again], [undefined, undefined]);
+  await later.syncContacts();
+  assert.equal(later.snapshot().unknown, '');
+  assert.ok(later.me.device > first);
+  assert.deepEqual(Object.keys(later.vault.data.pins['tural@beta.again.test'].devices).map(Number), [later.me.device], 'one new computer, not two');
 });
 
 test('a removed app joins another organization only with nothing from before', async () => {

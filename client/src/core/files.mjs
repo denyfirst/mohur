@@ -83,11 +83,19 @@ export const actsAlone = (name) => ACTS.has(extension(name)) || OBJECT.test(exte
 // change the computer.
 export const canRun = (name) => RUNS.has(extension(name)) || OBJECT.test(extension(name));
 
+// What a name ends in so that Windows does nothing with the file.
+const TAIL = '.download';
+
 // nameToSave returns the name a file is offered under in folder: one that
 // Windows leaves alone, and short enough for other programs to open it there.
+//
+// The name it is saved under decides, not the one that was sent: cutting
+// "invoice.url. . . Z" to the room there is can leave "invoice.url", or a
+// program where the window, which shows the whole name, warned of none (F18).
 export function nameToSave(name, folder) {
   const clean = cleanFileName(name);
-  const tail = actsAlone(clean) ? '.download' : '';
   const room = Math.max(64, Math.min(MAX_NAME, MAX_PATH - folder.length - 1));
-  return cutName(clean, room - tail.length) + tail;
+  const cut = cutName(clean, room);
+  if (!actsAlone(cut) && (!canRun(cut) || canRun(clean))) return cut;
+  return cutName(clean, room - TAIL.length) + TAIL;
 }

@@ -6,12 +6,15 @@
 // Carried on, it counts what passed on this computer's clock. A stretch the
 // app did not see in steps, because it was closed, the computer slept or the
 // clock jumped, counts as one day at once, and in full only once the app has
-// seen seven more days pass. The next answer of the server sets it right.
+// seen thirty more days pass. The next answer of the server sets it right.
 //
 // The state is {at, clock, gaps}: the time it was when this computer's clock
 // showed clock, and the stretches not counted in full yet, each {ms, wait}.
 export const DAY = 24 * 60 * 60 * 1000;
-const SEEN = 7 * DAY;
+// A clock a year ahead keeps the app from its server too, as every
+// certificate has ended by it. So the wait is long: a month of use, in which
+// someone sets the clock right, and not a week (C69).
+const SEEN = 30 * DAY;
 
 // heard is the state as the server gives the time.
 export const heard = (server, clock) => ({ at: server, clock, gaps: [] });
@@ -41,3 +44,8 @@ export function passed(t, clock) {
   if (went > seen) gaps.push({ ms: went - seen, wait: SEEN });
   return { at, clock, gaps };
 }
+
+// whole is the time with every stretch counted in full: what it is if this
+// computer's clock only went on since the server's last answer. It deletes
+// nothing: it dates what the person does, and tells how far the clock is off.
+export const whole = (t) => t.at + t.gaps.reduce((n, g) => n + g.ms, 0);

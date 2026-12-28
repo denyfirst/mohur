@@ -556,6 +556,33 @@ test('a computer that waited since before an update still waits', async () => {
   assert.deepEqual(s.calls, ['result', 'result']);
 });
 
+// F30: the person pressed Add here, so the computer that then appears is no
+// news, whether or not the answer came.
+test('a computer added here is no news when the answer to that was lost', async () => {
+  const two = cert(alpha, me, 2, { name: 'Aylin' });
+  const three = cert(alpha, me, 3, { name: 'Aylin' });
+  let mine = [];
+  const e = app(() => [{ address: me, name: 'Aylin', devices: [e.vault.data.me.cert, ...mine] }]);
+  await e.syncContacts();
+  const inner = e.net.request;
+  const asked = { label: 'DESKTOP-7Q2', identityKey: two.identityKey, authKey: two.authKey };
+  e.net.request = async (method, url, opts = {}) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/v1/devices/link/approve') { mine = [two]; throw new Unreachable('socket hang up'); }
+    if (path === '/api/v1/devices/link') return method === 'POST' ? { code: CODE, link: 'l' } : { link: 'l', asked };
+    return inner(method, url, opts);
+  };
+  await e.showCode();
+  await e.codeAnswered();
+  await assert.rejects(e.approveCode(), /did not answer/);
+  await e.syncContacts(true);
+  assert.deepEqual([devicesOf(e, me), e.snapshot().added], [[1, 2], []]);
+  // Another one, which no one added here, is.
+  mine = [two, three];
+  await e.syncContacts(true);
+  assert.deepEqual(e.snapshot().added.map((n) => [n.device, n.back]), [[3, false]]);
+});
+
 test('an approval whose answer was lost says that the computer was added, and only when it was', async () => {
   for (const counted of [true, false]) {
     const added = cert(alpha, me, 2, { name: 'Aylin' });
@@ -620,12 +647,23 @@ test('a computer joining again with a code says what that does to what it set as
   Object.assign(kept.me, { domain: 'alpha.example', orgKey: alpha.key });
   await e.forgetLink();
   assert.deepEqual(e.snapshot(), { joined: false, kept: set });
+  // Going back and joining again changes nothing of it: the same code goes
+  // with the same keys, and nothing waits by itself (F19).
+  await e.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOP');
+  await e.backToKept();
+  assert.equal(e.joined, true);
+  assert.deepEqual([e.vault.data.pending, e.vault.data.kept], [undefined, undefined]);
+  e.vault.data.unknown = 'x';
+  await e.joinAgain();
+  assert.deepEqual(e.snapshot(), { joined: false, kept: set });
+  assert.equal(e.vault.data.kept.again, undefined);
   const again = await e.askToAdd('alpha.example/ABCD-EFGH-IJKL-MNOP');
+  assert.equal(again.number, asked.number);
   const p = e.vault.data.pending;
   result = () => ({ state: 'added', cert: signed(alpha, { address: me, name: 'Aylin', device: 2, identityKey: p.identityKey, authKey: p.authKey, issued: 7 }) });
   assert.equal(again.keptFate, 'same');
   await e.addedYet();
-  assert.equal(e.vault.data.kept, undefined);
+  assert.deepEqual([e.vault.data.kept, e.vault.data.again], [undefined, undefined]);
   assert.deepEqual(e.vault.data.convs[nigar].map((m) => m.text), ['Hello, Aylin.']);
   assert.equal(e.vault.data.convs[nigar][0].seen, true);
 });

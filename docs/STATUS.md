@@ -59,7 +59,8 @@
   made together or not at all, a withdrawal never removes someone who joined
   meanwhile, and the invite dialog warns while the domain record has not
   checked out. A join whose answer was lost is answered again with the same
-  certificate, for the same keys only. A partner whose server
+  certificate, for the same keys only, also after the person went back to what
+  the app set aside and joined again. A partner whose server
   is older than several devices is marked Must update on the Partners page,
   as messages between the two wait until it updates.
   Removing someone who joined takes one step: their apps are signed out and
@@ -99,14 +100,15 @@
   removed it says so, stops and keeps its conversations, unless the
   organization chose that it deletes them. An app deletes messages older than its organization keeps them,
   counted from when they reached it, and says so in every conversation; a
-  wrong clock on its computer, or at its server, deletes nothing early.
+  wrong clock on its computer, or at its server, deletes nothing early while
+  the app hears its server, nor for thirty days of use without it.
   Several devices: **Your devices** lists them and adds a computer with a
   code, and both computers show the same six-digit number before **Add**;
   a message goes to every device of the recipient and, as sent, to the
   sender's other devices, with its file; reads and blocks pass between a
   person's devices; a computer added to one's account shows as a notice on
-  the other devices, with **Remove it**, and partners see one line that a device was
-  added; a removed computer deletes its keys and conversations. One that
+  the other devices, not on the one where the person pressed Add, with
+  **Remove it**, and partners see one line that a device was added; a removed computer deletes its keys and conversations. One that
   another of the person's computers removed, which may be a stolen one,
   hides the conversations for 7 days first, says which did it, and gets them
   back if it joins again. A new computer starts empty.
@@ -313,7 +315,8 @@
   nothing, runs of blanks, Windows' reserved characters and device names,
   desktop.ini, trailing dots, long names counted as Windows counts, their
   extension kept when sent, when they come and when saved), what can run and
-  what Windows acts on by itself, saving (marked before it holds anything,
+  what Windows acts on by itself, also once a crafted long name is cut to the
+  room its folder leaves, saving (marked before it holds anything,
   whole before it has its name, nothing left behind and the old file kept
   when it fails, the mark read back on Windows),
   a picked file that goes once, only with its token and only to whom it was
@@ -324,7 +327,10 @@
   hundred years deletes no message and no sent file's copy while the server
   cannot be reached, nor does this computer's clock or the server's alone;
   both together do, to the moment; an app that hears no server still deletes,
-  by the days it sees and later after a long stretch; a computer that was
+  by the days it sees and later after a long stretch; a clock a year ahead,
+  set right within thirty days of use, has lost nothing; days closed or
+  asleep with no server do not have a right clock called wrong, and a jump
+  while the app runs does; a computer that was
   behind loses nothing once it is right, and what one ahead wrote stays no
   longer than the rest; what a removed app hides goes by either clock; a
   message that comes after the clock went back is unread and its sender hears
@@ -377,8 +383,9 @@
   nothing from them and answers nothing; one that missed a change has it
   within a week, by a clock forward or back, and when devices change; the
   latest change wins in whatever order the changes come, whole lists
-  crossing too; a clock a year ahead or behind decides nothing for good; a
-  time far ahead is taken as a day ahead, two changes at one moment leave the
+  crossing too, and one made after days closed or asleep with no network is
+  dated by those days; a clock a year ahead or behind decides nothing for
+  good; a time far ahead is taken as a day ahead, two changes at one moment leave the
   person blocked, an older one changes nothing, and a time two days past both
   clocks in an older vault is taken back; from a removed computer a block is
   taken and unblocking is not; a list gives each change that reads as one,
@@ -425,7 +432,9 @@
   the next day's kept again; past 256 MiB nothing more is kept, with a line
   and a bar, until there is room; pins of people no longer listed go unless
   the app holds a conversation, session, block, departure or message waiting
-  for them, and those of a partner held stay; a list naming 200 new people
+  for them, and those of a partner held stay; of those it holds only a
+  session with, 200 of each organization stay, the last to leave the list, and
+  what one of them sends once listed again opens; a list naming 200 new people
   at each read keeps 200 pins; the window gets the open conversation alone,
   its newest 300 messages; and a directory changing every second is read
   once in 30 seconds.
@@ -453,7 +462,11 @@
   The vault on disk: a write that cannot finish leaves no temporary copy, and
   one Windows holds up for a moment is tried again; opening the vault deletes
   the temporary copies earlier writes left, and no other file; the key is
-  made once, sealed, and sealed again when the system asks; a new key leaves
+  made once, sealed, and sealed again when the system asks; a sealing that
+  fails, or does not open to the same key, leaves the key file as it was, and
+  so does a rename that fails; a first key that would not open is not kept and
+  never takes the place of another; a new key that cannot be read just now
+  stays until the vault opens without it; a new key leaves
   no copy from before that opens, and a stop before or after the vault was
   written under it leaves it opening with one of the two, with a half-written
   or unused new key dropped; a new key not yet in place is put there before
@@ -469,8 +482,10 @@
   the copies of sent files set aside; with one, the person is asked, no
   leaving everything as it was and yes setting it all aside, each time in a
   folder of its own; set-aside folders go 30 days after, and no folder of
-  another name. The real app, on three profiles at once: ended in its first
-  seconds, it starts again with a new key; with a damaged vault or a key that
+  another name. The real app on Windows, told at a start to seal its key
+  again: it does, and opens with the same key after that; when sealing fails,
+  or the app is ended in the middle, the key file stays as it was. The real
+  app, on three profiles at once: ended in its first seconds, it starts again with a new key; with a damaged vault or a key that
   does not unseal it asks, Quit leaves everything, and Start again opens it as
   new.
   A window whose page ended: it is opened again, whatever ended the page, and

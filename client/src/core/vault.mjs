@@ -45,6 +45,25 @@ async function sweep(file) {
   for (const f of await copiesOf(file)) await fs.rm(f, { force: true }).catch(() => {});
 }
 
+// replace writes bytes to a temporary file beside file, on the disk, and only
+// then renames it into place: until that moment file is as it was.
+async function replace(file, bytes) {
+  const tmp = `${file}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    const h = await fs.open(tmp, 'wx', 0o600);
+    try {
+      await h.writeFile(bytes);
+      await h.sync();
+    } finally {
+      await h.close();
+    }
+    await rename(tmp, file);
+  } catch (e) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
 // Unopenable is a vault this computer can no longer open, as opposed to one
 // it cannot read just now: its key does not unseal (kind 'key'), as after
 // someone else reset the Windows password, or the file is not a vault, or
@@ -106,17 +125,23 @@ function decrypt(raw, key) {
 // a second file, file.next. So whenever the app stops, one of the two opens
 // the vault: the new one once the vault was written under it, the old one
 // before. seal and unseal are Electron's safeStorage in the app.
+//
+// Nothing brings the conversations back once the key is gone, so a key that
+// is there is never written over in place (F7).
 export class KeyFile {
-  constructor(file, { available, seal, unseal }) {
+  constructor(file, { available, seal, unseal, log = () => {} }) {
     this.file = file;
     this.next = file + '.next';
     this.available = available;
     this.seal = seal;
     this.unseal = unseal;
+    this.log = log;
   }
 
   // #open reads a sealed key. A file that cannot be read now fails as it
-  // does; one that does not unseal never will.
+  // does; one that does not unseal never will. When the system asks for the
+  // key to be sealed again and that fails, the key goes on as it is, and the
+  // next start tries again.
   async #open(file) {
     const sealed = await fs.readFile(file);
     let opened;
@@ -125,48 +150,60 @@ export class KeyFile {
     } catch (e) {
       throw new Unopenable(`The vault key does not unseal on this computer: ${e.message}`, 'key');
     }
-    if (opened.shouldReEncrypt) await this.#write(file, opened.result);
+    if (opened.shouldReEncrypt) {
+      try {
+        await replace(file, await this.#sealed(String(opened.result)));
+      } catch (e) {
+        this.log(`the vault key was not sealed again, and stays as it was: ${e.message}`);
+      }
+    }
     return Buffer.from(String(opened.result), 'base64');
   }
 
-  async #write(file, text, flag = 'w') {
-    const h = await fs.open(file, flag, 0o600);
-    try {
-      await h.writeFile(await this.seal(text));
-      await h.sync();
-    } finally {
-      await h.close();
-    }
+  // #sealed seals a key, and opens it again before it is written anywhere: a
+  // sealing that does not open would lose what the key protects.
+  async #sealed(text) {
+    const sealed = await this.seal(text);
+    const { result } = await this.unseal(sealed);
+    if (String(result) !== text) throw new Error('a sealed key does not open again on this computer');
+    return sealed;
   }
 
   // read gives the key, made when there is none yet, and the new key the
-  // vault may be changing to, or null.
+  // vault may be changing to, or null. why is the error that a new key there
+  // could not be read with.
   async read() {
     if (!(await this.available())) throw new Error('This computer has no protected storage for keys, so Mohur cannot keep them safely.');
+    await sweep(this.file);
+    await sweep(this.next);
     let key;
     try {
       key = await this.#open(this.file);
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
       key = crypto.randomBytes(32);
+      const sealed = await this.#sealed(key.toString('base64'));
       await fs.mkdir(path.dirname(this.file), { recursive: true });
-      await this.#write(this.file, key.toString('base64'), 'wx');
+      // Only where there is none: the key another start made is not lost.
+      await fs.writeFile(this.file, sealed, { flag: 'wx', mode: 0o600, flush: true });
     }
-    // A new key that cannot be read was never written whole, so no vault
-    // was written under it, and it goes.
+    // The new key may be the one the vault was written under, so one that
+    // does not read is not deleted here: that waits until the vault opens
+    // without it.
     let next = null;
+    let why = null;
     try {
       next = await this.#open(this.next);
     } catch (e) {
-      if (e.code !== 'ENOENT') await this.drop();
+      if (e.code !== 'ENOENT') why = e;
     }
-    return { key, next };
+    return { key, next, why };
   }
 
   // make writes a new key to the second file, and gives it.
   async make() {
     const key = crypto.randomBytes(32);
-    await this.#write(this.next, key.toString('base64'));
+    await replace(this.next, await this.#sealed(key.toString('base64')));
     return key;
   }
 
@@ -180,6 +217,8 @@ export class KeyFile {
   async remove() {
     await fs.rm(this.file, { force: true });
     await this.drop();
+    await sweep(this.file);
+    await sweep(this.next);
   }
 }
 
@@ -200,13 +239,14 @@ export class Vault {
 
   // open reads the vault under keys: a KeyFile, or a function that gives a
   // fixed key. A vault written under a new key before the app stopped opens
-  // with it, which then becomes the key. A vault this computer can no longer
-  // open throws Unopenable.
+  // with it, which then becomes the key; otherwise the new key goes. A vault
+  // this computer can no longer open throws Unopenable. One that may open
+  // with a new key that cannot be read just now throws what that read did.
   static async open(file, keys) {
     const kf = typeof keys === 'function' ? null : keys;
-    let key, next;
+    let key, next, why;
     try {
-      ({ key, next } = kf ? await kf.read() : { key: await keys(), next: null });
+      ({ key, next, why } = kf ? await kf.read() : { key: await keys(), next: null, why: null });
       if (!Buffer.isBuffer(key) || key.length !== 32) throw new Unopenable('The vault key is not a key.', 'key');
     } catch (e) {
       if (e instanceof Unopenable) e.empty = !(await present(file));
@@ -218,7 +258,7 @@ export class Vault {
       raw = await fs.readFile(file);
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
-      if (next) await kf.drop();
+      if (next || why) await kf.drop();
       return new Vault(file, key, null, kf);
     }
     if (raw.length < 4 + 12 + 16 || !raw.subarray(0, 4).equals(MAGIC)) throw new Unopenable('The vault file is not a Mohur vault.', 'vault');
@@ -232,6 +272,7 @@ export class Vault {
         plain = decrypt(raw, next);
         used = next;
       } catch {
+        if (why && !(why instanceof Unopenable)) throw why;
         throw new Unopenable('The vault file does not open with its key.', 'vault');
       }
     }
@@ -242,6 +283,8 @@ export class Vault {
       throw new Unopenable('The vault file holds no state.', 'vault');
     }
     if (next) await (used === next ? kf.keep() : kf.drop());
+    // Nothing needs it, so one still open elsewhere waits for the next start.
+    else if (why) await kf.drop().catch(() => {});
     return new Vault(file, used, data, kf);
   }
 
@@ -363,19 +406,6 @@ export class Vault {
     const body = Buffer.concat([c.update(Buffer.from(JSON.stringify(this.data), 'utf8')), c.final()]);
     const out = Buffer.concat([MAGIC, iv, body, c.getAuthTag()]);
     await fs.mkdir(path.dirname(this.file), { recursive: true });
-    const tmp = this.file + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
-    try {
-      const h = await fs.open(tmp, 'wx', 0o600);
-      try {
-        await h.writeFile(out);
-        await h.sync();
-      } finally {
-        await h.close();
-      }
-      await rename(tmp, this.file);
-    } catch (e) {
-      await fs.rm(tmp, { force: true }).catch(() => {});
-      throw e;
-    }
+    await replace(this.file, out);
   }
 }
