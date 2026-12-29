@@ -57,14 +57,17 @@ const running = new Map();
 
 // once runs act unless something of the same place still runs. act is given a
 // function that says whether its place still waits for the answer: no longer
-// once its dialog closed, or what it asked about was changed.
+// once its dialog closed, or what it asked about was changed. The dialog itself
+// is looked at, as the browser tells of a closed one a moment later, and an
+// answer that came in between would be shown where nobody sees it.
 async function once(place, act) {
   if (running.has(place)) return;
   const run = {};
+  const d = place instanceof Element ? place.closest('dialog') : null;
   running.set(place, run);
   mark(place, true);
   try {
-    await act(() => running.get(place) === run);
+    await act(() => running.get(place) === run && (!d || d.open));
   } finally {
     if (running.get(place) === run) letGo(place);
   }

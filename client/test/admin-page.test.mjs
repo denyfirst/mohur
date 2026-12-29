@@ -184,6 +184,32 @@ test('a press sends once, however often the button is pressed until the answer c
   p.done();
 });
 
+test('an answer that comes as its window closes is told on the page (C116)', async (t) => {
+  const p = await opened(t, '/people');
+  // The browser tells of a closed window a moment later. Here it does so only
+  // once the answer was shown.
+  await p.run(() => {
+    document.getElementById('invite-dialog').addEventListener('close', (ev) => { if (ev.isTrusted) ev.stopImmediatePropagation(); }, true);
+  });
+  for (const [say, words] of [
+    [{ invite: 'alpha.example/ABCD', expires: now + 9000 }, /^The invite for Nigar was made, but its window was closed before it could be shown\./],
+    [{ status: 409, error: 'nigar is taken.' }, /^nigar is taken\.$/],
+  ]) {
+    p.answers['people/invite'] = say;
+    const late = p.hold('people/invite');
+    await p.press('#invite-open');
+    await p.type('#invite-name', 'Nigar');
+    await p.press('#invite-form [type=submit]');
+    await p.press('#invite-form [data-close]');
+    late();
+    await p.still();
+    assert.match(await p.notice('page-people'), words);
+    await p.run(() => { document.getElementById('invite-dialog').dispatchEvent(new Event('close')); });
+  }
+  assert.equal(p.calls.length, 2);
+  p.done();
+});
+
 test('the second click of a double click presses nothing (C116)', async (t) => {
   const p = await opened(t, '/', { width: 390, height: 800 });
   // The button stays where it is, and each click opens or closes the menu: two
