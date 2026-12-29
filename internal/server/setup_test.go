@@ -29,6 +29,41 @@ func setupFileCode(t *testing.T, o *org) string {
 	return store.NormalizeCode(strings.TrimSpace(string(b)))
 }
 
+// Tries with setup codes are limited by source. The right code has tries of its
+// own at both steps, so nobody at the same address keeps setup from being done
+// (S17).
+func TestSetupAttemptsAreLimited(t *testing.T) {
+	l := newLab(t)
+	o := l.boot("alpha.e2e.test")
+	clock := &testClock{t: time.Now()}
+	o.srv.SetClock(clock.Now)
+	o.st.SetClock(clock.Now)
+	code, err := o.st.NewSetupCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(path string, in map[string]any) string {
+		t.Helper()
+		var f failAnswer
+		o.adminCall(path, in, &f, 403)
+		return f.Error
+	}
+	for i := range 11 {
+		if got := refused("setup/start", map[string]any{"code": store.RandomCode(15)}); (got == tooMany) != (i == 10) {
+			t.Fatalf("wrong code %d in a minute: %q", i+1, got)
+		}
+	}
+	var start resetStartAnswer
+	o.adminCall("setup/start", map[string]any{"code": code}, &start, 200)
+	finish := map[string]any{"code": store.RandomCode(15), "orgName": "Alpha LLC", "domain": "alpha.e2e.test", "server": o.server,
+		"username": "admin", "password": "correct horse battery staple", "totp": store.TOTP(start.Seed, clock.Now())}
+	if got := refused("setup/finish", finish); got != tooMany {
+		t.Fatalf("the last step with a wrong code: %q", got)
+	}
+	finish["code"] = code
+	o.adminCall("setup/finish", finish, nil, 200)
+}
+
 // Setup says what to do next at each step that cannot go on: a wrong code, a
 // key offered too long ago (C120), a code replaced meanwhile (C121) or one
 // that expired (C84); a wrong authenticator code is only that. An expired

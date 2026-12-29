@@ -192,7 +192,9 @@ The admin's **Server** page shows which release runs and, when asked, whether
 a newer one is out. **Check now** asks GitHub for the latest release list;
 **Check once a day** does it daily, and is off until an admin turns it on.
 GitHub sees the server's address and nothing else. A newer release is shown
-on every page, never installed by itself.
+on every page, never installed by itself. When GitHub names a release older
+than one this server knows, the page says that too, as someone may be keeping
+updates from the server.
 
 To upgrade, on the server:
 
@@ -207,20 +209,29 @@ service. It goes straight to the latest release: from 1 to 3, not through
 
 Mohur never goes back to an older release. The data keeps the newest release
 that opened it, and an older one refuses to start on it, saying which release
-to install instead. So nothing older is kept or put back: if a service does
-not come back after an upgrade, the command says so, with the `journalctl`
-line that shows why; put that right and start it with
-`sudo systemctl start mohurd`. Releases up to v0.2.0 do not check this yet,
+to install instead. So nothing older is kept or put back. Every service is
+restarted, whatever becomes of the others, and the command names each that
+does not come back, with the `journalctl` line that shows why and the line
+that starts it once that is put right. Releases up to v0.2.0 do not check this yet,
 and their `mohurd upgrade` still puts the program it replaced back when a
 service does not come back.
 
-Without internet access on the server, run the install lines on another
-machine without the last one, copy the `~/mohur-V` folder to the server, and
-there run `sudo sh install.sh --binary=mohurd_V_linux_amd64` (or `_arm64`)
-in it, with `V` the latest release. It refuses a release older than the one
+When GitHub goes on naming an older release, upgrade by hand to the one the
+page knows. On the server, run the install lines with that release as `V`,
+all but the last, and then
+
+```sh
+sudo sh install.sh --binary="mohurd_${V}_linux_${A}"
+```
+
+Without internet access on the server, run the same lines on another machine,
+copy the `~/mohur-V` folder to the server, and there run
+`sudo sh install.sh --binary=mohurd_V_linux_amd64` (or `_arm64`) in it, with
+`V` the latest release. It refuses a release older than the one
 installed, and a program that does not run on the server, such as a copy cut
 short, and then changes nothing. It too restarts every running `mohurd`
-service, and names one that does not come back.
+service, and names each that does not come back. The line of a first install,
+with `--server`, changes nothing on a server that has Mohur.
 
 ## If the admin cannot sign in
 
@@ -269,9 +280,12 @@ key, cannot change what one holds without `restore` refusing it: no invite or
 device can be slipped into a copy for the server to trust once it is back.
 
 What a copy reveals to someone who has it without the instance key: the
-organization's name and domain; the names, user names, devices' public keys
-and app versions of its people; its partners; and messages and files waiting
-for delivery, as ciphertext, with who sent them to whom and when. The
+organization's name and domain; the names, user names, devices, their public
+keys and app versions of its people; who left, on which day, which admin
+removed them, and the partners they could write with; who reported whom, when
+and for what reason; its partners, with the names, addresses and devices of
+their people; and messages and files waiting for delivery, as ciphertext, with
+who sent them to whom and when. The
 organization's signing key, the admins' authenticator seeds, the Let's
 Encrypt account key and certificate, and report notes stay sealed with the
 instance key, and passwords are kept only as Argon2id hashes. Message text,

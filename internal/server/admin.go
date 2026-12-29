@@ -25,6 +25,10 @@ import (
 
 const adminCookie = "__Host-mohur-admin"
 
+// knownCookie marks a browser that the admin signed in from
+// (store.KnownBrowser). It stays when they sign out, and opens nothing.
+const knownCookie = "__Host-mohur-known"
+
 // AdminLifetime is how long an admin stays signed in.
 const AdminLifetime = 8 * time.Hour
 
@@ -96,6 +100,24 @@ func (s *Server) startAdminSession(w http.ResponseWriter, a adminSession) {
 	s.admins[h] = a
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: adminCookie, Value: token, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(AdminLifetime.Seconds())})
+	s.markBrowser(w, a.username)
+}
+
+// markBrowser has this browser known from now on as one the admin uses.
+func (s *Server) markBrowser(w http.ResponseWriter, user string) {
+	if token := s.st.KnownBrowser(user); token != "" {
+		http.SetCookie(w, &http.Cookie{Name: knownCookie, Value: token, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(store.KnownLifetime.Seconds())})
+	}
+}
+
+// browserOf names the browser of a request for allowFor when it is one that
+// user, an admin, signed in from before, and is "" for any other.
+func (s *Server) browserOf(r *http.Request, user string) string {
+	c, err := r.Cookie(knownCookie)
+	if err != nil {
+		return ""
+	}
+	return s.st.BrowserName(user, c.Value)
 }
 
 type stateOrg struct {
@@ -209,16 +231,21 @@ func (s *Server) setupStart(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Code string `json:"code"`
 	}
-	if !sameOrigin(r) || !s.allow(r, "setup", 10) || readJSON(r, 4<<10, &in) != nil {
+	if !sameOrigin(r) || readJSON(r, 4<<10, &in) != nil {
 		fail(w, http.StatusForbidden, "Refused.")
 		return
 	}
 	code := store.NormalizeCode(in.Code)
+	right := s.st.CheckSetupCode(code)
+	if !s.allowFor(r, "setup", proof(right), 10) {
+		fail(w, http.StatusForbidden, tooMany)
+		return
+	}
 	if s.st.HasAdmin() {
 		fail(w, http.StatusForbidden, setupDone)
 		return
 	}
-	if !s.st.CheckSetupCode(code) {
+	if !right {
 		msg := "That setup code is not right. The install showed it; on the server, sudo cat " + s.st.SetupCodePath() + " shows it until setup is done."
 		if s.renewSetupCode() {
 			msg = "The setup code had expired, so the server made a new one, which works for 24 hours. On the server, sudo cat " + s.st.SetupCodePath() + " shows it."
@@ -306,11 +333,15 @@ func (s *Server) setupFinish(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		TOTP     string `json:"totp"`
 	}
-	if !sameOrigin(r) || !s.allow(r, "setup", 10) || readJSON(r, 8<<10, &in) != nil {
+	if !sameOrigin(r) || readJSON(r, 8<<10, &in) != nil {
 		fail(w, http.StatusForbidden, "Refused.")
 		return
 	}
 	code := store.NormalizeCode(in.Code)
+	if !s.allowFor(r, "setup", proof(s.st.CheckSetupCode(code)), 10) {
+		fail(w, http.StatusForbidden, tooMany)
+		return
+	}
 	name, ok := proto.DisplayName(in.OrgName)
 	if !ok {
 		fail(w, http.StatusBadRequest, "Enter the organization's name.")
@@ -375,17 +406,35 @@ func (s *Server) setupFinish(w http.ResponseWriter, r *http.Request) {
 
 const notAccepted = "The name, password or code was not accepted."
 
+// tooMany is the answer to one try too many in a minute.
+const tooMany = "Refused. Wait a minute and try again."
+
+// notChecked is what an admin hears when the server itself failed at a
+// sign-in or a confirm, as with a full disk (F10).
+const notChecked = "The server could not save this, so it did not go through. That does not mean that what you typed is wrong. The server's disk may be full: whoever runs it sees why with sudo journalctl -u mohurd -n 50. Try again once that is put right."
+
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 		Code     string `json:"code"`
 	}
-	if !sameOrigin(r) || !s.allow(r, "signin", 20) || readJSON(r, 4<<10, &in) != nil {
-		fail(w, http.StatusForbidden, "Refused. Wait a minute and try again.")
+	if !sameOrigin(r) || readJSON(r, 4<<10, &in) != nil {
+		fail(w, http.StatusForbidden, tooMany)
 		return
 	}
 	user := strings.ToLower(strings.TrimSpace(in.Username))
+	// A browser the admin signed in from before has tries of its own, and a
+	// place for its password check, so nobody at the same address or
+	// elsewhere can use them up (S17, F11).
+	browser, check := s.browserOf(r, user), s.st.SignIn
+	if browser != "" {
+		check = s.st.SignInKnown
+	}
+	if !s.allowFor(r, "signin", browser, 20) {
+		fail(w, http.StatusForbidden, tooMany)
+		return
+	}
 	// Every sign-in goes into the log with where it came from (S20); the
 	// name only when it is an admin's, as anything else typed there may be
 	// a password.
@@ -394,7 +443,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 		who = user
 	}
 	refused := func(why string) { s.log.Warn("admin sign-in refused", "admin", who, "from", sourceHost(r), "why", why) }
-	got, err := s.st.SignIn(r.Context(), user, in.Password, strings.TrimSpace(in.Code))
+	got, err := check(r.Context(), user, in.Password, strings.TrimSpace(in.Code))
 	var wait *store.CodeWaitError
 	var off *store.ClockOffError
 	switch {
@@ -423,9 +472,13 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 		refused("a wrong code with the right password")
 		fail(w, http.StatusUnauthorized, notAccepted)
 		return
-	default:
+	case errors.Is(err, store.ErrRefused):
 		refused("a wrong name or password")
 		fail(w, http.StatusUnauthorized, notAccepted)
+		return
+	default:
+		s.log.Warn("admin sign-in could not be checked", "admin", who, "from", sourceHost(r), "err", err)
+		fail(w, http.StatusServiceUnavailable, notChecked)
 		return
 	}
 	if got.CodeFails > 0 {
@@ -485,13 +538,18 @@ func (s *Server) resetStart(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Code string `json:"code"`
 	}
-	if !sameOrigin(r) || !s.allow(r, "reset", 10) || readJSON(r, 4<<10, &in) != nil {
-		fail(w, http.StatusForbidden, "Refused. Wait a minute and try again.")
+	if !sameOrigin(r) || readJSON(r, 4<<10, &in) != nil {
+		fail(w, http.StatusForbidden, tooMany)
 		return
 	}
 	code := store.NormalizeCode(in.Code)
+	right := s.st.CheckResetCode(code)
+	if !s.allowFor(r, "reset", proof(right), 10) {
+		fail(w, http.StatusForbidden, tooMany)
+		return
+	}
 	admin := s.st.AdminName()
-	if admin == "" || !s.st.CheckResetCode(code) {
+	if admin == "" || !right {
 		fail(w, http.StatusForbidden, badResetCode)
 		return
 	}
@@ -513,11 +571,15 @@ func (s *Server) resetFinish(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		TOTP     string `json:"totp"`
 	}
-	if !sameOrigin(r) || !s.allow(r, "reset", 10) || readJSON(r, 8<<10, &in) != nil {
-		fail(w, http.StatusForbidden, "Refused. Wait a minute and try again.")
+	if !sameOrigin(r) || readJSON(r, 8<<10, &in) != nil {
+		fail(w, http.StatusForbidden, tooMany)
 		return
 	}
 	code := store.NormalizeCode(in.Code)
+	if !s.allowFor(r, "reset", proof(s.st.CheckResetCode(code)), 10) {
+		fail(w, http.StatusForbidden, tooMany)
+		return
+	}
 	if !store.PasswordOK(in.Password) {
 		fail(w, http.StatusBadRequest, "Use a password of at least 15 characters.")
 		return

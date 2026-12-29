@@ -6,10 +6,12 @@
 #   ./scripts/check.ps1 -Only app   one part; parts can run side by side
 #
 # base      Go's version, format, go.mod, vet and build for each system, that
-#           each page script parses, and that each pinned version can be read
+#           each page script parses, that each pinned version can be read, and
+#           that a release is built apart from its tests
 # tests     the Go tests, shuffled; CI runs them with the race detector
 # app       the app's packages against npm's list of known weaknesses, and its
-#           tests, with two real servers and real libsignal
+#           tests, with two real servers, real libsignal, and the app window and
+#           the admin pages in a real browser: Chrome, Edge or Chromium
 # analysis  staticcheck, gosec and govulncheck for each system the code is
 #           for, and actionlint, each in the version CI names
 param(
@@ -64,8 +66,9 @@ function Test-Base {
     Confirm-Node
     $unformatted = @(gofmt -l cmd docs internal web)
     if ($LASTEXITCODE -ne 0 -or $unformatted.Count -ne 0) { throw "gofmt would change: $unformatted" }
-    # The app window and the admin pages run only in a browser, so no test
-    # loads them. A new file counts before it is added.
+    # The tests of the app window and of the admin pages open them in a browser,
+    # in the part app; a page that does not parse is told here, by its file. A
+    # new file counts before it is added.
     foreach ($script in @(git ls-files --cached --others --exclude-standard 'client/src/*.mjs' 'client/src/*.cjs' 'web/*.mjs' | Where-Object { Test-Path -LiteralPath $_ })) {
         node --check $script
         Confirm-Passed "reading $script"
@@ -75,6 +78,8 @@ function Test-Base {
     if ($packages -match '^golang\.org/x/crypto/openpgp($|/)') { throw 'the unmaintained OpenPGP package is linked' }
     node scripts/pins-test.mjs
     Confirm-Passed 'reading the pinned versions'
+    node scripts/build-release-test.mjs
+    Confirm-Passed 'reading the release workflow'
     go mod tidy -diff
     Confirm-Passed 'go mod tidy: go.mod or go.sum is not as it leaves them, which'
     go mod verify

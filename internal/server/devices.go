@@ -106,8 +106,8 @@ func (s *Server) deviceGone() {
 // linkStart makes a one-time code with which the person adds a computer. A
 // code of theirs not yet approved stops working.
 func (s *Server) linkStart(w http.ResponseWriter, r *http.Request, c clientSession) {
-	if !s.allow(r, "link-code|"+c.user, linksPerMinute) || readJSON(r, 1<<10, &struct{}{}) != nil {
-		fail(w, http.StatusBadRequest, "Refused. Wait a minute and try again.")
+	if !s.allowFor(r, "link-code", c.user, linksPerMinute) || readJSON(r, 1<<10, &struct{}{}) != nil {
+		fail(w, http.StatusBadRequest, tooMany)
 		return
 	}
 	code, l, err := s.st.NewLink(c.user, c.device)
@@ -115,6 +115,8 @@ func (s *Server) linkStart(w http.ResponseWriter, r *http.Request, c clientSessi
 	case err == nil:
 	case errors.Is(err, store.ErrMostDevices):
 		fail(w, http.StatusConflict, "You have "+strconv.Itoa(proto.MaxDevices)+" devices, the most one person can have. Remove one under Devices first.")
+		return
+	case s.addsNoMore(w, c, err):
 		return
 	case errors.Is(err, store.ErrRefused):
 		// This device was removed meanwhile.
@@ -125,6 +127,22 @@ func (s *Server) linkStart(w http.ResponseWriter, r *http.Request, c clientSessi
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"code": s.inviteText(code), "link": l.ID, "expires": l.Expires})
+}
+
+// addsNoMore answers a person who can add no computer now, and reports whether
+// that is what err says.
+func (s *Server) addsNoMore(w http.ResponseWriter, c clientSession, err error) bool {
+	switch {
+	case errors.Is(err, store.ErrNoNumbers):
+		fail(w, http.StatusConflict, "Every device number for you is used, so no more computers can be added. Your admin can remove you and invite you under a new user name.")
+	case errors.Is(err, store.ErrManyAdded):
+		// Someone with a computer that was left unlocked may be at it.
+		s.log.Warn("a computer was not added: this person added as many as one can in a day", "person", c.user, "device", c.device)
+		fail(w, http.StatusConflict, "You added "+strconv.Itoa(store.AddsPerDay)+" computers in the last day, the most one person can. Add the next one tomorrow.")
+	default:
+		return false
+	}
+	return true
 }
 
 // linkWaiting shows the device that showed a code what a new computer sent
@@ -185,8 +203,7 @@ func (s *Server) linkApprove(w http.ResponseWriter, r *http.Request, c clientSes
 		return
 	}
 	d, err := s.st.ApproveLink(c.user, c.device, l.ID, func(cert *proto.DeviceCert) { proto.SignDevice(cert, key) })
-	if errors.Is(err, store.ErrNoNumbers) {
-		fail(w, http.StatusConflict, "Every device number for you is used, so no more computers can be added. Your admin can remove you and invite you under a new user name.")
+	if s.addsNoMore(w, c, err) {
 		return
 	}
 	if errors.Is(err, store.ErrRefused) {
@@ -226,8 +243,13 @@ type linkAskRequest struct {
 // computer, with the same keys, may ask again after an answer was lost.
 func (s *Server) linkAsk(w http.ResponseWriter, r *http.Request) {
 	var in linkAskRequest
-	if !s.allow(r, "link-ask", 10) || readJSON(r, 64<<10, &in) != nil {
-		fail(w, http.StatusBadRequest, "Refused. Wait a minute and try again.")
+	if readJSON(r, 64<<10, &in) != nil {
+		fail(w, http.StatusBadRequest, tooMany)
+		return
+	}
+	domain, code, found := strings.Cut(strings.TrimSpace(in.Code), "/")
+	if !s.allowFor(r, "link-ask", s.st.CodeName(code), 10) {
+		fail(w, http.StatusBadRequest, tooMany)
 		return
 	}
 	if !s.appWorks(w, r) {
@@ -238,7 +260,6 @@ func (s *Server) linkAsk(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "This server is not set up yet.")
 		return
 	}
-	domain, code, found := strings.Cut(strings.TrimSpace(in.Code), "/")
 	j, ok := in.join(code)
 	if !found || domain != o.Domain || !ok {
 		fail(w, http.StatusBadRequest, "That code is not for this organization.")
@@ -271,12 +292,16 @@ func (s *Server) linkResult(w http.ResponseWriter, r *http.Request) {
 		Code    string `json:"code"`
 		AuthKey string `json:"authKey"`
 	}
-	if !s.allow(r, "link-result", 60) || readJSON(r, 4<<10, &in) != nil {
-		fail(w, http.StatusBadRequest, "Refused. Wait a minute and try again.")
+	if readJSON(r, 4<<10, &in) != nil {
+		fail(w, http.StatusBadRequest, tooMany)
+		return
+	}
+	domain, code, found := strings.Cut(strings.TrimSpace(in.Code), "/")
+	if !s.allowFor(r, "link-result", s.st.CodeName(code), 60) {
+		fail(w, http.StatusBadRequest, tooMany)
 		return
 	}
 	o, _, ok := s.org()
-	domain, code, found := strings.Cut(strings.TrimSpace(in.Code), "/")
 	if !ok || !found || domain != o.Domain {
 		fail(w, http.StatusBadRequest, "That code is not for this organization.")
 		return

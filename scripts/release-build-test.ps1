@@ -1,5 +1,6 @@
 # Shows that release-build.ps1 builds the same files whatever Go settings the
-# machine has, and says in BUILD how it built them. A maintainer's shell can
+# machine has, and whatever lies in the folders above the checkout, and says in
+# BUILD how it built them. A maintainer's shell can
 # carry such a setting, and so can what `go env -w` once stored: release.ps1
 # would then refuse an honest release, and somebody reproducing one would read
 # their own settings as tampering. It leaves the plain build in
@@ -15,9 +16,11 @@ $failed = 0
 function Write-Lf([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text) }
 # The shell's variables, an empty one among them.
 function Get-Shell { $all = [Environment]::GetEnvironmentVariables(); return @($all.Keys | Sort-Object | ForEach-Object { "$_=$($all[$_])" }) }
-# Builds with the settings given, keeps the result in $tmp/$name, and returns
-# '' or why the build failed. The build has to leave the shell as it was.
-function Invoke-Build([string]$name, [hashtable]$set, [string]$workflow = '') {
+# Builds the checkout at $at with the settings given, keeps the result in
+# $tmp/$name, and returns '' or why the build failed. The build has to leave
+# the shell as it was.
+function Invoke-Build([string]$name, [hashtable]$set, [string]$workflow = '', [string]$at = $root) {
+  $made = Join-Path $at '.work/release/v0.0.0'
   $saved = @{}
   foreach ($k in $set.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $set[$k] }
   $before = Get-Shell
@@ -26,15 +29,15 @@ function Invoke-Build([string]$name, [hashtable]$set, [string]$workflow = '') {
     # What go writes to stderr stays on the screen. Sent to the log, its first
     # line would be an error to Windows PowerShell and stop the build, and a
     # machine without the modules says there that it downloads them.
-    & (Join-Path $PSScriptRoot 'release-build.ps1') -Version v0.0.0 -DryRun @more 6>&1 > "$tmp/log"
+    & (Join-Path $at 'scripts/release-build.ps1') -Version v0.0.0 -DryRun @more 6>&1 > "$tmp/log"
     $left = @(Compare-Object $before (Get-Shell) -CaseSensitive | Where-Object { $_.SideIndicator -eq '=>' } | ForEach-Object { $_.InputObject })
     $gone = @(Compare-Object $before (Get-Shell) -CaseSensitive | Where-Object { $_.SideIndicator -eq '<=' } | ForEach-Object { $_.InputObject })
     if ($left.Count -or $gone.Count) { return "it left the shell with $($left -join ', ') and without $($gone -join ', ')" }
-    Copy-Item -Recurse $out "$tmp/$name"
+    Copy-Item -Recurse $made "$tmp/$name"
     return ''
   } catch { return "$_ $((Get-Content "$tmp/log" -Tail 3 -ErrorAction SilentlyContinue) -join ' ')" } finally {
     foreach ($k in $set.Keys) { Set-Item "Env:$k" $saved[$k] }
-    if (Test-Path $out) { Remove-Item -Recurse -Force $out }
+    if (Test-Path $made) { Remove-Item -Recurse -Force $made }
   }
 }
 function Show([string]$why, [string]$wrong) {
@@ -68,12 +71,22 @@ try {
     # one itself does not.
     "GOROOT for go.mod's own Go" = @{ PATH = (Join-Path $own 'bin') + [IO.Path]::PathSeparator + $env:PATH; GOROOT = "$tmp/none" }
   }
-  foreach ($name in $settings.Keys) {
-    $wrong = Invoke-Build 'set' $settings[$name]
+  function Show-Same([string]$why, [string]$wrong) {
     if (-not $wrong -and [IO.File]::ReadAllText("$tmp/set/SHA256SUMS") -cne $list) { $wrong = "it changed the release:`n$([IO.File]::ReadAllText("$tmp/set/SHA256SUMS"))" }
-    Show "the same files, whatever $name says" $wrong
+    Show "the same files, whatever $why" $wrong
     if (Test-Path "$tmp/set") { Remove-Item -Recurse -Force "$tmp/set" }
   }
+  foreach ($name in $settings.Keys) { Show-Same "$name says" (Invoke-Build 'set' $settings[$name]) }
+
+  # Go looks for a workspace in every folder above. Here a checkout of this
+  # commit lies in a folder that holds one (C145).
+  $above = Join-Path $tmp 'above'
+  git clone -q --no-local $root "$above/mohur"
+  if ($LASTEXITCODE) { throw 'git could not clone the checkout.' }
+  git -C "$above/mohur" checkout -q --detach (git -C $root rev-parse HEAD)
+  if ($LASTEXITCODE) { throw 'the clone does not hold the commit.' }
+  Write-Lf "$above/go.work" "go 1.21`n"
+  Show-Same 'a folder above holds' (Invoke-Build 'set' @{} '' "$above/mohur")
 
   # These change no byte: they say whether what is downloaded is checked, or how
   # a Go runs. So the go that the build starts is asked what it was given.

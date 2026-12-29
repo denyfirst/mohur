@@ -102,6 +102,7 @@ type Store struct {
 	db       *database
 	aead     cipher.AEAD
 	macKey   []byte
+	knownKey []byte
 	copyKey  []byte
 	resetKey []byte
 	dir      string
@@ -109,8 +110,9 @@ type Store struct {
 	// name or link can reach anything outside the folder.
 	blobs *os.Root
 	clock atomic.Pointer[func() time.Time]
-	// hashing holds a place for each password check running (hashSlots).
-	hashing chan struct{}
+	// hashing and hashingKept hold the places of the password checks running
+	// (passwordKey).
+	hashing, hashingKept chan struct{}
 	// files guards coming, the bytes of the uploads still being received:
 	// by sender, by "@" and the sender's domain, and in all under "".
 	files      sync.Mutex
@@ -158,6 +160,11 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 		return nil, err
 	}
 	macKey, err := hkdf.Key(sha256.New, key, nil, "mohur/recovery/v1", 32)
+	if err != nil {
+		clear(key)
+		return nil, err
+	}
+	knownKey, err := hkdf.Key(sha256.New, key, nil, "mohur/known/v1", 32)
 	if err != nil {
 		clear(key)
 		return nil, err
@@ -214,7 +221,7 @@ func OpenRelease(dir, keyFile, running string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	st := &Store{db: &database{DB: db}, aead: aead, macKey: macKey, copyKey: sealing, resetKey: resetKey, dir: dir, blobs: blobs, hashing: make(chan struct{}, hashSlots), coming: map[string]int64{}}
+	st := &Store{db: &database{DB: db}, aead: aead, macKey: macKey, knownKey: knownKey, copyKey: sealing, resetKey: resetKey, dir: dir, blobs: blobs, hashing: make(chan struct{}, 1), hashingKept: make(chan struct{}, 1), coming: map[string]int64{}}
 	st.SetClock(time.Now)
 	st.SetFileLimits(defaultFileLimits(blobDir))
 	// Nothing is being received before the server starts, so every file no
@@ -240,6 +247,13 @@ func (s *Store) SetClock(now func() time.Time) { s.clock.Store(&now) }
 // SetDiskFull makes every change fail as on a full disk, or lets them
 // through again; tests only. It is safe while requests run.
 func (s *Store) SetDiskFull(full bool) { s.db.full.Store(full) }
+
+// HoldPasswordCheck takes the place for a password check that everyone shares,
+// until free is called; tests only.
+func (s *Store) HoldPasswordCheck() (free func()) {
+	s.hashing <- struct{}{}
+	return func() { <-s.hashing }
+}
 
 func (s *Store) now() time.Time { return (*s.clock.Load())() }
 

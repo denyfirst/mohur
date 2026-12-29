@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
@@ -44,7 +47,7 @@ func TestALimitCountsAnAddressOrASlash64(t *testing.T) {
 	} {
 		r := httptest.NewRequest("POST", "/", nil)
 		r.RemoteAddr = c.remote
-		if got := lookupSource(r); got != c.want {
+		if got := siteSource(r); got != c.want {
 			t.Errorf("a lookup from %s: %q, want %q", c.remote, got, c.want)
 		}
 	}
@@ -64,6 +67,95 @@ func TestALimitCountsAnAddressOrASlash64(t *testing.T) {
 	}
 	if !from("[2001:db8:1:3::1]:443") || !from("203.0.113.5:1") || !from("203.0.113.6:1") {
 		t.Fatal("another /64 or another IPv4 address shared the budget")
+	}
+}
+
+// All the networks of one IPv6 /48, the most one customer is commonly given,
+// have four times what one /64 has, and take no more room once that is used.
+// One /64 that goes on past its own part takes nothing from the others (F11).
+func TestTheNetworksOfASiteShareABudget(t *testing.T) {
+	s := New(nil, nil, slog.New(slog.DiscardHandler))
+	clock := &testClock{t: time.Now()}
+	s.SetClock(clock.Now)
+	from := func(site, network int) bool {
+		r := httptest.NewRequest("POST", "/", nil)
+		r.RemoteAddr = fmt.Sprintf("[2001:db8:%x:%x::1]:443", site, network)
+		return s.allow(r, "test", 3)
+	}
+	for i := range 50 {
+		if got := from(1, 0); got != (i < 3) {
+			t.Fatalf("try %d of the first network: %v", i+1, got)
+		}
+	}
+	for i := range 9 {
+		if !from(1, 1+i/3) {
+			t.Fatalf("try %d of the other networks was refused", i+1)
+		}
+	}
+	s.mu.Lock()
+	before := len(s.limits.windows)
+	s.mu.Unlock()
+	for n := range 100 {
+		if from(1, 100+n) {
+			t.Fatalf("network %d of the site had a budget of its own", 100+n)
+		}
+	}
+	s.mu.Lock()
+	after := len(s.limits.windows)
+	s.mu.Unlock()
+	if before != 5 || after != before {
+		t.Fatalf("%d windows for four networks and their site, then %d", before, after)
+	}
+	if !from(2, 1) {
+		t.Fatal("another site shared the budget")
+	}
+	clock.Add(time.Minute)
+	if !from(1, 200) {
+		t.Fatal("the site was still refused a minute later")
+	}
+}
+
+// Someone who proves who they are is counted alone, and is let through also
+// when the table for everyone else is full or their address has no try left
+// (S17).
+func TestAProofIsCountedByItself(t *testing.T) {
+	was := limitWindows
+	limitWindows = 2
+	t.Cleanup(func() { limitWindows = was })
+	s := New(nil, nil, slog.New(slog.DiscardHandler))
+	clock := &testClock{t: time.Now()}
+	s.SetClock(clock.Now)
+	from := func(remote, who string) bool {
+		r := httptest.NewRequest("POST", "/", nil)
+		r.RemoteAddr = remote + ":1"
+		return s.allowFor(r, "test", who, 2)
+	}
+	for _, a := range []string{"203.0.113.1", "203.0.113.1", "203.0.113.2"} {
+		if !from(a, "") {
+			t.Fatalf("%s was refused", a)
+		}
+	}
+	if from("203.0.113.1", "") || from("203.0.113.3", "") {
+		t.Fatal("tries that prove nothing went past the limit or a full table")
+	}
+	for i := range 3 {
+		if got := from("203.0.113.1", "one"); got != (i < 2) {
+			t.Fatalf("try %d with a proof: %v", i+1, got)
+		}
+	}
+	if from("203.0.113.9", "one") {
+		t.Fatal("the same proof from elsewhere had a budget of its own")
+	}
+	if !from("203.0.113.1", "two") {
+		t.Fatal("another proof shared the budget")
+	}
+	clock.Add(2 * time.Minute)
+	s.expireSessions()
+	s.mu.Lock()
+	n := len(s.proved.windows)
+	s.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d windows after the sweep", n)
 	}
 }
 
@@ -261,8 +353,9 @@ func TestAnAppSignInChallengeKeepsNothing(t *testing.T) {
 	}
 }
 
-// Many failed app sign-ins from one address leave the real ones from the
-// same address working: an office signs in from one address (S17).
+// However many failed app sign-ins come from one address, the real ones from
+// the same address work: an office signs in from one address. Past what an
+// office sends they are checked one at a time, and only those (S17).
 func TestAnOfficeAddressIsNotLockedOutOfAppSignIn(t *testing.T) {
 	l := newLab(t)
 	alpha := l.start("alpha.e2e.test")
@@ -270,21 +363,68 @@ func TestAnOfficeAddressIsNotLockedOutOfAppSignIn(t *testing.T) {
 	stranger := *aylin
 	stranger.address = "nobody@alpha.e2e.test"
 	stranger.token = ""
-	for range 100 {
-		if code, _ := sessionAnswer(t, &stranger); code != 401 {
+	const office, home = "203.0.113.5:1", "203.0.113.6:1"
+	h := alpha.srv.Handler()
+	send := func(ctx context.Context, d *device, remote string) (int, string) {
+		t.Helper()
+		post := func(path string, in map[string]any) *httptest.ResponseRecorder {
+			b, _ := json.Marshal(in)
+			r := httptest.NewRequest("POST", alpha.url(path), bytes.NewReader(b)).WithContext(ctx)
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set(AppHeader, testApp)
+			r.RemoteAddr = remote
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			return w
+		}
+		var ch struct {
+			Nonce string `json:"nonce"`
+		}
+		if w := post("/api/v1/session/challenge", map[string]any{"address": d.address, "device": d.id}); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &ch) != nil {
+			t.Fatalf("a challenge: %d %s", w.Code, w.Body)
+		}
+		sig := proto.Sign(d.auth, proto.ContextSession, alpha.domain, d.address, strconv.Itoa(int(d.id)), ch.Nonce)
+		w := post("/api/v1/session", map[string]any{"address": d.address, "device": d.id, "nonce": ch.Nonce, "sig": sig})
+		return w.Code, w.Body.String()
+	}
+	ctx := context.Background()
+	for range appSignInPerMinute + 5 {
+		if code, _ := send(ctx, &stranger, office); code != 401 {
 			t.Fatalf("a stranger's sign-in answered %d", code)
 		}
 	}
-	aylin.token = ""
-	aylin.signIn(200)
-	// The budget still ends.
-	for range appSignInPerMinute {
-		code, _ := stranger.answer("POST", "/api/v1/session/challenge", map[string]any{"address": stranger.address, "device": 1})
-		if code == 400 {
-			return
-		}
+	if code, body := send(ctx, aylin, office); code != 200 {
+		t.Fatalf("aylin past what an office sends: %d %s", code, body)
 	}
-	t.Fatal("app sign-in has no budget per source")
+	if len(alpha.srv.pastCheck) != 0 {
+		t.Fatal("a check past the budget kept its place")
+	}
+
+	// While one past the budget is checked, the next there waits, and says
+	// so when its turn does not come; someone elsewhere does not wait.
+	alpha.srv.pastCheck <- struct{}{}
+	short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	if code, body := send(short, aylin, office); code != 503 || !strings.Contains(body, cannotCheck) {
+		t.Fatalf("with the place taken: %d %s", code, body)
+	}
+	if code, body := send(ctx, aylin, home); code != 200 {
+		t.Fatalf("aylin from home meanwhile: %d %s", code, body)
+	}
+	done := make(chan int, 1)
+	go func() {
+		code, _ := send(ctx, aylin, office)
+		done <- code
+	}()
+	select {
+	case code := <-done:
+		t.Fatalf("answered %d while the place was taken", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	<-alpha.srv.pastCheck
+	if code := <-done; code != 200 {
+		t.Fatalf("aylin once the place was free: %d", code)
+	}
 }
 
 // Every app sign-in that proves no key hears the same, whether the person,

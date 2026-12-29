@@ -21,11 +21,19 @@ import (
 // source past it is refused, never let through unlimited (S19, C140).
 var limitWindows = 1 << 16
 
-// appSignInPerMinute is the app sign-in budget of one source. Offices sign
-// in from one address, so it is large enough that nobody there can lock the
-// others out by asking (S17). Each try costs an HMAC, a record read and one
-// signature check.
+// siteShare is how many times what one IPv6 /64 may ask its whole /48 may, the
+// most one customer is commonly given, so that a site gets round no limit
+// with networks of its own (F11).
+const siteShare = 4
+
+// appSignInPerMinute is how many app sign-ins of one source are checked side
+// by side. More than an office sends, past it they are checked one at a time
+// (checkSignIn), so nobody there locks the others out (S17). Each costs an
+// HMAC, a record read and one signature check.
 const appSignInPerMinute = 600
+
+// pastCheckWait is the longest an app sign-in past that waits for its turn.
+const pastCheckWait = 10 * time.Second
 
 type window struct {
 	start time.Time
@@ -127,10 +135,10 @@ func limitSource(r *http.Request) string {
 	return sourceKey(sourceHost(r))
 }
 
-// lookupSource is who a stranger's lookup counts for: the address for IPv4,
-// and the /48 for IPv6, the most one customer is commonly given. It is wider
-// than limitSource, as only a few places are shared by everyone.
-func lookupSource(r *http.Request) string {
+// siteSource is the address for IPv4, and the /48 for IPv6, the most one
+// customer is commonly given. A stranger's lookup counts for it, as only a few
+// places are shared by everyone.
+func siteSource(r *http.Request) string {
 	return networkOf(sourceHost(r), 48)
 }
 
@@ -154,13 +162,49 @@ func networkOf(host string, bits int) string {
 	return p.String()
 }
 
-// allow is a small per-source limit for unauthenticated requests.
+// spent reports whether key's window has no request left, and keeps nothing.
+func (l *limiter) spent(key string, now time.Time, perWindow int) bool {
+	w := l.windows[key]
+	return w != nil && now.Sub(w.start) < l.length() && w.n >= perWindow
+}
+
+// allow is a small per-source limit for unauthenticated requests. What one
+// IPv6 /64 asks counts for its /48 as well, unless it was refused, so a /64
+// uses up no more than its part of that. Once the /48 has none left, its
+// networks take no more room in the table either.
 func (s *Server) allow(r *http.Request, bucket string, perMinute int) bool {
-	key := bucket + "|" + limitSource(r)
+	src, site := limitSource(r), siteSource(r)
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.limits.take(key, now, perMinute, s.log)
+	if site != src && s.limits.spent(bucket+"|"+site, now, siteShare*perMinute) {
+		return false
+	}
+	return s.limits.take(bucket+"|"+src, now, perMinute, s.log) &&
+		(site == src || s.limits.take(bucket+"|"+site, now, siteShare*perMinute, s.log))
+}
+
+// allowFor is allow for a request that can carry a proof, such as a code this
+// server made. With a right one, who names it, and the request counts for
+// that alone: nobody else at the same address can use up its tries (S17), nor
+// the room for them, which is kept apart. With a wrong one who is "", and it
+// counts for where it came from.
+func (s *Server) allowFor(r *http.Request, bucket, who string, perMinute int) bool {
+	if who == "" {
+		return s.allow(r, bucket, perMinute)
+	}
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.proved.take(bucket+"|"+who, now, perMinute, s.log)
+}
+
+// proof is the who of allowFor for a code that only the admin has.
+func proof(right bool) string {
+	if right {
+		return "code"
+	}
+	return ""
 }
 
 // challengeLife is how long an app sign-in challenge may be answered.

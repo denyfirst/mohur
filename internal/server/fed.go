@@ -746,7 +746,7 @@ func (s *Server) lookupAsker(r *http.Request, f fedRequest) (proto.OrgDoc, error
 	if c, err := s.st.Connection(f.from); err == nil && c.State != store.Incoming && s.signedBy(r, f, c.Key) {
 		return s.disc.Lookup(r.Context(), f.from)
 	}
-	return s.disc.Stranger(r.Context(), lookupSource(r), f.from)
+	return s.disc.Stranger(r.Context(), siteSource(r), f.from)
 }
 
 // signedBy reports whether a request is signed with key, as this version or

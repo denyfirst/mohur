@@ -59,8 +59,10 @@ var ErrMostDevices = errors.New("the person has the most devices one can have")
 
 // NewLink makes a one-time code with which a person adds a device, shown on
 // their device by. A code of theirs not yet approved stops working. It is
-// refused when by is not a device of the active person (ErrRefused), or when
-// they have proto.MaxDevices (ErrMostDevices).
+// refused when by is not a device of the active person (ErrRefused), when they
+// have proto.MaxDevices (ErrMostDevices), and when no computer could be added
+// with it: they used every number (ErrNoNumbers, F31) or added too many in the
+// last day (ErrManyAdded).
 func (s *Store) NewLink(username string, by uint32) (string, Link, error) {
 	code := RandomCode(15)
 	l := Link{Username: username, By: by, ID: RandomCode(16), Expires: s.now().Add(LinkLifetime).Unix()}
@@ -73,6 +75,9 @@ func (s *Store) NewLink(username string, by uint32) (string, Link, error) {
 			return ErrRefused
 		case len(p.Devices) >= proto.MaxDevices:
 			return ErrMostDevices
+		}
+		if err := p.mayAdd(s.now().Unix()); err != nil {
+			return err
 		}
 		if err := dropLinks(tx, func(x Link) bool { return x.Username == username && x.Device == 0 }); err != nil {
 			return err

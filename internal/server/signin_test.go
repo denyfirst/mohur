@@ -134,6 +134,100 @@ func TestSignInSaysWhatHappenedAndLogsIt(t *testing.T) {
 	}
 }
 
+// A browser the admin signed in from before has tries of its own, and a place
+// for its password check: neither others at the same address nor any number of
+// sign-ins elsewhere keep the admin out of it. It opens nothing by itself, and
+// ends with the password it was marked under (S17, F11).
+func TestABrowserTheAdminUsedKeepsItsTries(t *testing.T) {
+	alpha, clock := accountLab(t)
+	away, third := alpha.browser(), alpha.browser()
+	const wrong, next = "not the admin password at all", "a brand new admin password"
+	signIn := func(b *org, user, password, code string, want int) string {
+		t.Helper()
+		var f failAnswer
+		b.adminCall("signin", map[string]any{"username": user, "password": password, "code": code}, &f, want)
+		return f.Error
+	}
+	alpha.adminCall("signout", map[string]any{}, nil, 200)
+	alpha.adminCall("people", nil, nil, 401)
+
+	for range 20 {
+		signIn(away, "admin", wrong, "000000", 401)
+	}
+	if got := signIn(away, "admin", adminPassword, nextCode(alpha, clock), 403); got != tooMany {
+		t.Fatalf("a browser nobody knows: %q", got)
+	}
+	// Another name in the known browser is counted as anyone's.
+	signIn(alpha, "nobody", wrong, "000000", 403)
+	free := alpha.st.HoldPasswordCheck()
+	signIn(alpha, "admin", adminPassword, nextCode(alpha, clock), 200)
+	clock.Add(time.Minute)
+	free()
+
+	for i := range 21 {
+		want := 401
+		if i == 20 {
+			want = 403
+		}
+		signIn(alpha, "admin", wrong, "000000", want)
+	}
+	signIn(away, "admin", adminPassword, nextCode(alpha, clock), 200)
+	clock.Add(time.Minute)
+	signIn(alpha, "admin", adminPassword, nextCode(alpha, clock), 200)
+
+	// away sets a new password: it stays known, and alpha is not any more.
+	away.adminCall("account/password", map[string]any{"password": next}, nil, 200)
+	clock.Add(time.Minute)
+	for range 20 {
+		signIn(third, "admin", wrong, "000000", 401)
+	}
+	// Its code is not looked at. The clock stays in the minute of these tries.
+	signIn(alpha, "admin", next, "000000", 403)
+	away.adminCall("signout", map[string]any{}, nil, 200)
+	signIn(away, "admin", next, nextCode(alpha, clock), 200)
+}
+
+// The mark on a browser goes to this server alone, over TLS, unread by any
+// script, and for as long as the server goes by it.
+func TestTheMarkOnABrowserIsKeptFromOthers(t *testing.T) {
+	alpha, clock := accountLab(t)
+	in, _ := json.Marshal(map[string]string{"username": "admin", "password": adminPassword, "code": nextCode(alpha, clock)})
+	r := httptest.NewRequest("POST", alpha.url("/admin/api/signin"), bytes.NewReader(in))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "https://"+alpha.server)
+	r.Header.Set("X-Mohur", "1")
+	w := httptest.NewRecorder()
+	alpha.srv.Handler().ServeHTTP(w, r)
+	seen := map[string]bool{}
+	for _, c := range w.Result().Cookies() {
+		seen[c.Name] = true
+		if !strings.HasPrefix(c.Name, "__Host-") || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Domain != "" {
+			t.Errorf("a cookie is open to others: %+v", c)
+		}
+		want := AdminLifetime
+		if c.Name == knownCookie {
+			want = store.KnownLifetime
+		}
+		if c.MaxAge != int(want.Seconds()) {
+			t.Errorf("%s lasts %d seconds", c.Name, c.MaxAge)
+		}
+		// Neither works as the other.
+		for _, name := range []string{adminCookie, knownCookie} {
+			r := httptest.NewRequest("GET", alpha.url("/admin/api/people"), nil)
+			r.Header.Set("X-Mohur", "1")
+			r.AddCookie(&http.Cookie{Name: name, Value: c.Value})
+			w := httptest.NewRecorder()
+			alpha.srv.Handler().ServeHTTP(w, r)
+			if (w.Code == http.StatusOK) != (name == adminCookie && c.Name == adminCookie) {
+				t.Errorf("the value of %s sent as %s: %d", c.Name, name, w.Code)
+			}
+		}
+	}
+	if len(seen) != 2 || !seen[adminCookie] || !seen[knownCookie] {
+		t.Fatalf("cookies: %v", seen)
+	}
+}
+
 // Someone who keeps trying names and passwords at the admin's sign-in is
 // stopped at their own address, and stops nobody else: the admin signs in
 // from another at the same time.

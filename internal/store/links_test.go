@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -446,7 +447,10 @@ func TestRemovedDevicesAreBounded(t *testing.T) {
 	aylin := joinAs(t, s, "aylin", "Aylin")
 	first := aylin.Devices[0].ID
 	var last uint32
+	now := time.Now()
+	s.SetClock(func() time.Time { return now })
 	for n := range MaxRemoved + 1 {
+		now = now.Add(24 * time.Hour / AddsPerDay)
 		d, err := s.AddDevice("aylin", first, joinOther(n+2), func(*proto.DeviceCert) {})
 		if err != nil {
 			t.Fatal(err)
@@ -459,6 +463,122 @@ func TestRemovedDevicesAreBounded(t *testing.T) {
 	p, _ := s.Person("aylin")
 	if len(p.Removed) != MaxRemoved || p.Gone(first+1) != nil || p.Gone(first+2) == nil || p.Removed[MaxRemoved-1].ID != last {
 		t.Fatalf("kept %d removed devices, from %d to %d", len(p.Removed), p.Removed[0].ID, p.Removed[len(p.Removed)-1].ID)
+	}
+}
+
+// A person adds at most AddsPerDay computers in a day, removed ones counted, so
+// whoever holds one that was left unlocked cannot use up every number in
+// minutes. No code is made then either, a New device from the admin starts
+// anew, and nobody else is held up (F32).
+func TestAPersonAddsSoManyComputersInADay(t *testing.T) {
+	s, _, _ := setUpAdmin(t, "a long enough admin password")
+	now := time.Now()
+	s.SetClock(func() time.Time { return now })
+	first := joinAs(t, s, "aylin", "Aylin").Devices[0].ID
+	murad := joinAs(t, s, "murad", "Murad").Devices[0].ID
+	n := 0
+	add := func() error {
+		t.Helper()
+		n++
+		d, err := s.AddDevice("aylin", first, joinOther(n), func(*proto.DeviceCert) {})
+		if err == nil {
+			err = s.RemoveDevice("aylin", d.ID, first)
+		}
+		return err
+	}
+	began := now
+	for i := range AddsPerDay {
+		if err := add(); err != nil {
+			t.Fatalf("computer %d of the day: %v", i+1, err)
+		}
+		now = now.Add(time.Minute)
+	}
+	// A code made just before cannot be approved past them either.
+	if err := add(); !errors.Is(err, ErrManyAdded) {
+		t.Fatalf("one more: %v", err)
+	}
+	if _, _, err := s.NewLink("aylin", first); !errors.Is(err, ErrManyAdded) || len(rawLinks(t, s)) != 0 {
+		t.Fatalf("a code that could add nothing: %v", err)
+	}
+	if _, _, err := s.NewLink("murad", murad); err != nil {
+		t.Fatalf("someone else: %v", err)
+	}
+	// Set back, a clock neither ends the bound nor holds it for longer.
+	now = began.Add(-time.Hour)
+	if err := add(); !errors.Is(err, ErrManyAdded) {
+		t.Fatalf("with the clock an hour back: %v", err)
+	}
+	now = began.Add(-25 * time.Hour)
+	if _, _, err := s.NewLink("aylin", first); err != nil {
+		t.Fatalf("with the clock more than a day back: %v", err)
+	}
+
+	now = began.Add(24*time.Hour - time.Second)
+	if err := add(); !errors.Is(err, ErrManyAdded) {
+		t.Fatalf("a second before the first is a day old: %v", err)
+	}
+	now = began.Add(24 * time.Hour)
+	if err := add(); err != nil {
+		t.Fatalf("once the first is a day old: %v", err)
+	}
+	if err := add(); !errors.Is(err, ErrManyAdded) {
+		t.Fatalf("the second is not a day old: %v", err)
+	}
+	if p, _ := s.Person("aylin"); len(p.Added) != AddsPerDay || len(p.Devices) != 1 {
+		t.Fatalf("%d times kept, %d devices", len(p.Added), len(p.Devices))
+	}
+	if _, p, err := s.ResetDevice("aylin"); err != nil || len(p.Added) != 0 {
+		t.Fatalf("New device: %v, %d times kept", err, len(p.Added))
+	}
+}
+
+// No code is made for someone who has no number left: the new computer would
+// send its keys and show its number, and only then hear that it cannot be
+// added (F31).
+func TestNoCodeForSomeoneWithoutANumber(t *testing.T) {
+	s, _, _ := setUpAdmin(t, "a long enough admin password")
+	first := joinAs(t, s, "aylin", "Aylin").Devices[0].ID
+	setNextDevice(t, s, "aylin", proto.MaxDeviceID)
+	if _, _, err := s.NewLink("aylin", first); err != nil {
+		t.Fatalf("with the last number left: %v", err)
+	}
+	before := rawLinks(t, s)
+	setNextDevice(t, s, "aylin", proto.MaxDeviceID+1)
+	if _, _, err := s.NewLink("aylin", first); !errors.Is(err, ErrNoNumbers) || len(rawLinks(t, s)) != len(before) {
+		t.Fatalf("with none left: %v", err)
+	}
+}
+
+// A code is told by its name whether it still works or not; one never made
+// here has none (S17).
+func TestACodeHasANameOnceMade(t *testing.T) {
+	s, _, _ := setUpAdmin(t, "a long enough admin password")
+	first := joinAs(t, s, "aylin", "Aylin").Devices[0].ID
+	invite, _, err := s.Invite("murad", "Murad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, _, err := s.NewLink("aylin", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := s.CodeName(invite), s.CodeName(link)
+	if a == "" || b == "" || a == b || a == invite || b == link {
+		t.Fatalf("an invite is %q, a link code %q", a, b)
+	}
+	if s.CodeName(" "+strings.ToLower(invite[:8])+"-"+invite[8:]) != a {
+		t.Fatal("the same code typed another way is another")
+	}
+	for _, none := range []string{"", RandomCode(15), a, invite[1:]} {
+		if got := s.CodeName(none); got != "" {
+			t.Fatalf("%q is %q", none, got)
+		}
+	}
+	if _, _, err := s.Redeem(Join{Code: invite, Label: "laptop", IdentityKey: "i", AuthKey: "a"}, func(*proto.DeviceCert) {}); err != nil {
+		t.Fatal(err)
+	}
+	if s.CodeName(invite) != a {
+		t.Fatal("a spent invite, which its app may send again, has lost its name")
 	}
 }
 

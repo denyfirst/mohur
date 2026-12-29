@@ -640,6 +640,9 @@ type upgrade struct {
 	restarted []string
 	active    bool
 	units     []string
+	// refused do not restart, and go on as they are; down do not come back.
+	refused, down []string
+	said          strings.Builder
 }
 
 func newUpgrade(t *testing.T) *upgrade {
@@ -651,10 +654,16 @@ func newUpgrade(t *testing.T) *upgrade {
 }
 
 func (u *upgrade) run(c *Checker, running, arch string) error {
-	up := &Upgrader{Checker: c, Running: running, Exe: u.exe, Arch: arch, Settle: time.Millisecond,
-		Units:   func() ([]string, error) { return u.units, nil },
-		Restart: func(unit string) error { u.restarted = append(u.restarted, unit); return nil },
-		Active:  func(string) bool { return u.active }}
+	up := &Upgrader{Checker: c, Running: running, Exe: u.exe, Arch: arch, Settle: time.Millisecond, Out: &u.said,
+		Units: func() ([]string, error) { return u.units, nil },
+		Restart: func(unit string) error {
+			u.restarted = append(u.restarted, unit)
+			if slices.Contains(u.refused, unit) {
+				return errors.New("the job was refused")
+			}
+			return nil
+		},
+		Active: func(unit string) bool { return u.active && !slices.Contains(u.down, unit) }}
 	return up.Run(context.Background())
 }
 
@@ -771,6 +780,50 @@ func TestAnUpgradeGoesStraightToTheLatest(t *testing.T) {
 	}
 }
 
+// Each service on a server is an organization of its own, so all of them get
+// the new release whatever becomes of one, and the report names just the ones
+// that are not running with it (F25).
+func TestAnUpgradeRestartsEveryService(t *testing.T) {
+	h := newHost(t)
+	pub, priv := newKey(t)
+	h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": []byte("new build")})
+	units := []string{"mohurd.service", "mohurd-beta.service", "mohurd-gamma.service"}
+	for _, c := range []struct {
+		refused, down, named []string
+	}{
+		{nil, nil, nil},
+		{units[:1], nil, units[:1]},
+		{nil, units[1:2], units[1:2]},
+		{units[2:], nil, units[2:]},
+		{units[:1], units[2:], []string{units[0], units[2]}},
+	} {
+		u := newUpgrade(t)
+		u.units, u.refused, u.down = units, c.refused, c.down
+		err := u.run(h.checker(pub), "v0.1.0", "amd64")
+		if !slices.Equal(u.restarted, units) {
+			t.Fatalf("%v: restarted %v", c, u.restarted)
+		}
+		if (err == nil) != (len(c.named) == 0) || (err == nil) != strings.Contains(u.said.String(), "Upgraded to v0.2.0.") {
+			t.Fatalf("%v: %v, said %s", c, err, &u.said)
+		}
+		for _, unit := range units {
+			down := slices.Contains(c.named, unit)
+			if got := err != nil && strings.Contains(err.Error(), unit); got != down {
+				t.Errorf("%v: %s named: %v in %v", c, unit, got, err)
+			}
+			if got := strings.Contains(u.said.String(), unit+" runs the new release."); got == down {
+				t.Errorf("%v: %s said to run the new one: %v", c, unit, got)
+			}
+		}
+	}
+	// One service alone is named as one.
+	u := newUpgrade(t)
+	u.units, u.down = units[:1], units[:1]
+	if err := u.run(h.checker(pub), "v0.1.0", "amd64"); err == nil || !strings.HasSuffix(err.Error(), "see why with journalctl -u mohurd.service -n 50, put that right, and start it with systemctl start mohurd.service") {
+		t.Fatalf("one service: %v", err)
+	}
+}
+
 // A release that does not start is not rolled back: Mohur never goes back to
 // an older release. The message says where to see why.
 func TestAnUpgradeThatDoesNotStartIsNotRolledBack(t *testing.T) {
@@ -783,10 +836,8 @@ func TestAnUpgradeThatDoesNotStartIsNotRolledBack(t *testing.T) {
 	if err == nil {
 		t.Fatal("a service that did not start was not reported")
 	}
-	for _, want := range []string{"v0.2.0 is installed, and mohurd.service did not start with it.", "Mohur does not go back to an older release", "journalctl -u mohurd.service -n 50", "systemctl start mohurd.service"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the report lacks %q: %v", want, err)
-		}
+	if want := "v0.2.0 is installed, and mohurd.service and mohurd-gamma.service did not start with it. Mohur does not go back to an older release: see why with journalctl -u mohurd.service -u mohurd-gamma.service -n 50, put that right, and start them with systemctl start mohurd.service mohurd-gamma.service"; err.Error() != want {
+		t.Fatalf("the report: %v", err)
 	}
 	if u.binary(t) != "new build" || !slices.Equal(u.restarted, u.units) {
 		t.Fatalf("binary %q, restarted %v: the old one was put back", u.binary(t), u.restarted)

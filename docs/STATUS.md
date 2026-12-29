@@ -175,10 +175,18 @@
   request at once leaves both organizations agreeing; a choice that holds
   already wakes no app; a page that does not say what it showed is told to
   load again.
-  How the admin pages behave is tested in a real browser, with answers held
-  back: every button pressed twice sends once; a double click leaves a new
-  invite on the page; a late answer never shows in a dialog opened since;
-  errors go when they are over; and signing in again goes back to the page.
+  How the admin pages behave is tested on every change in a real browser, with
+  the server's answers played and held back: a button pressed again sends
+  once, and the second click of a double click presses nothing; a row does one
+  thing at a time; an invite made after its window closed is told on the page;
+  a question never takes the place of another that is open; what a partner's
+  end takes with it is said, and only a yes sends it; notices go when their
+  page is left; signing in again goes back to the page, and after signing out
+  to the overview; setup and a reset asked for their code again keep what was
+  typed; and once setup, a reset or a session is over, no code, password or
+  key is left anywhere on the page. So are the app's window for a policy page
+  that cannot be shown, on each join view, and for what a file's Save button
+  says; and a second start of the app opens no vault and no window.
   The server's tests cover what waits for the admin, the count of a partner's
   people without those who left, since when a partner is connected through
   every step a connection can take, and a second New device.
@@ -567,8 +575,9 @@
   is no release. `mohurd upgrade` says what GitHub named, calls it an error
   when that is older than what runs, and
   installs the latest release straight from any older one, only when it is
-  newer and its hash is on the list, restarts only mohurd units, and keeps
-  nothing older: a service that does not come up is named with the line
+  newer and its hash is on the list, restarts only mohurd units, each of them
+  also when one before it fails, and keeps
+  nothing older: every service that does not come up is named with the line
   that shows why; the admin calls refuse other sites, signed-out browsers
   and malformed choices.
   Never an older release: the database keeps the newest release that
@@ -638,14 +647,22 @@
   made for a sixth device; only the device that showed it approves, and
   forged, misdirected and replayed approvals, known or removed keys, other
   keys for a spent code, eleven
-  shapes of a bad request and every rate limit are refused. A link code
+  shapes of a bad request and every rate limit are refused. A person's
+  eleventh computer in a day is refused too, removed ones counted, before a
+  code is made for it and again when it is approved, and a New device from the
+  admin starts the count anew. A link code
   entered as an invite, or an invite as a link code, is told apart only while
   it works, and is not spent. Limits per
-  source count an IPv4 address or an IPv6 /64, hold at most 65,536 sources
-  and then refuse a new one, and drop a window once its minute is over. An
+  source count an IPv4 address or an IPv6 /64, give all of a /48 four times
+  as much together, hold at most 65,536 sources
+  and then refuse a new one, and drop a window once its minute is over. A
+  setup, reset or link code, an invite and a browser the admin used are
+  counted by themselves, and are let through with that table full and their
+  address out of tries. An
   app sign-in challenge keeps nothing on the server and signs in only the
-  device it was made for, once, within its minute; a hundred failed
-  sign-ins from one address leave the others there signing in, and every
+  device it was made for, once, within its minute; failed sign-ins from one
+  address, past the 600 a minute that are checked side by side, leave the
+  others there signing in, and every
   sign-in that proves no key hears the same, whatever it named. Over
   HTTP/1.1 and HTTP/2, a body that trickles or stops is cut within its
   grace, however large the reads, and an answer nobody takes is cut, while
@@ -659,7 +676,11 @@
   request cut off gives its room back, what found no room comes later, and a
   long inbox comes in parts, each message once and in order. Wrong tries at
   the admin's sign-in stop their own address, and the admin signs in from
-  another. Over TLS 1.2 only the AES-GCM and ChaCha20-Poly1305 ciphers are
+  another, or there, from a browser they used before, also while the
+  place that everyone shares for a password check is taken. That browser's mark ends with the
+  password, and spares neither password nor code. A sign-in that the server
+  cannot save, as on a full disk, says so and not that the password is wrong.
+  Over TLS 1.2 only the AES-GCM and ChaCha20-Poly1305 ciphers are
   taken, and TLS 1.3 works as before. A server that answers, but not as
   Mohur does, is told apart from one that cannot be reached. A stop
   answers a waiting inbox at once, cuts what outlasts its grace, and waits
@@ -725,7 +746,10 @@
   and spent, cancelled, replaced and foreign codes.
   Releases: CI builds the release on Linux and on Windows and requires the
   same bytes, on both also with a machine's own Go settings in the way: in the
-  shell, in the file `go env -w` writes, and in one `GOENV` names. No setting of
+  shell, in the file `go env -w` writes, and in one `GOENV` names, and with a
+  Go workspace in the folder above. The workflow that builds a release is held
+  to its shape: the tests in a job that can only read, and the one job that can
+  write running nothing of the tag but the build script. No setting of
   the machine takes what the build downloads from Go's checksum database. The
   release check accepts a signed release
   that its tag builds and refuses one with no signature, signed by another
@@ -746,10 +770,11 @@
   installs nothing; and the key in them must be the one in `.allowed_signers`.
   The install lab runs on x86-64 and on arm64, and `install.sh` refuses a
   program built for the other processor.
-  `scripts/check.ps1`, which CI and a contributor both run: 21 faults, one at a
+  `scripts/check.ps1`, which CI and a contributor both run: 23 faults, one at a
   time in a copy, each stop it with that as the reason, among them one in code
   for Linux, for Windows or for a Mac alone, another version of Go, Node or an
-  analysis tool, and a page script that does not parse. Not shown: a package
+  analysis tool, a page script that does not parse, and a machine with no
+  browser for the tests of the pages. Not shown: a package
   with a known weakness, which would have to be fetched. Signing: `release.ps1`, run against a
   stand-in for GitHub with a test key, signs a draft that is what the tag
   builds, even one that carries a signature already. It refuses, and leaves no

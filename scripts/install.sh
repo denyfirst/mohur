@@ -162,12 +162,14 @@ if test "${upgrade}" = yes; then
     systemctl restart "${unit}" || true
   done
   sleep 2
+  down=''
   for unit in ${units}; do
     systemctl is-active --quiet "${unit}" && continue
+    down="${down} ${unit}"
     journalctl -u "${unit}" -n 30 --no-pager >&2
     printf '%s\n' "${given} is installed, and ${unit} did not start with it; its log is above. Mohur does not go back to an older release: put that right, and start it with systemctl start ${unit}" >&2
-    exit 1
   done
+  test -z "${down}" || exit 1
   say "Upgraded to ${given}"
   exit 0
 fi

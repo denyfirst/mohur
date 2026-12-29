@@ -289,6 +289,10 @@ Each part has success, refusal, malformed-input and abuse tests, and sabotage.
 
   In both cases partners see the new-device notice. This is today's model:
   the organization vouches for its people.
+- **A device left unlocked can add others.** Every device of the person and
+  everyone they write with see each one, and a person adds at most ten in a
+  day. So whoever is at it needs twelve days for the person's 127 numbers,
+  after which the admin has to invite them under a new user name.
 - **A stolen device that is unlocked can remove the others first.** It then
   gets the person's new mail until the admin presses New device. Their other
   computers say what happened and lose nothing meanwhile.

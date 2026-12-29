@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -98,33 +99,41 @@ func (u *Upgrader) Run(ctx context.Context) error {
 		u.say("Installed %s. No mohurd service is running; start it with: systemctl start mohurd", r.Version)
 		return nil
 	}
-	if failed := u.restart(units); failed != "" {
-		return fmt.Errorf("%s is installed, and %s did not start with it. Mohur does not go back to an older release: see why with journalctl -u %s -n 50, put that right, and start it with systemctl start %s", r.Version, failed, failed, failed)
+	if failed := u.restart(units); len(failed) > 0 {
+		it := "it"
+		if len(failed) > 1 {
+			it = "them"
+		}
+		return fmt.Errorf("%s is installed, and %s did not start with it. Mohur does not go back to an older release: see why with journalctl -u %s -n 50, put that right, and start %s with systemctl start %s",
+			r.Version, strings.Join(failed, " and "), strings.Join(failed, " -u "), it, strings.Join(failed, " "))
 	}
 	u.say("Upgraded to %s.", r.Version)
 	return nil
 }
 
-// restart restarts every unit and returns the first that is not running
-// afterwards, or "".
-func (u *Upgrader) restart(units []string) string {
+// restart restarts every unit, whatever becomes of the ones before it, as each
+// is an organization of its own and must not go on with the older release
+// (F25). It returns the ones that are not running with the new one.
+func (u *Upgrader) restart(units []string) []string {
 	settle := u.Settle
 	if settle <= 0 {
 		settle = 2 * time.Second
 	}
+	refused := map[string]bool{}
 	for _, unit := range units {
 		u.say("Restarting %s…", unit)
-		if err := u.Restart(unit); err != nil {
-			return unit
-		}
+		refused[unit] = u.Restart(unit) != nil
 	}
 	time.Sleep(settle)
+	var failed []string
 	for _, unit := range units {
-		if !u.Active(unit) {
-			return unit
+		if refused[unit] || !u.Active(unit) {
+			failed = append(failed, unit)
+		} else if len(units) > 1 {
+			u.say("%s runs the new release.", unit)
 		}
 	}
-	return ""
+	return failed
 }
 
 // install writes data beside exe and renames it over exe, so exe is always a

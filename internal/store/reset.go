@@ -28,7 +28,7 @@ const ResetLifetime = time.Hour
 
 const (
 	resetRandom = 6 // bytes
-	resetMAC    = 9 // bytes; 72 bits against guessing, which is also rate limited
+	resetMAC    = 9 // bytes; 72 bits against guessing
 )
 
 func resetKeyFrom(instanceKey []byte) ([]byte, error) {
@@ -168,7 +168,7 @@ func (s *Store) ResetAdmin(in Reset) ([]string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	sum, err := s.passwordKey(context.Background(), in.Password, salt)
+	sum, err := s.passwordKey(context.Background(), in.Password, salt, true)
 	if err != nil {
 		return nil, err
 	}

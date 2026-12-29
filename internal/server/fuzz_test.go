@@ -108,7 +108,7 @@ func FuzzAnyRequest(f *testing.F) {
 		h.ServeHTTP(rec, req)
 		// The next request finds no limit reached by this one.
 		alpha.srv.mu.Lock()
-		alpha.srv.limits, alpha.srv.spends = limiter{windows: map[string]*window{}}, newSpends()
+		alpha.srv.limits, alpha.srv.proved, alpha.srv.spends = limiter{windows: map[string]*window{}}, limiter{windows: map[string]*window{}}, newSpends()
 		alpha.srv.mu.Unlock()
 		return rec
 	}

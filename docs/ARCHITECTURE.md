@@ -326,7 +326,15 @@ person, with a link code:
 Cancel, ten minutes or a newer code end a link that was not approved. One
 person makes at most ten codes a minute. From one address, the server takes
 ten codes a minute from new computers, and sixty questions about what became
-of one.
+of one. Those for a code it made count for that code alone, so nobody else at
+the address uses them up.
+
+A person adds at most ten computers in a day, removed ones counted. Past that,
+no code is made and none is approved, and the log says so. Each computer takes
+one of the person's 127 numbers for good, so someone at a computer left
+unlocked, who could otherwise use them all up in minutes, would need twelve
+days, while the person's other devices and everyone they write with see each
+one. A New device from the admin starts the count anew.
 
 A person removes any of their devices from any of them, that one included,
 and the admin can remove one with Remove under it on the People page
@@ -1122,13 +1130,26 @@ turned away.
 ## Limits per source
 
 Requests anyone can send are limited per minute and per source: an IPv4
-address, or an IPv6 /64, which one host can fill with addresses. The log
-keeps the full address. The table of these limits holds at most 65,536
-sources, and a window leaves at the first request a minute after it
-started. While the table is full, a new source is refused, never let
-through unlimited, and the log says so once a minute. An app may try to
-sign in 600 times a minute from one source, as an office signs in from one
-address; a try costs an HMAC, a record read and one signature check.
+address, or an IPv6 /64, which one host can fill with addresses. All the
+networks of one /48, the most one customer is commonly given, have four times
+as much together. The log keeps the full address. The table of these limits
+holds at most 65,536 sources, and a window leaves at the first request a
+minute after it started. While the table is full, a new source is refused,
+never let through unlimited, and the log says so once a minute.
+
+An office, a hotel or a mobile network is one address, so what others there do
+must not keep anyone from Mohur who proves who they are. A request with an
+invite, a link code, a setup code or a reset code that this server made, or
+from a browser the admin signed in from before, counts for that alone, in a
+table of its own, with the same numbers. Only what proves nothing counts for
+the address.
+
+App sign-ins are never refused for their number. A challenge keeps nothing and
+costs an HMAC. A sign-in costs a record read and one signature check, and up
+to 600 a minute from one source, more than an office sends, are checked side
+by side. Any more from there are checked one at a time, all sources together,
+each waiting at most ten seconds for its turn, so they take little of the
+server, and one with a right signature still signs in.
 
 ## Connections
 
@@ -1511,9 +1532,11 @@ one-time recovery code instead of the authenticator. When both are lost, the
 server's operator runs `mohurd reset-admin`. It reads only the instance key
 and prints a code: six random bytes and a 72-bit HMAC-SHA256 tag over them and
 the current minute, keyed from the instance key. The running server accepts it
-for an hour, once, at ten tries a minute, and only to set a new password,
+for an hour, once, and only to set a new password,
 authenticator and recovery codes. Whoever can read the instance key can
 already open every sealed secret, so the code gives the operator nothing new.
+A source has ten tries with wrong codes a minute, and the right one has ten of
+its own.
 
 A wrong password changes nothing kept with the account, so only someone who
 knows the password can spend its code attempts; wrong passwords are limited
@@ -1523,10 +1546,26 @@ about 35 guesses a day, so six digits take years to guess. A wait never
 outlasts its own length, even when the clock goes back. Only the right
 password hears why a code was refused: codes wait, the code is the one for
 another time so the clocks differ, or it signed in already. Anything else
-is "not accepted", the same as for an unknown name. The password's Argon2id
-runs outside any database transaction, two at a time, so sign-ins from
-anywhere can neither hold up mail nor take the server's memory. Every
-sign-in goes into the log with its source address, and the name only when
+is "not accepted", the same as for an unknown name. When the server cannot
+save a sign-in, as with a full disk, it says that, never that what was typed
+is wrong, and the log has the cause.
+
+The password's Argon2id runs outside any database transaction, two at a time,
+so sign-ins from anywhere can neither hold up mail nor take the server's
+memory. One of the two places is for anyone. The other is kept for those who
+proved something first: a session, a setup or reset code, or a browser the
+admin signed in from before. So any number of tries from any number of
+addresses leaves the admin a way in from a browser they use, and with a reset
+code from any other.
+
+A browser is known by a cookie of its own, set when the admin signs in: 16
+random bytes, when it ends, 180 days on, and an HMAC-SHA256 over both, the
+user name and the kept password hash, keyed from the instance key. The server
+keeps none of them. It ends with the password, opens nothing, and spares no
+password, code or wait: it only has tries of its own, twenty a minute, and the
+kept place.
+
+Every sign-in goes into the log with its source address, and the name only when
 it is an admin's. Wrong codes that came with the password are shown under
 every page's heading after the next sign-in, with a link to change the
 password.
