@@ -387,16 +387,19 @@ test('a person who joins a partner shows up without waiting for the minute', asy
   leyla = await engine('leyla');
   await leyla.join(lab.invites['leyla@beta.e2e.test']);
   // Beta tells Alpha, which reads Beta again, then wakes its apps: the next
-  // mail check of Aylin's app carries a new version. Alpha reads a partner
-  // again at most once every ten seconds, so this waits up to fifteen.
-  for (let i = 0; i < 150 && !aylin.directoryChanged; i++) {
+  // mail check of Aylin's app carries a new version, and the app reads the
+  // list. Alpha reads a partner again at most once every ten seconds, so a
+  // version may come first for what Beta told before Leyla joined, and hers ten
+  // seconds later. This waits up to twenty-five, well within the minute.
+  const listed = () => aylin.snapshot().people.some((p) => p.address === 'leyla@beta.e2e.test');
+  assert.equal(listed(), false);
+  for (const end = Date.now() + 25000; !listed() && Date.now() < end;) {
     await aylin.pollOnce();
-    if (!aylin.directoryChanged) await new Promise((r) => setTimeout(r, 100));
+    if (aylin.directoryChanged) await aylin.syncContacts();
+    else await new Promise((r) => setTimeout(r, 100));
   }
-  assert.equal(aylin.directoryChanged, true);
-  await aylin.syncContacts();
+  assert.ok(listed(), 'Leyla is listed');
   assert.equal(aylin.directoryChanged, false);
-  assert.ok(aylin.snapshot().people.some((p) => p.address === 'leyla@beta.e2e.test'), 'Leyla is listed');
 });
 
 test("a certificate not signed by the contact's organization is refused", async () => {
