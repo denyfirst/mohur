@@ -299,7 +299,7 @@ func FuzzPartnerPeople(f *testing.F) {
 				proto.SignDeparture(list[i].Left, key)
 			}
 		}
-		kept := checkDirectory(c, list)
+		kept := checkDirectory(c, list, nil)
 		if len(kept) > len(list) || !signs && len(kept) > 0 {
 			t.Fatalf("%d kept of %d, signed: %v", len(kept), len(list), signs)
 		}

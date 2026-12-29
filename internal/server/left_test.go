@@ -506,7 +506,7 @@ func TestOnlyAPartnersOwnSignedDeparturesCount(t *testing.T) {
 		{Address: "leyla@beta.e2e.test", Devices: []proto.DeviceCert{cert}, Left: departure("leyla@beta.e2e.test", "Leyla", priv)},
 		{Address: "bahar@beta.e2e.test", Left: departure("kamran@beta.e2e.test", "Kamran", priv)},
 		{Address: "nigar@beta.e2e.test", Left: changed},
-	})
+	}, nil)
 	if len(got) != 2 || got[0].Address != "kamran@beta.e2e.test" || got[0].Left != nil ||
 		got[1].Address != "aylin@beta.e2e.test" || got[1].Name != "Aylin" || got[1].Left == nil || len(got[1].Devices) != 0 {
 		t.Fatalf("kept %+v", got)
@@ -518,7 +518,7 @@ func TestOnlyAPartnersOwnSignedDeparturesCount(t *testing.T) {
 	for _, u := range []string{"a1", "a2", "a3", "a4", "a5"} {
 		many = append(many, proto.Person{Address: u + "@beta.e2e.test", Left: departure(u+"@beta.e2e.test", "Person "+u, priv)})
 	}
-	if got := checkDirectory(c, many); len(got) != 3 {
+	if got := checkDirectory(c, many, nil); len(got) != 3 {
 		t.Fatalf("past the bound, %d kept", len(got))
 	}
 }

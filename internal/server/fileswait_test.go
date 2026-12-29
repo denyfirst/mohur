@@ -660,8 +660,18 @@ func TestEachConversationKeepsItsOrder(t *testing.T) {
 	var rounds sync.WaitGroup
 	rounds.Go(func() {
 		for ctx.Err() == nil {
-			clock.Add(time.Second)
-			beta.srv.startHeld(ctx)
+			now := clock.Add(time.Second)
+			// On a slow machine the clock passes the hour that the writers
+			// stay signed in.
+			beta.srv.mu.Lock()
+			for k, v := range beta.srv.clients {
+				v.expires = now.Add(ClientLifetime)
+				beta.srv.clients[k] = v
+			}
+			beta.srv.mu.Unlock()
+			// Not ctx: a request cut off after alpha stored its mail is sent
+			// again, and the app drops what it opened already.
+			beta.srv.startHeld(context.Background())
 			time.Sleep(2 * time.Millisecond)
 		}
 	})

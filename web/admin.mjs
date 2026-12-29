@@ -1248,6 +1248,16 @@ function heldLine(p) {
       ` Any it has not taken within 30 days are deleted, the first on ${shortDay(p.heldSince + 30 * 86400)}.`));
 }
 
+// requestLine says what our own request to connect waits for when it is not
+// only the partner's answer: the partner dropped it unanswered, or it cannot
+// check this server from a request.
+function requestLine(p) {
+  const words = p.unanswered
+    ? ['Not answered in 30 days, so the request no longer counts.', ' Ask again to send it once more, or cancel it.']
+    : p.addUs ? [`${p.name}'s admin has to add ${state.org.domain} too.`, ' Its server cannot check a request from this one, which is not at a public address on port 443. Ask its admin to press Connect on its Partners page. You are connected then.'] : null;
+  return words && el('span', { class: 'must-update' }, glyph('i-wait'), el('span', {}, el('strong', {}, words[0]), words[1]));
+}
+
 function accessWords(p, names) {
   if (!p.people.length) return 'No one yet';
   return listWords(p.people.map((u) => names[u] || u));
@@ -1267,17 +1277,19 @@ async function partners() {
   const order = { incoming: 0, 'key-changed': 1, connected: 3, outgoing: 4 };
   // Mail waiting a day or more needs the admin too, whatever the cause.
   const longHeld = (p) => p.heldSince > 0 && Date.now() / 1000 - p.heldSince >= 86400;
-  const rank = (p) => (p.state === 'connected' && (p.version || p.clock || longHeld(p)) ? 2 : order[p.state]);
+  const rank = (p) => (p.unanswered || p.addUs || p.state === 'connected' && (p.version || p.clock || longHeld(p)) ? 2 : order[p.state]);
   list.sort((a, b) => rank(a) - rank(b) || a.domain.localeCompare(b.domain));
   for (const [i, p] of list.entries()) {
     const does = (act) => onRow('partners', p.domain, act);
     const version = versionLine(p, i);
     const clock = clockLine(p);
     const words = Math.abs(p.clock || 0) > 300 ? ['Clock differs', 'warn'] : { older: ['Must update', 'warn'], newer: ['Update this server', 'warn'] }[p.version];
-    const [word, kind] = words && p.state === 'connected' ? words : stateWords[p.state] || [p.state, 'none'];
+    const [word, kind] = words && p.state === 'connected' ? words
+      : p.unanswered ? ['No answer', 'warn'] : p.addUs ? ['Must add you', 'warn'] : stateWords[p.state] || [p.state, 'none'];
     const side = el('div', { class: 'row-side' }, pill(word, kind));
     const li = el('li', { class: 'row' });
-    if (version.length || clock || longHeld(p)) li.dataset.attention = '';
+    if (version.length || clock || longHeld(p) || p.unanswered || p.addUs) li.dataset.attention = '';
+    if (p.unanswered) side.append(el('button', { type: 'button', class: 'small', onclick: does(() => askAgain(p)) }, 'Ask again'));
     if (p.state === 'incoming') {
       li.dataset.attention = '';
       side.append(el('button', { type: 'button', class: 'small', onclick: does(() => accept(p)) }, 'Accept'));
@@ -1297,10 +1309,16 @@ async function partners() {
       el('p', { class: 'help' }, 'Both admins see the same code. You do not need to compare it, but you can, on a call, for extra certainty.'),
       el('p', { class: 'code-groups' }, p.securityCode)) : null;
     li.append(el('span', { class: 'avatar org', 'aria-hidden': 'true' }, initials(p.name).slice(0, 1)),
-      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), ...version, clock, heldLine(p), access), side);
+      el('div', { class: 'row-main' }, el('strong', {}, p.name), el('span', { class: 'sub' }, sub), ...version, requestLine(p), clock, heldLine(p), access), side);
     if (details) li.append(details);
     ul.append(li);
   }
+}
+
+async function askAgain(p) {
+  const res = await api('partners/connect', { domain: p.domain });
+  await partners();
+  notice($('page-partners'), res.note || (res.state === 'connected' ? `Connected with ${p.name}.` : `${p.name} is asked again. You are connected once its admin accepts.`));
 }
 
 async function accept(p) {

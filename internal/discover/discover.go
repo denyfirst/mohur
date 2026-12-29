@@ -40,7 +40,7 @@ var (
 	// on port 443, where a stranger's lookup never goes (Stranger).
 	ErrNotPublic = errors.New("the organization's server is not at a public address on port 443")
 	// ErrBusy is a stranger's lookup while as many as may run are running,
-	// or as many as may start in a minute have.
+	// or as many as may start in a minute have, in all or for its source.
 	ErrBusy = errors.New("too many lookups for strangers now")
 )
 
@@ -57,16 +57,22 @@ type Config struct {
 	// stranger starts never goes there, whatever it says (Stranger).
 	AllowPrivate bool
 	// LabStrangers lets a lookup a stranger starts go wherever a partner's
-	// may. Only tests and mohur-lab set it, whose servers all listen on
-	// loopback, each at a port of its own; mohurd has no option for it.
+	// may, and counts it for the domain asking. Only tests and mohur-lab set
+	// it, whose servers are all at one address, loopback, each at a port of
+	// its own; mohurd has no option for it.
 	LabStrangers bool
 }
 
-// strangerLookups is how many lookups strangers may have running at once,
-// and strangerRate how many they may start in a minute, all together.
+// Lookups that strangers start are few, whoever starts them: strangerLookups
+// at once and strangerRate a minute, all together. So that no one of them
+// takes every place from the others, one source has one at a time and starts
+// strangerShare a minute, and none lasts longer than strangerTime, which is
+// as long as a Mohur that asks to connect waits for its answer.
 const (
-	strangerLookups = 4
-	strangerRate    = 60
+	strangerLookups = 16
+	strangerRate    = 120
+	strangerShare   = 6
+	strangerTime    = 10 * time.Second
 )
 
 // Verifier performs discovery and makes the HTTP client used for federation.
@@ -77,13 +83,14 @@ type Verifier struct {
 	// public addresses on port 443, and keeps no connection.
 	strangers    *http.Client
 	labStrangers bool
-	// lookups holds a place for each stranger's lookup running; started
-	// counts those begun since window, at most rate.
-	lookups chan struct{}
+	// running holds the source of each stranger's lookup that runs; by counts
+	// those each source began since window, and started all of them.
 	mu      sync.Mutex
+	running map[string]bool
 	window  time.Time
+	by      map[string]int
 	started int
-	rate    int
+	most    time.Duration // strangerTime; tests shorten it
 	now     func() time.Time
 }
 
@@ -138,7 +145,7 @@ func New(cfg Config) (*Verifier, error) {
 		}}
 	}
 	return &Verifier{resolver: resolver, client: newClient(partner, true), strangers: newClient(stranger, false), labStrangers: cfg.LabStrangers,
-		lookups: make(chan struct{}, strangerLookups), rate: strangerRate, now: time.Now}, nil
+		running: map[string]bool{}, by: map[string]int{}, most: strangerTime, now: time.Now}, nil
 }
 
 // dialed reads the address a dialer is about to connect to.
@@ -352,18 +359,18 @@ func (v *Verifier) Lookup(ctx context.Context, domain string) (proto.OrgDoc, err
 // one. Its server is reached only at a public address on port 443, whatever
 // AllowPrivate says, so a stranger's record cannot make this server open a
 // connection inside its network, or to another port anywhere (S10, S54).
-// Only strangerLookups run at once and strangerRate start in a minute, all
-// together; past that it is ErrBusy.
-func (v *Verifier) Stranger(ctx context.Context, domain string) (proto.OrgDoc, error) {
-	select {
-	case v.lookups <- struct{}{}:
-		defer func() { <-v.lookups }()
-	default:
+// source is where the request came from. Only so many run at once and start
+// in a minute, for one source and all together; past that it is ErrBusy.
+func (v *Verifier) Stranger(ctx context.Context, source, domain string) (proto.OrgDoc, error) {
+	if v.labStrangers {
+		source = domain
+	}
+	if !v.start(source) {
 		return proto.OrgDoc{}, ErrBusy
 	}
-	if !v.start() {
-		return proto.OrgDoc{}, ErrBusy
-	}
+	defer v.end(source)
+	ctx, cancel := context.WithTimeout(ctx, v.most)
+	defer cancel()
 	t, err := v.TXT(ctx, domain)
 	if err != nil {
 		return proto.OrgDoc{}, err
@@ -375,18 +382,29 @@ func (v *Verifier) Stranger(ctx context.Context, domain string) (proto.OrgDoc, e
 	return v.verify(ctx, v.strangers, domain, t)
 }
 
-// start counts a stranger's lookup, and reports whether it may begin.
-func (v *Verifier) start() bool {
+// start takes a place for a stranger's lookup from source and counts it, or
+// reports that it may not begin now. One refused counts toward nothing.
+func (v *Verifier) start(source string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if now := v.now(); now.Sub(v.window) >= time.Minute {
 		v.window, v.started = now, 0
+		clear(v.by)
 	}
-	if v.started >= v.rate {
+	if v.running[source] || len(v.running) >= strangerLookups || v.by[source] >= strangerShare || v.started >= strangerRate {
 		return false
 	}
+	v.running[source] = true
+	v.by[source]++
 	v.started++
 	return true
+}
+
+// end gives back the place start took.
+func (v *Verifier) end(source string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.running, source)
 }
 
 // Verify checks an organization against the record already read for its

@@ -365,6 +365,38 @@ const (
 	dirWait = 4 * time.Second
 )
 
+// Every signature in a list is checked, and a partner chooses what is in it:
+// 10,000 people with five devices each take several seconds. So those kept
+// from its last list are not checked again (checkDirectory), and a list that
+// took checkQuick or longer rests: none of that partner's is read again
+// before checkShare times as long has passed, at most dirRetryMost, whoever
+// asks. Checking one partner's lists takes one part in checkShare of a
+// processor's time at most, whatever it sends (S52).
+const (
+	checkQuick = 500 * time.Millisecond
+	checkShare = 20
+)
+
+// restAfter is how long a partner's lists rest after a check that took so
+// long.
+func restAfter(took time.Duration) time.Duration {
+	if took < checkQuick {
+		return 0
+	}
+	return min(checkShare*took, dirRetryMost)
+}
+
+// setRestTime replaces restAfter; tests only.
+func (s *Server) setRestTime(f func(took time.Duration) time.Duration) { s.restTime.Store(&f) }
+
+// resting reports how much longer a partner's lists rest; zero or less when
+// they do not.
+func (s *Server) resting(domain string) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Until(s.rests[domain])
+}
+
 // setDirTimes replaces dirWait and dirTry; tests only.
 func (s *Server) setDirTimes(wait, try time.Duration) {
 	s.dirWait.Store(int64(wait))
@@ -405,18 +437,22 @@ func (s *Server) partnerPeople(ctx context.Context, c store.Connection, fresh bo
 }
 
 // readPartner starts a read of a partner's people, or joins the one that
-// runs, and returns what closes when it ends. It returns nil while a failed
-// read is waited out, unless fresh is set.
+// runs, and returns what closes when it ends. It returns nil while the
+// partner's lists rest, and while a failed read is waited out unless fresh
+// is set.
 func (s *Server) readPartner(c store.Connection, fresh bool) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.dirs[c.Domain]
+	if r != nil && r.done != nil {
+		return r.done
+	}
+	if time.Now().Before(s.rests[c.Domain]) {
+		return nil
+	}
 	if r == nil {
 		r = &dirRead{}
 		s.dirs[c.Domain] = r
-	}
-	if r.done != nil {
-		return r.done
 	}
 	if !fresh && s.now().Before(r.next) {
 		return nil
@@ -429,15 +465,24 @@ func (s *Server) readPartner(c store.Connection, fresh bool) <-chan struct{} {
 		// A read during which the list was marked old puts nothing back and
 		// runs again, so whoever joined it gets the new list.
 		var ok bool
+		var checking time.Duration
 		for range 3 {
 			gen := s.st.DirectoryGen(c.Domain)
-			if ok = s.fetchPartner(c, gen); !ok || s.st.DirectoryGen(c.Domain) == gen {
+			var took time.Duration
+			ok, took = s.fetchPartner(c, gen)
+			checking += took
+			if !ok || s.st.DirectoryGen(c.Domain) == gen {
 				break
 			}
 		}
+		rest := (*s.restTime.Load())(checking)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		r.done = nil
+		if rest > 0 {
+			s.rests[c.Domain] = time.Now().Add(rest)
+			s.log.Info("a partner's list of people took long to check, so it is read less often", "partner", c.Domain, "took", checking, "again in", rest)
+		}
 		if ok {
 			delete(s.dirs, c.Domain)
 		} else {
@@ -467,8 +512,9 @@ type partnerRefresh struct {
 // refreshPartner reads a partner's people again, joined to any read that
 // runs, then wakes our apps, so they find the new list ready instead of
 // each asking at once. A refresh begins no sooner than changedGap after the
-// last one began, and notices that come meanwhile fold into it: a partner
-// that keeps sending them reads and wakes nothing more often than that.
+// last one began, and not while the partner's lists rest, and notices that
+// come meanwhile fold into it: a partner that keeps sending them reads and
+// wakes nothing more often than that.
 func (s *Server) refreshPartner(c store.Connection) {
 	s.mu.Lock()
 	r := s.refreshes[c.Domain]
@@ -490,7 +536,15 @@ func (s *Server) refreshPartner(c store.Connection) {
 			s.mu.Lock()
 			wait := time.Until(r.began.Add(time.Duration(s.changedGap.Load())))
 			s.mu.Unlock()
-			time.Sleep(wait)
+			select {
+			case <-time.After(max(wait, s.resting(c.Domain))):
+			case <-s.stopping:
+				// The list stays marked old, so the next start reads it.
+				s.mu.Lock()
+				r.running = false
+				s.mu.Unlock()
+				return
+			}
 			s.mu.Lock()
 			r.began, r.again = time.Now(), false
 			s.mu.Unlock()
@@ -525,24 +579,39 @@ func (s *Server) readAgain(domain string) {
 
 // fetchPartner reads a partner's people and keeps those its key vouches for,
 // unless the list was marked old since generation gen. It reports whether
-// the partner answered.
-func (s *Server) fetchPartner(c store.Connection, gen uint64) bool {
+// the partner answered, and how long its list took to check.
+func (s *Server) fetchPartner(c store.Connection, gen uint64) (ok bool, took time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(s.dirTry.Load()))
 	defer cancel()
 	var got personList
 	if err := s.fedCall(ctx, c, "GET", "/fed/v1/directory", nil, &got); err != nil {
 		s.log.Info("a partner's people could not be read", "partner", c.Domain, "err", err)
-		return false
+		return false, 0
 	}
-	_ = s.st.SetDirectory(c.Domain, c.Key, gen, checkDirectory(c, got))
-	return true
+	began := time.Now()
+	people := checkDirectory(c, got, s.st.CheckedPeople(c.Domain, c.Key))
+	took = time.Since(began)
+	_ = s.st.SetDirectory(c.Domain, c.Key, gen, people)
+	return true, took
 }
 
 // checkDirectory keeps the entries of a partner's directory that its own key
 // vouches for: people with certified devices, and people who left with a
-// signed departure. Anything else, or past the bounds, is dropped.
-func checkDirectory(c store.Connection, got []proto.Person) []proto.Person {
+// signed departure. Anything else, or past the bounds, is dropped. checked is
+// what an earlier list kept, checked with the same key: a certificate or a
+// departure in it that comes again, the same in every field, is not checked
+// again.
+func checkDirectory(c store.Connection, got, checked []proto.Person) []proto.Person {
 	key, kerr := proto.PublicKey(c.Key)
+	certs, left := map[proto.DeviceCert]bool{}, map[proto.Departure]bool{}
+	for _, p := range checked {
+		for _, d := range p.Devices {
+			certs[d] = true
+		}
+		if p.Left != nil {
+			left[*p.Left] = true
+		}
+	}
 	valid := []proto.Person{}
 	departures := 0
 	for _, p := range got {
@@ -552,7 +621,7 @@ func checkDirectory(c store.Connection, got []proto.Person) []proto.Person {
 		// Someone who left comes with the partner's signed departure instead
 		// of devices.
 		if p.Left != nil {
-			if len(p.Devices) == 0 && p.Left.Address == p.Address && departures < maxDepartures && p.Left.Check(key, c.Domain) == nil {
+			if len(p.Devices) == 0 && p.Left.Address == p.Address && departures < maxDepartures && (left[*p.Left] || p.Left.Check(key, c.Domain) == nil) {
 				valid = append(valid, proto.Person{Address: p.Address, Name: p.Left.Name, Devices: []proto.DeviceCert{}, Left: p.Left})
 				departures++
 			}
@@ -568,7 +637,7 @@ func checkDirectory(c store.Connection, got []proto.Person) []proto.Person {
 		good := true
 		seen := map[uint32]bool{}
 		for _, d := range p.Devices {
-			if d.Address != p.Address || seen[d.Device] || d.Check(key, c.Domain) != nil {
+			if d.Address != p.Address || seen[d.Device] || !certs[d] && d.Check(key, c.Domain) != nil {
 				good = false
 				break
 			}

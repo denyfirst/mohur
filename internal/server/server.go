@@ -85,7 +85,12 @@ type Server struct {
 	// tellWork is the notices this server is sending its partners.
 	refreshes  map[string]*partnerRefresh
 	changedGap atomic.Int64
-	tellWork   sync.WaitGroup
+	// rests says until when no list of a partner's people is read, as its
+	// last took long to check; restAfter says for how long, and tests
+	// replace it.
+	rests    map[string]time.Time
+	restTime atomic.Pointer[func(took time.Duration) time.Duration]
+	tellWork sync.WaitGroup
 
 	// pace is how slowly a request may move (S21).
 	pace atomic.Pointer[pace]
@@ -135,7 +140,7 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]pendingSeed{}, waiters: map[string][]chan struct{}{},
-		limits: limiter{windows: map[string]*window{}}, spends: newSpends(), retries: map[string]retry{}, serving: map[string]bool{}, behind: map[string]map[conversation]bool{}, since: map[string]map[conversation]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
+		limits: limiter{windows: map[string]*window{}}, spends: newSpends(), retries: map[string]retry{}, serving: map[string]bool{}, behind: map[string]map[conversation]bool{}, since: map[string]map[conversation]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, rests: map[string]time.Time{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
 	s.stopping = make(chan struct{})
 	s.olderBy = map[string]bool{}
 	s.appMail, s.fedMail, s.asks = mailRoom("apps"), mailRoom("partners"), personRoom()
@@ -148,6 +153,7 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s.SetClock(time.Now)
 	s.setDirTimes(dirWait, dirTry)
 	s.setChangedGap(changedGap)
+	s.setRestTime(restAfter)
 	s.setOldestApp(OldestApp)
 	return s
 }
@@ -330,6 +336,11 @@ func (s *Server) expireSessions() {
 	for k, r := range s.refreshes {
 		if !r.running && time.Since(r.began) > time.Duration(s.changedGap.Load()) {
 			delete(s.refreshes, k)
+		}
+	}
+	for k, until := range s.rests {
+		if time.Now().After(until) {
+			delete(s.rests, k)
 		}
 	}
 }

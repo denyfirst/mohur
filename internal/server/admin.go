@@ -1036,6 +1036,11 @@ type partnerView struct {
 	// Unsent says our request or acceptance has not reached the partner
 	// yet; Mohur keeps sending it.
 	Unsent bool `json:"unsent,omitempty"`
+	// AddUs and Unanswered say why our request waits for nothing that comes
+	// on its own: the partner's admin has to add us, or no one answered it
+	// for as long as it is kept.
+	AddUs      bool `json:"addUs,omitempty"`
+	Unanswered bool `json:"unanswered,omitempty"`
 }
 
 // theirPeople counts the people of partner c that ours see, without those who
@@ -1053,7 +1058,8 @@ func (s *Server) theirPeople(ctx context.Context, c store.Connection) (n *int, o
 			here++
 		}
 	}
-	return &here, s.now().Sub(fetched) >= dirFresh
+	// While its lists rest, an older one says nothing of whether it answers.
+	return &here, s.now().Sub(fetched) >= dirFresh && s.resting(c.Domain) <= 0
 }
 
 func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) {
@@ -1107,6 +1113,8 @@ func (s *Server) partnersList(w http.ResponseWriter, r *http.Request, _ string) 
 			v.Owner = store.Owner(c.Domain)
 		}
 		v.Unsent = owed[c.Domain] == store.OweConnect && c.State == store.Outgoing || owed[c.Domain] == store.OweAccept && c.State == store.Connected
+		v.AddUs = c.AddUs && c.State == store.Outgoing
+		v.Unanswered = !v.Unsent && c.Unanswered(s.now())
 		if c.NewKey != "" {
 			v.NewKey, v.NewName = c.NewKey, c.NewName
 			if k, err := proto.PublicKey(c.NewKey); err == nil {
@@ -1185,15 +1193,16 @@ func (s *Server) partnersConnect(w http.ResponseWriter, r *http.Request, admin s
 	// Ask made us Connected when the partner had asked us first; its answer
 	// says whether it had (S8).
 	ctx, cancel := context.WithTimeout(r.Context(), tellTry)
-	state, theirs, err := s.askPartner(ctx, c)
+	asked := c.State
+	c, theirs, err := s.askPartner(ctx, c)
 	cancel()
 	note := ""
 	switch {
 	case err == nil && theirs == store.KeyChanged:
-		c.State = state
 		note = keyChangedNote(d)
+	case err == nil && asked == store.Connected && c.State == store.Outgoing:
+		note = withdrawnNote(d)
 	case err == nil:
-		c.State = state
 	case noticeRefused(err) && c.State == store.Outgoing:
 		s.dropRequest(d)
 		s.log.Info("connection request refused", "admin", admin, "partner", d, "err", err)
@@ -1205,7 +1214,7 @@ func (s *Server) partnersConnect(w http.ResponseWriter, r *http.Request, admin s
 	case addFirst(err):
 		// Sending it again does not help; its admin adding us does.
 		s.log.Info("connection request kept: the partner's admin adds us", "admin", admin, "partner", d)
-		note = addNote(d)
+		note = "Request saved. " + addNote(d)
 	default:
 		s.log.Warn("connect request not delivered; it is sent again", "partner", d, "err", err)
 		what := store.OweConnect
@@ -1243,13 +1252,19 @@ func connectNote(d, state string, err error) string {
 // addNote says that a partner cannot check us from a request, as this
 // server is not at a public address on port 443: its admin adds us.
 func addNote(d string) string {
-	return "Request saved. " + d + " cannot check your organization from a request, as this server is not at a public address on port 443. Ask its admin to add your organization on their Partners page; you are connected then."
+	return d + " cannot check your organization from a request, as this server is not at a public address on port 443. Ask its admin to add your organization on their Partners page; you are connected then."
 }
 
 // keyChangedNote says that a partner knew us by an earlier key: we set up
 // our server again, and its admin must accept the new key.
 func keyChangedNote(d string) string {
 	return "Request sent. " + d + " knew your organization by an earlier key; you are connected once its admin accepts the new one."
+}
+
+// withdrawnNote says that a partner whose request we connected on had taken it
+// back meanwhile, and has ours now.
+func withdrawnNote(d string) string {
+	return d + " had withdrawn its request, so yours was sent to it. You are connected once its admin accepts."
 }
 
 func notReached(d string) string {
@@ -1276,7 +1291,7 @@ func (s *Server) partnersAccept(w http.ResponseWriter, r *http.Request, admin st
 			return
 		}
 		if doc.Key != c.Key {
-			fail(w, http.StatusConflict, d+" changed its key after asking. Decline this request; they can ask again.")
+			fail(w, http.StatusConflict, d+" has a new key since it asked, so this request no longer counts. Ask its admin to press Connect again, or connect to it from here: either takes its place.")
 			return
 		}
 	}
@@ -1407,14 +1422,15 @@ func (s *Server) partnersTrust(w http.ResponseWriter, r *http.Request, admin str
 	// A new key means the partner set up its server again and may not know
 	// us: we ask again. If it asked us, both are connected now (C49).
 	ctx, cancel := context.WithTimeout(r.Context(), tellTry)
-	state, _, err := s.askPartner(ctx, c)
+	c, _, err = s.askPartner(ctx, c)
 	cancel()
 	note := ""
 	switch {
 	case err == nil:
-		c.State = state
 	case noticeRefused(err):
 		note = "New key accepted. " + in.Domain + " did not take the connection. Ask its admin to look at its Partners page."
+	case addFirst(err):
+		note = "New key accepted. " + addNote(in.Domain)
 	default:
 		s.owe(c, store.OweConnect, true)
 		note = "New key accepted. " + connectNote(in.Domain, c.State, err)

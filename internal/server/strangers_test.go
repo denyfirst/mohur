@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -87,7 +88,7 @@ func TestPartnersOnAPrivateNetworkConnectByAddingEachOther(t *testing.T) {
 	alpha, beta, gamma := l.start("alpha.e2e.test"), l.start("beta.e2e.test"), l.start("gamma.e2e.test")
 
 	a := alpha.partners("partners/connect", beta.domain, http.StatusOK)
-	if a.State != store.Outgoing || a.Note != addNote(beta.domain) {
+	if a.State != store.Outgoing || a.Note != "Request saved. "+addNote(beta.domain) {
 		t.Fatalf("alpha adds beta: %+v", a)
 	}
 	// Beta keeps nothing of it, and alpha does not send it again: beta's
@@ -220,7 +221,7 @@ func (s *stall) letGo() {
 // that one hears to try again, while a partner our admin added gets in
 // (S54).
 func TestOnlyAFewStrangersAreLookedUpAtOnce(t *testing.T) {
-	const atOnce = 4 // discover's strangerLookups
+	const atOnce = 16 // discover's strangerLookups
 	l := newLab(t)
 	alpha, beta := l.start("alpha.e2e.test"), l.start("beta.e2e.test")
 	alpha.partners("partners/connect", beta.domain, http.StatusOK)
@@ -273,5 +274,60 @@ func TestOnlyAFewStrangersAreLookedUpAtOnce(t *testing.T) {
 	gamma := l.start("gamma.e2e.test")
 	if got := ask(t, gamma, alpha, nil); got.status != http.StatusOK || stateAt(alpha, gamma.domain) != store.Incoming {
 		t.Fatalf("a stranger once the others ended: %+v", got)
+	}
+}
+
+// F23: a request to connect counts for the address it came from, so one
+// outsider that keeps asking takes no other's lookup. What is put off shows
+// in the journal, once a minute, as no page of ours says it.
+func TestARequestToConnectCountsForWhereItCameFrom(t *testing.T) {
+	const share = 6 // discover's strangerShare
+	l := newLab(t)
+	l.strict = true
+	alpha, gamma := l.start("alpha.e2e.test"), l.start("gamma.e2e.test")
+	from := func(ip string) askAnswer {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, alpha.url("/fed/v1/connect"), bytes.NewReader([]byte("{}")))
+		if err := gamma.srv.signRequest(req, alpha.domain, sha256Sum([]byte("{}"))); err != nil {
+			t.Fatal(err)
+		}
+		client := l.client(nil)
+		tr := client.Transport.(*http.Transport)
+		defer tr.CloseIdleConnections()
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, _ := net.SplitHostPort(addr)
+			l.mu.Lock()
+			to := l.addrs[host]
+			l.mu.Unlock()
+			d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)}}
+			return d.DialContext(ctx, network, to)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return askAnswer{status: resp.StatusCode, conn: resp.Header.Get(hConnection)}
+	}
+	lookedUp := askAnswer{status: http.StatusForbidden, conn: connectionAdd}
+	const line = "connection request put off"
+	for i := range share {
+		if got := from("127.0.0.1"); got != lookedUp {
+			t.Fatalf("request %d: %+v", i+1, got)
+		}
+	}
+	if strings.Contains(alpha.logs.String(), line) {
+		t.Fatal("the journal says a request was put off")
+	}
+	for range 3 {
+		if got := from("127.0.0.1"); got.status != http.StatusServiceUnavailable || got.conn != "" {
+			t.Fatalf("one past its share: %+v", got)
+		}
+	}
+	if got := from("127.0.0.2"); got != lookedUp {
+		t.Fatalf("from another address: %+v", got)
+	}
+	if n := strings.Count(alpha.logs.String(), line); n != 1 {
+		t.Fatalf("the journal says %d times that a request was put off", n)
 	}
 }

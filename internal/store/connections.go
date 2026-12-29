@@ -41,6 +41,12 @@ type Connection struct {
 	// from before, or Outgoing, our request.
 	Paused  string `json:"paused,omitempty"`
 	Checked int64  `json:"checked"`
+	// Taken is when the partner took our request, which it keeps for
+	// IncomingKeep; none while it has not, or in records from before.
+	Taken int64 `json:"taken,omitempty"`
+	// AddUs says that the partner cannot check us from a request, so it
+	// keeps none of ours: its admin has to add us.
+	AddUs bool `json:"addUs,omitempty"`
 	// Version is what the partner's answers or requests showed of its
 	// Mohur: empty when it takes our requests or nothing certain was seen,
 	// VersionOlder or VersionNewer.
@@ -65,6 +71,24 @@ func (c *Connection) become(state string, now int64) {
 		c.Since = now
 	}
 	c.State = state
+	if state != Outgoing {
+		c.Taken, c.AddUs = 0, false
+	}
+}
+
+// Unanswered reports whether c is a request of ours that its partner has not
+// answered for as long as it keeps one, or could not be reached for as long as
+// we try (OwedKeep): nothing waits there any more, and asking again sends a
+// new one.
+func (c Connection) Unanswered(now time.Time) bool {
+	since := c.Taken
+	if since == 0 {
+		since = c.Since
+	}
+	if since == 0 {
+		since = c.Created
+	}
+	return c.State == Outgoing && !c.AddUs && since+int64(IncomingKeep/time.Second) <= now.Unix()
 }
 
 // Allows reports whether the person here with this username may write with
@@ -269,7 +293,9 @@ func (s *Store) Connections() ([]Connection, error) {
 
 // Ask records that our admin asked to connect to a verified organization. If
 // that organization had already asked us with the same key, both sides have
-// now agreed and the connection is made.
+// now agreed and the connection is made. If it asked with another key, it set
+// up its server again since and may not know of that request, so ours replaces
+// it. Asking again once a request went unanswered begins a new one.
 func (s *Store) Ask(o proto.OrgDoc) (Connection, error) {
 	now := s.now().Unix()
 	var c Connection
@@ -283,8 +309,14 @@ func (s *Store) Ask(o proto.OrgDoc) (Connection, error) {
 		case existing.State == Incoming && existing.Key == o.Key:
 			c = existing
 			c.become(Connected, now)
+		case existing.State == Incoming:
+			c = Connection{Domain: o.Domain, Name: o.Name, Server: o.Server, Key: o.Key, State: Outgoing, Created: now, Since: now, People: existing.People}
 		case existing.State == Outgoing:
 			c = existing
+			if c.Key != o.Key || c.Unanswered(s.now()) {
+				c.Since, c.Taken = now, 0
+			}
+			c.AddUs = false
 			c.Name, c.Server, c.Key = o.Name, o.Server, o.Key
 		default:
 			return ErrRefused
@@ -380,6 +412,53 @@ func (s *Store) Accepted(domain string) (Connection, error) {
 	})
 }
 
+// RequestTaken records that the partner took our request c. One sent again
+// while the partner keeps the first does not count anew.
+func (s *Store) RequestTaken(c Connection) error {
+	return s.request(c, func(now *Connection) {
+		if now.Taken == 0 || now.Unanswered(s.now()) {
+			now.Taken = s.now().Unix()
+		}
+		now.AddUs = false
+	})
+}
+
+// RequestNeedsAdd records that the partner cannot check us from our request c,
+// and its admin has to add us.
+func (s *Store) RequestNeedsAdd(c Connection) error {
+	return s.request(c, func(now *Connection) { now.Taken, now.AddUs = 0, true })
+}
+
+// request changes our request while it is still the one c was: to the same
+// partner, with the same key. Nothing of the partner was verified, so when it
+// was checked stays.
+func (s *Store) request(c Connection, f func(*Connection)) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		now, err := get[Connection](tx, bucketConnections, c.Domain)
+		if err != nil {
+			return err
+		}
+		if now.State != Outgoing || now.Created != c.Created || now.Key != c.Key {
+			return ErrStale
+		}
+		f(&now)
+		return put(tx, bucketConnections, c.Domain, now)
+	})
+}
+
+// RequestWithdrawn undoes a connection that Ask made from the partner's
+// request, once the partner answers that it had withdrawn it: our own request
+// waits for its admin instead.
+func (s *Store) RequestWithdrawn(c Connection) (Connection, error) {
+	return s.change(c.Domain, func(now *Connection) error {
+		if now.State != Connected || now.Created != c.Created || now.Key != c.Key {
+			return ErrStale
+		}
+		now.become(Outgoing, s.now().Unix())
+		return nil
+	})
+}
+
 // KeyMismatch pauses a connection, or our request, whose partner now shows
 // another key, until our admin accepts it. A paused one shows the newest.
 func (s *Store) KeyMismatch(o proto.OrgDoc) error {
@@ -438,6 +517,7 @@ func (s *Store) TrustNewKey(domain, key string) (Connection, error) {
 		}
 		c.Key, c.Name, c.Server = c.NewKey, c.NewName, c.NewServer
 		c.NewKey, c.NewName, c.NewServer, c.Paused, c.State, c.Since = "", "", "", "", Outgoing, now
+		c.Taken, c.AddUs = 0, false
 		// Another key is another server: what the old one showed of its
 		// version says nothing of this one.
 		c.Version = ""
@@ -554,6 +634,9 @@ func (s *Store) DisconnectIf(domain string, still func(Connection) bool) (Connec
 type directoryEntry struct {
 	Fetched int64          `json:"fetched"`
 	People  []proto.Person `json:"people"`
+	// Key is the partner's key that every signature in People was checked
+	// with; none in a list from before it was kept.
+	Key string `json:"key,omitempty"`
 	// Gen changes whenever the list is marked old, so a read that began
 	// before puts nothing back.
 	Gen uint64 `json:"gen,omitempty"`
@@ -580,7 +663,7 @@ func (s *Store) SetDirectory(domain, key string, gen uint64, people []proto.Pers
 		if old.Gen != gen {
 			return ErrNotFound
 		}
-		return put(tx, bucketDirectory, domain, directoryEntry{Fetched: s.now().Unix(), People: people, Gen: gen})
+		return put(tx, bucketDirectory, domain, directoryEntry{Fetched: s.now().Unix(), People: people, Key: key, Gen: gen})
 	})
 }
 
@@ -623,6 +706,21 @@ func (s *Store) Directory(domain string) ([]proto.Person, time.Time, error) {
 		return err
 	})
 	return d.People, time.Unix(d.Fetched, 0), err
+}
+
+// CheckedPeople returns a partner's cached people when their signatures were
+// checked with key, so those that still stand need no second check.
+func (s *Store) CheckedPeople(domain, key string) []proto.Person {
+	var d directoryEntry
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		var err error
+		d, err = get[directoryEntry](tx, bucketDirectory, domain)
+		return err
+	})
+	if key == "" || d.Key != key {
+		return nil
+	}
+	return d.People
 }
 
 // DropDirectory forgets a partner's cached people, so they are read again.

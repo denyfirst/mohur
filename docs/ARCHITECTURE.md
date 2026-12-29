@@ -63,28 +63,50 @@ server.
    because too many requests wait is told so, and to ask the admin to answer
    them.
 
+   A request counts only for the key it came with. When the asker sets up its
+   server again before an answer, neither Accept nor Connect here makes a
+   connection from it. The asker's admin asking again replaces it, and so
+   does the admin here pressing Connect, which sends a request the other way
+   with the new key. No one has to decline it, which would refuse that owner
+   for 30 days.
+
    Checking a request means looking up the asker's domain and fetching its
    server's document, which anyone can make this server do. So that lookup
    reaches only a public address on port 443, whatever
-   `--allow-private-partners` says: never a private, shared, reserved or
-   NAT64 address, or another port. At most four run at once and 60 start a
-   minute, all together; past that the asker hears to try again, and its
-   request is sent again later. A partner this side's admin added, asking
+   `--allow-private-partners` says: never a private, shared, reserved or NAT64
+   address, or another port. At most 16 run at once and 120 start a minute,
+   all together. One source, an IPv4 address or an IPv6 /48, has one at a time
+   and starts six a minute, and each ends within ten seconds, so one outsider
+   with a slow server cannot keep everyone else out. Past that the asker hears
+   to try again, its request is sent again later, and the journal says so once
+   a minute. Someone who asks from many sources at once can still take every
+   place; the admin here pressing Connect needs none of them, and connects
+   both once the other side accepts. A partner this side's admin added, asking
    with the key it is known by, is looked up as the admin's own lookups are;
    the key is checked first, so no one else learns whom the admin added. An
    asker elsewhere, such as on a private network, is told so: its request
-   stays, and the other admin adding it connects both.
+   stays, and the other admin adding it connects both. The asker's Partners
+   page says that the other admin has to, after a Connect, after a new key is
+   accepted, and when a request got through only later.
 
    Both sides end up agreeing. The answer to Connect is read: if the partner
-   had asked first, both are connected at once. A request, acceptance,
-   decline or removal that cannot be delivered now is kept and sent again,
-   after 30 seconds and then twice as long each time, at most every ten
-   minutes, for 30 days; the Partners page says when one has not reached the
-   partner yet. A request the partner refuses for good (a decline) is taken
-   away here too. A notice goes only while it still fits this side's state,
-   so a newer step makes an older one moot. A database from an earlier
-   release sends this side's requests and acceptances once more on its first
-   start, so pairs left one-sided by a lost notice agree again.
+   had asked first, both are connected at once. If the partner had taken its
+   request back meanwhile, its server has this side's request instead: the
+   connection begun here becomes that request, and the admin is told that the
+   partner's admin has to accept it. A request, acceptance, decline or removal
+   that cannot be delivered now is kept and sent again, after 30 seconds and
+   then twice as long each time, at most every ten minutes, for 30 days; the
+   Partners page says when one has not reached the partner yet. A request
+   counts as unanswered 30 days after the partner took it, when it is dropped
+   there, or 30 days after it was made if it never got through. The Partners
+   page then says **No answer** and offers **Ask again**, which sends a new
+   one. Cancelling a request that went unanswered, or that the partner could
+   not take, tells the partner once and owes nothing. A request the partner
+   refuses for good (a decline) is taken away here too. A notice goes only
+   while it still fits this side's state, so a newer step makes an older one
+   moot. A database from an earlier release sends this side's requests and
+   acceptances once more on its first start, so pairs left one-sided by a lost
+   notice agree again.
 
    When a connection ends here, the partner's key is kept for a year. A
    partner that never heard the end and writes again is told there is no
@@ -152,28 +174,41 @@ its people changed marks its list as old but keeps it, for when the partner
 cannot be read, and reads it again once; the apps here are woken when that
 read ends, so they find the new list ready. Notices that keep coming read
 the partner and wake the apps at most once every ten seconds. A read that
-was on its way when the list was marked old is not kept, and runs again. The app checks each
-partner's key in its server's answer against the partner's own DNS record, so
-its own server cannot quietly swap one. A key it holds and trusts is not
-looked up again, so whoever answers this computer's DNS, as on a café's
-network, can neither block nor change it. A key it does not hold, for a
+was on its way when the list was marked old is not kept, and runs again.
+
+A partner chooses what is in its list, and every certificate in it is a
+signature to check. So a certificate or signed departure that comes again, the
+same in every field, from the list checked last with the same key is not
+checked again, and one bad device ends the check of its person. A list that
+still took half a second or more to check rests: nothing reads that partner
+again before 20 times as long has passed, at most ten minutes, whoever asks,
+and the list held answers meanwhile. A notice that comes during the rest is
+acted on when it ends. So checking one partner's lists takes at most about a
+twentieth of one processor's time, whatever it sends.
+
+The app checks each partner's key in its server's answer against the partner's
+own DNS record, so its own server cannot quietly swap one. A key it holds and
+trusts is not looked up again, so whoever answers this computer's DNS, as on a
+café's network, can neither block nor change it. A key it does not hold, for a
 partner it never saw or as a new key, is taken only when the partner's DNS
 record, read from this computer, gives the same. Until then a partner never
 seen is not taken, and one with a new key keeps the old one and is held:
 nothing is written to it, its people are left as they were, and the
-conversations there say why. The app looks those partners up at once, waits
-at most five seconds, and looks them up again at every read; a key a late
-answer gave is kept five minutes for the read that comes next. It tells DNS
-that did not answer apart from a record that is missing, more than one, or
-cannot be read, as servers do, and says which when a person joins. It does
-not fetch a partner's signed document itself: it talks only to its own
-server, a partner's server may be on a network it cannot reach, and servers
-check that document over TLS already. So an admin who runs both this
-organization's server and the DNS this computer uses can still give a
-partner never seen a key of their choosing; a later change shows its line in
-every conversation there. The app reads and checks the list while its
-messages go on, and keeps polling for mail and sending while the list cannot
-be read, trying again after 15 seconds.
+conversations there say why. In both cases the list of people shows the
+partner by its name and domain with why its people are not listed: DNS did not
+answer, or the record does not give the key the server has. The app looks
+those partners up at once, waits at most five seconds, and looks them up again
+at every read; a key a late answer gave is kept five minutes for the read that
+comes next. It tells DNS that did not answer apart from a record that is
+missing, more than one, or cannot be read, as servers do, and says which when
+a person joins. It does not fetch a partner's signed document itself: it talks
+only to its own server, a partner's server may be on a network it cannot
+reach, and servers check that document over TLS already. So an admin who runs
+both this organization's server and the DNS this computer uses can still give
+a partner never seen a key of their choosing; a later change shows its line in
+every conversation there. The app reads and checks the list while its messages
+go on, and keeps polling for mail and sending while the list cannot be read,
+trying again after 15 seconds.
 
 A message whose sender the app cannot check now, as their organization's
 key is not confirmed or the list could not be read, is acknowledged, so it

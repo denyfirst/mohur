@@ -32,6 +32,22 @@ func TestALimitCountsAnAddressOrASlash64(t *testing.T) {
 			t.Errorf("%s: %q, want %q", c.remote, got, c.want)
 		}
 	}
+	// A stranger's lookup counts a /48, as only a few places are shared by
+	// everyone (F23).
+	for _, c := range []struct{ remote, want string }{
+		{"203.0.113.5:443", "203.0.113.5"},
+		{"[2001:db8:1:2:3:4:5:6]:443", "2001:db8:1::/48"},
+		{"[2001:db8:1:ffff::9]:1", "2001:db8:1::/48"},
+		{"[2001:db8:2::9]:1", "2001:db8:2::/48"},
+		{"[::ffff:203.0.113.5]:1", "203.0.113.5"},
+		{"not an address", "not an address"},
+	} {
+		r := httptest.NewRequest("POST", "/", nil)
+		r.RemoteAddr = c.remote
+		if got := lookupSource(r); got != c.want {
+			t.Errorf("a lookup from %s: %q, want %q", c.remote, got, c.want)
+		}
+	}
 	s := New(nil, nil, slog.New(slog.DiscardHandler))
 	from := func(remote string) bool {
 		r := httptest.NewRequest("POST", "/", nil)

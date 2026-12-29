@@ -218,11 +218,16 @@ function drawPeople() {
   list.replaceChildren();
   const people = snap.people.filter((p) => !q || p.name.toLowerCase().includes(q) || p.address.includes(q) || p.org.toLowerCase().includes(q));
   // By domain, never by name (S36).
-  const order = groupPeople(people.sort((a, b) => (b.lastAt - a.lastAt) || a.name.localeCompare(b.name)), snap.me.org);
-  for (const { name, domain, items } of order) {
+  const order = groupPeople(people.sort((a, b) => (b.lastAt - a.lastAt) || a.name.localeCompare(b.name)), snap.me.org,
+    (snap.heldPartners || []).filter((h) => !q || h.domain.includes(q) || h.name.toLowerCase().includes(q)));
+  for (const { name, domain, items, held } of order) {
     const own = domain === null;
-    list.append(el('p', { class: 'group', title: own ? 'Your colleagues' : `A partner, verified by its domain, ${domain}` },
-      own ? null : icon('i-verified'), name, own ? null : el('span', { class: 'domain' }, domain), el('span', { class: 'count' }, String(items.length))));
+    list.append(el('p', { class: 'group', title: own ? 'Your colleagues' : held ? `A partner whose key is not confirmed, ${domain}` : `A partner, verified by its domain, ${domain}` },
+      own ? null : icon(held ? 'i-alert' : 'i-verified'), name, own ? null : el('span', { class: 'domain' }, domain), held && !items.length ? null : el('span', { class: 'count' }, String(items.length))));
+    if (held) {
+      list.lastChild.dataset.held = '';
+      list.append(el('p', { class: 'group-note' }, held));
+    }
     for (const p of items) {
       const preview = el('span', { class: 'preview' }, p.lastOut ? el('span', { class: 'you' }, 'You: ') : null, p.last || p.address);
       const b = el('button', { type: 'button', class: 'person', 'aria-current': String(p.address === current) },
@@ -249,7 +254,7 @@ function drawPeople() {
     }
   }
   // A removed app has no one to write to; the bar above says why.
-  if (!people.length && (q || !snap.removed)) {
+  if (!order.length && (q || !snap.removed)) {
     list.append(el('p', { class: 'empty-list' }, q ? 'No one matches.' : "No one to write to yet. Colleagues appear here when they join, and a partner's people once your admin lets you write to them."));
   }
 }

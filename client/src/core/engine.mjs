@@ -936,7 +936,8 @@ export class Engine extends EventEmitter {
 
   // #unconfirmed holds each partner our server lists with a key this app
   // does not take, as the list read last showed: 'down' when DNS did not
-  // answer, 'record' when the partner's DNS record does not give that key.
+  // answer, 'record' when the partner's DNS record does not give that key;
+  // and the name it is listed by.
   #unconfirmed = new Map();
 
   // #notConfirmed says whether a partner is listed with a key this app has
@@ -944,6 +945,25 @@ export class Engine extends EventEmitter {
   #notConfirmed(domain) {
     const o = own(this.vault.data.orgs, domain);
     return this.#unconfirmed.has(domain) || Boolean(o && o.blocked);
+  }
+
+  // #heldPartners is what the window says of each partner whose key is not
+  // confirmed: none of its people is listed, so without a word of it they
+  // are just gone from the list (C63). seen tells one with a new key from
+  // one this app never held a key for. The vault remembers the first; the
+  // others are known once a list is read.
+  #heldPartners() {
+    const { orgs, removed } = this.vault.data;
+    if (removed) return [];
+    const held = new Map();
+    const name = (n, domain) => (typeof n === 'string' && n ? n : domain);
+    for (const [domain, o] of Object.entries(orgs)) {
+      if (o && o.blocked && !o.off) held.set(domain, { domain, name: name(o.name, domain), why: o.unconfirmed === 'down' ? 'down' : 'record', seen: true });
+    }
+    for (const [domain, u] of this.#unconfirmed) {
+      if (!held.has(domain)) held.set(domain, { domain, name: name(u.name, domain), why: u.why, seen: false });
+    }
+    return [...held.values()];
   }
 
   // #off says whether the list read last leaves a partner out. What waited
@@ -1499,9 +1519,9 @@ export class Engine extends EventEmitter {
       // what its people send waits until the key is confirmed, and its people
       // are left as they were.
       const why = r.key || r.why !== 'down' ? 'record' : 'down';
-      this.#unconfirmed.set(o.domain, why);
+      this.#unconfirmed.set(o.domain, { why, name: o.name });
       if (known) d.orgs[o.domain] = { name: o.name, key: known.key, blocked: true, unconfirmed: why };
-      if (was.get(o.domain) !== why) {
+      if (was.get(o.domain)?.why !== why) {
         this.log(`partner ${o.domain}: its ${known ? 'new ' : ''}key is not taken, as ${why === 'down' ? 'DNS did not answer' : 'its DNS record does not give it'}`);
       }
     }
@@ -3388,7 +3408,7 @@ export class Engine extends EventEmitter {
       unknown: d.unknown ? d.unknown.text : '',
       retention: RETENTION_DAYS.includes(d.retention) ? d.retention : 0,
       me: { address: this.me.address, name: this.me.name, org: this.me.orgName, domain: this.me.domain },
-      people, convs,
+      people, convs, heldPartners: this.#heldPartners(),
       // How many older messages the open conversation has than those given;
       // whether there is any conversation at all; and whether this computer
       // keeps no more of what comes, as it holds as much as it can.

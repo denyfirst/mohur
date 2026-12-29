@@ -664,6 +664,13 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 	doc, err := s.lookupAsker(r, f)
 	switch {
 	case errors.Is(err, discover.ErrBusy):
+		// Nothing of it shows on our Partners page, so the journal says it.
+		s.mu.Lock()
+		now := s.limits.take("log|strangers", s.now(), 1, s.log)
+		s.mu.Unlock()
+		if now {
+			s.log.Warn("connection request put off: too many organizations are looked up now; it is sent again", "partner", f.from)
+		}
 		fail(w, http.StatusServiceUnavailable, "Try again later.")
 		return
 	case errors.Is(err, discover.ErrNotPublic):
@@ -730,15 +737,16 @@ func (s *Server) fedConnect(w http.ResponseWriter, r *http.Request) {
 
 // lookupAsker verifies the organization asking to connect from its domain.
 // Anyone can ask, so the lookup is a stranger's: it reaches only a public
-// address on port 443, a few at a time (S10, S54). A partner our admin added
-// asking with the key we know it by is looked up as our admin's own lookups
-// are, as it may be on the same private network. The key is checked first,
-// so no one else learns whom our admin added.
+// address on port 443, a few at a time and one for each source (S10, S54,
+// F23). A partner our admin added asking with the key we know it by is looked
+// up as our admin's own lookups are, as it may be on the same private
+// network. The key is checked first, so no one else learns whom our admin
+// added.
 func (s *Server) lookupAsker(r *http.Request, f fedRequest) (proto.OrgDoc, error) {
 	if c, err := s.st.Connection(f.from); err == nil && c.State != store.Incoming && s.signedBy(r, f, c.Key) {
 		return s.disc.Lookup(r.Context(), f.from)
 	}
-	return s.disc.Stranger(r.Context(), f.from)
+	return s.disc.Stranger(r.Context(), lookupSource(r), f.from)
 }
 
 // signedBy reports whether a request is signed with key, as this version or
