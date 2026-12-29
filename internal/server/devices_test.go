@@ -302,7 +302,7 @@ func TestPartnerDirectoryKeepsOnlyWholePeople(t *testing.T) {
 		person("borrowed", cert("borrowed", 1, priv), cert("five", 6, priv)),
 		person("none"),
 		person("one", cert("one", 3, priv)),
-	})
+	}, nil)
 	if len(got) != 2 || got[0].Address != "five@beta.e2e.test" || len(got[0].Devices) != 5 || got[1].Address != "one@beta.e2e.test" {
 		var kept []string
 		for _, p := range got {

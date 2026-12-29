@@ -127,8 +127,18 @@ func limitSource(r *http.Request) string {
 	return sourceKey(sourceHost(r))
 }
 
+// lookupSource is who a stranger's lookup counts for: the address for IPv4,
+// and the /48 for IPv6, the most one customer is commonly given. It is wider
+// than limitSource, as only a few places are shared by everyone.
+func lookupSource(r *http.Request) string {
+	return networkOf(sourceHost(r), 48)
+}
+
 // sourceKey is limitSource for an address as text.
-func sourceKey(host string) string {
+func sourceKey(host string) string { return networkOf(host, 64) }
+
+// networkOf is the address host for IPv4, and its network of bits for IPv6.
+func networkOf(host string, bits int) string {
 	a, err := netip.ParseAddr(host)
 	if err != nil {
 		return host
@@ -137,7 +147,7 @@ func sourceKey(host string) string {
 	if a.Is4() {
 		return a.String()
 	}
-	p, err := a.Prefix(64)
+	p, err := a.Prefix(bits)
 	if err != nil {
 		return host
 	}

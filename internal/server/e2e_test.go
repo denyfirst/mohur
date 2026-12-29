@@ -949,12 +949,18 @@ func TestStaleRequestIsNotConnectedWithAnotherKey(t *testing.T) {
 	// beta rebuilds before alpha answers: its old request carries an old key.
 	l.start("beta.e2e.test")
 	alpha.adminCall("partners/accept", map[string]any{"domain": "beta.e2e.test"}, nil, 409)
-	alpha.adminCall("partners/connect", map[string]any{"domain": "beta.e2e.test"}, nil, 409)
 	c, _ := alpha.st.Connection("beta.e2e.test")
 	if c.State != store.Incoming || c.Key != proto.B64(beta.key) {
 		t.Fatalf("stale request became %s", c.State)
 	}
-	// Declining clears it; asking again works with the new key.
-	alpha.adminCall("partners/remove", map[string]any{"domain": "beta.e2e.test", "state": store.Incoming}, nil, 200)
+	// Nor does connecting to it make one: ours is a request of its own, with
+	// the new key, and waits for its admin.
 	alpha.adminCall("partners/connect", map[string]any{"domain": "beta.e2e.test"}, &res, 200)
+	c, _ = alpha.st.Connection("beta.e2e.test")
+	if c.State != store.Outgoing || c.Key == proto.B64(beta.key) {
+		t.Fatalf("after Connect the stale request became %s", c.State)
+	}
+	if s := fedRaw(t, beta, alpha, "GET", "/fed/v1/directory", nil, nil); s != 403 {
+		t.Fatalf("the earlier key reads alpha: %d", s)
+	}
 }

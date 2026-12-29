@@ -104,6 +104,8 @@ button.secondary:hover:not(:disabled) { background: var(--side); }
 .people { flex: 1; overflow-y: auto; padding: 4px 8px 12px; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--faint) 40%, transparent) transparent; }
 .group { display: flex; gap: 6px; align-items: center; margin: 16px 12px 6px; font-size: 11.5px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); }
 .group .i { width: 14px; height: 14px; stroke-width: 1.9; color: var(--good); }
+.group[data-held] .i { color: var(--warn); }
+.group-note { margin: 0 12px 10px; font-size: 13px; line-height: 1.45; color: var(--soft); overflow-wrap: anywhere; }
 .group .count { margin-left: auto; font-weight: 600; letter-spacing: 0; }
 .group .domain { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; letter-spacing: 0.02em; text-transform: none; }
 .person { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 12px; align-items: center; width: 100%; min-height: 64px; margin: 1px 0; padding: 10px 12px; color: var(--ink); text-align: left; background: none; border: 1px solid transparent; border-radius: 14px; font-weight: 400; }

@@ -136,7 +136,10 @@ func TestAPartnersPeopleAreReadOnlyUpToTheirLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := func() bool { return alpha.srv.fetchPartner(conn, alpha.st.DirectoryGen(beta.domain)) }
+	read := func() bool {
+		ok, _ := alpha.srv.fetchPartner(conn, alpha.st.DirectoryGen(beta.domain))
+		return ok
+	}
 	people := func() []string {
 		list, _, err := alpha.st.Directory(beta.domain)
 		if err != nil {

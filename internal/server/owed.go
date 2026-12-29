@@ -28,26 +28,67 @@ func noticeRefused(err error) bool {
 
 // askPartner sends our request to connect and reads the answer: a partner
 // that had asked us too answers connected, and so are we then. It returns
-// our state and the partner's: key-changed when it knew us by another key
-// and waits for its admin to accept ours.
-func (s *Server) askPartner(ctx context.Context, c store.Connection) (ours, theirs string, err error) {
+// the connection as it stands after, and the partner's state: key-changed
+// when it knew us by another key and waits for its admin to accept ours.
+func (s *Server) askPartner(ctx context.Context, c store.Connection) (now store.Connection, theirs string, err error) {
 	var ans struct {
 		State string `json:"state"`
 	}
-	if err := s.fedCall(ctx, c, "POST", "/fed/v1/connect", struct{}{}, &ans); err != nil {
-		return "", "", err
+	err = s.fedCall(ctx, c, "POST", "/fed/v1/connect", struct{}{}, &ans)
+	if addFirst(err) {
+		if c.State == store.Connected {
+			c = s.withdrawn(c)
+		}
+		if err := s.st.RequestNeedsAdd(c); err != nil {
+			s.log.Warn("request not marked", "partner", c.Domain, "err", err)
+		}
+		return c, "", err
 	}
-	if ans.State != store.Connected {
-		return c.State, ans.State, nil
-	}
-	now, err := s.st.Accepted(c.Domain)
 	if err != nil {
-		return c.State, ans.State, nil
+		return c, "", err
 	}
-	s.retryDone(c.Domain)
+	switch ans.State {
+	case store.Connected:
+		now, err := s.st.Accepted(c.Domain)
+		if err != nil {
+			return c, ans.State, nil
+		}
+		s.retryDone(c.Domain)
+		s.changed()
+		s.log.Info("connection made: the partner had asked too", "partner", c.Domain)
+		return now, ans.State, nil
+	case store.Incoming, store.KeyChanged:
+		if c.State == store.Connected {
+			if c = s.withdrawn(c); c.State == store.Connected {
+				return c, ans.State, nil
+			}
+			// An acceptance of the partner's that came while we stood
+			// connected changed nothing here. Asked once more, a partner
+			// that accepted meanwhile answers connected.
+			again, state, err := s.askPartner(ctx, c)
+			if err != nil {
+				s.owe(c, store.OweConnect, true)
+				return c, ans.State, nil
+			}
+			return again, state, nil
+		}
+		if err := s.st.RequestTaken(c); err != nil {
+			s.log.Warn("request not marked", "partner", c.Domain, "err", err)
+		}
+	}
+	return c, ans.State, nil
+}
+
+// withdrawn follows a partner that had withdrawn the request on which we
+// stand connected (store.Ask), and returns the connection as it is then.
+func (s *Server) withdrawn(c store.Connection) store.Connection {
+	now, err := s.st.RequestWithdrawn(c)
+	if err != nil {
+		return c
+	}
 	s.changed()
-	s.log.Info("connection made: the partner had asked too", "partner", c.Domain)
-	return now.State, ans.State, nil
+	s.log.Info("the partner had withdrawn its request: ours waits for its admin", "partner", c.Domain)
+	return now
 }
 
 // sendNotice sends a partner the notice what about connection c.
@@ -67,12 +108,19 @@ func (s *Server) sendNotice(ctx context.Context, c store.Connection, what string
 // reports whether it arrived, or the partner has no connection with us to
 // tell. Otherwise it is owed and sent again. A Mohur takes both from any
 // partner it knows, so none is refused for good.
+//
+// The end of a request the partner no longer has, as it went unanswered for
+// as long as it is kept or was never kept, is sent this once: it would refuse
+// that as it refuses anyone it does not know, however often it came.
 func (s *Server) tell(ctx context.Context, c store.Connection, what string) bool {
 	ctx, cancel := context.WithTimeout(ctx, tellTry)
 	err := s.sendNotice(ctx, c, what)
 	cancel()
 	if err == nil || endedThere(err) {
 		// Arrived, or the partner has no connection left to tell.
+		return true
+	}
+	if what == store.OweDisconnect && c.State == store.Outgoing && (c.AddUs || c.Unanswered(s.now())) {
 		return true
 	}
 	s.log.Warn("notice not delivered; it is sent again", "partner", c.Domain, "notice", what, "err", err)

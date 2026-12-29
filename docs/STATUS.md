@@ -23,7 +23,11 @@
   four seconds and stops no mail. A partner's notice that its people
   changed keeps its list until it is read again, reads it once before the
   apps are woken, and notices that keep coming do so at most every ten
-  seconds; a list read before the notice is not kept.
+  seconds; a list read before the notice is not kept. What a list repeats is
+  not checked again, and one that takes long to check rests before the
+  partner is read again.
+  The Partners page says when a request went unanswered for 30 days, with
+  **Ask again**, and when the partner's admin has to add this organization.
   Mail for a partner that cannot be reached waits on the sender's server and
   is tried again less and less often, each conversation in the order it was
   written; a file the partner has no room for holds up only its own
@@ -125,7 +129,8 @@
   sides agree, and a partner that never heard its connection end, which is
   told so on every path while no one else is. Key changes are tested: a
   rebuilt partner that asks again, paused at once and connected once its
-  key is accepted; one that never asked, asked again; an earlier key that
+  key is accepted; one that never asked, asked again; a request from before
+  the change, replaced by either side connecting again; an earlier key that
   comes back; a key that changes again; our request paused; a check at
   start; and an older server's request, kept and shown, which no other key
   or replay can make. What a partner's answers show of its version is
@@ -134,6 +139,21 @@
   version's requests says this server must update; the mark survives a
   restart and answers that show nothing, and goes once the partner signs as
   this version does; and the Partners page says since when mail waits.
+  Our own requests are tested to their end: one the partner dropped after 30
+  days, or that never got through, says so and is a new one when asked again;
+  cancelling it owes nothing, while one the partner may have is told of until
+  it hears; one the partner cannot check says its admin has to add us, after a
+  new key too; and Connect on a request taken back meanwhile connects no one
+  until the partner accepts, also when its acceptance overtakes the answer.
+  Strangers' lookups are tested: one source holds one place and starts its
+  share of a minute, however many it asks for, while another's go on; what is
+  put off counts toward nothing; and a lookup of a server or a DNS server that
+  never answers ends by itself.
+  A partner's list is tested: a certificate or departure kept from the last
+  list is not checked again, and one that differs in any field, or came under
+  another key, is; one bad device ends the check of its person; and a partner
+  whose lists rest is read only so often whoever asks, loses no notice, is
+  not said to be away, and holds up no stop.
   A partner's clock is tested: how far off it is, read only from Mohur's
   own answers with a time; a request too far out told why on every way in;
   the app told why its message waits; and the page showing it until the
@@ -407,7 +427,9 @@
   messages go on; a partner never seen is taken only when its DNS record
   gives the key our server lists, also when the server made that key itself,
   and a new key only then, the old one held meanwhile with nothing sent and
-  the conversations saying why; a message from such a partner, or one that
+  the conversations and the list of people saying why, which tells DNS that
+  did not answer from a record that gives another key and a new key from a
+  first one; a message from such a partner, or one that
   comes while the list cannot be read, waits in the vault, acknowledged, and
   opens in the order it came once the key is confirmed, with later ones from
   the same sender behind it; what still does not check out then is dropped

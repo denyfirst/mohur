@@ -309,6 +309,65 @@ test('the people of a partner held are left as they were', { timeout: 10000 }, a
   assert.deepEqual(e.vault.data.pins, pins);
 });
 
+// C63: the people of a partner whose key is not confirmed are not listed, and
+// only the log said so.
+test('the window is told which partners are held and why, until their key is confirmed or they are left out', { timeout: 10000 }, async (t) => {
+  shorter(t, 100);
+  const [beta, gamma] = partners;
+  const kamran = 'kamran@beta.example';
+  const people = [{ address: kamran, name: 'Kamran', devices: [cert(beta, kamran, 1, 'Kamran')] }];
+  let list = contacts([beta], people);
+  let records = {};
+  const { e } = app({
+    answers: { '/api/v1/contacts': () => list },
+    dns: async (domain) => { if (records[domain]) return records[domain]; throw Object.assign(new Error('queryTxt ETIMEOUT'), { code: 'ETIMEOUT' }); },
+  });
+  const held = () => e.snapshot().heldPartners;
+  const listed = () => e.snapshot().people.map((p) => p.address);
+  assert.deepEqual(held(), []);
+  // One never seen, while DNS does not answer, then while its record gives
+  // another key: no trace of it is kept.
+  await e.syncContacts();
+  assert.deepEqual([held(), listed()], [[{ domain: 'beta.example', name: 'beta.example', why: 'down', seen: false }], []]);
+  records = { 'beta.example': txtOf({ ...beta, key: org('beta.example').key }) };
+  await e.syncContacts();
+  assert.deepEqual(held(), [{ domain: 'beta.example', name: 'beta.example', why: 'record', seen: false }]);
+  assert.deepEqual(e.vault.data.orgs, {});
+  records = { 'beta.example': txtOf(beta) };
+  await e.syncContacts();
+  assert.deepEqual([held(), listed()], [[], [kamran]]);
+
+  // Then it has a new key.
+  const again = org('beta.example');
+  list = contacts([again, gamma], [{ address: kamran, name: 'Kamran', devices: [cert(again, kamran, 2, 'Kamran')] }]);
+  list.orgs.find((o) => o.domain === 'beta.example').name = 'Beta LLC';
+  await e.syncContacts();
+  const both = [{ domain: 'beta.example', name: 'Beta LLC', why: 'record', seen: true }, { domain: 'gamma.example', name: 'gamma.example', why: 'down', seen: false }];
+  assert.deepEqual([held(), listed()], [both, []]);
+  records = {};
+  await e.syncContacts();
+  assert.deepEqual(held().map((h) => h.why), ['down', 'down']);
+  // Opened again without a connection, the app still says so of the one it
+  // trusted; the other is known once a list is read.
+  const reopened = app({ answers: { '/api/v1/contacts': () => list }, dns: async () => [] }).e;
+  reopened.vault.data.orgs = structuredClone(e.vault.data.orgs);
+  assert.deepEqual(reopened.snapshot().heldPartners, [{ ...both[0], why: 'down' }]);
+
+  // A name that is none is shown as the domain.
+  const named = list;
+  list = { ...list, orgs: list.orgs.map((o) => ({ ...o, name: o.domain === 'gamma.example' ? 7 : undefined })) };
+  await e.syncContacts();
+  assert.deepEqual(held().map((h) => h.name), ['beta.example', 'gamma.example']);
+  list = named;
+  // A partner the list leaves out is not connected, which is another thing.
+  list = contacts([gamma]);
+  await e.syncContacts();
+  assert.deepEqual(held().map((h) => h.domain), ['gamma.example']);
+  // A removed app has no list to say it of.
+  e.vault.data.removed = { text: 'Removed.' };
+  assert.deepEqual(held(), []);
+});
+
 // S42: messages from a partner whose key is not confirmed wait in the vault;
 // what waits is bounded, and each dropped says so in its conversation.
 test('what waits to be checked is bounded: 500 messages, 4 MiB, 30 days', { timeout: 30000 }, async (t) => {
