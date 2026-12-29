@@ -85,7 +85,11 @@ export async function openBrowser() {
   const listeners = new Map();
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
-    if (m.method) { listeners.get(m.sessionId)?.(m.method, m.params); return; }
+    if (m.method) {
+      const told = listeners.get(m.sessionId); // none for a page that was closed
+      if (typeof told === 'function') told(m.method, m.params);
+      return;
+    }
     const w = waiting.get(m.id);
     if (!w) return;
     waiting.delete(m.id);
