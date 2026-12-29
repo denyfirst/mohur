@@ -1,6 +1,6 @@
 # Mohur privacy
 
-Last changed 28 December 2026.
+Last changed 29 December 2026.
 
 Mohur lets people at organizations that each run their own server write to each other, end to end encrypted. It is two programs: the Mohur app for Windows, and the Mohur server, `mohurd`, which each organization runs for itself. denyfirst writes both and publishes them as free software under the AGPL-3.0. denyfirst runs no Mohur server for you.
 
@@ -82,11 +82,11 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 
 ## What your organization's server keeps
 
-- About you: your user name and display name, which your admin gives you, and for each of your devices: its number and name, when it was added and from which of your devices, the version of the Mohur app on it, the day it last signed in (the date in UTC, not the time), its public keys and its certificate. For each device removed from your account, up to the newest 100: its number, its public sign-in key and when it was removed, so that it can be told; and, when another of your devices removed it, which one, and both names until you leave.
+- About you: your user name and display name, which your admin gives you, and for each of your devices: its number and name, when it was added and from which of your devices, the version of the Mohur app on it, the day it last signed in (the date in UTC, not the time), its public keys and its certificate. For each device removed from your account, up to the newest 100: its number, its public sign-in key and when it was removed, so that it can be told; and, when another of your devices removed it, which one, and both names until you leave. The times at which you last added computers with a code, up to ten, so that no one at a computer you left unlocked can add many.
 - Until your invite would end: whom it is for, which of your devices joined with it, and the invite itself only as a hash. For a computer that asks to be added to your account: its name and public keys, until it first signs in, or for at most twenty minutes if you do not add it.
 - Encrypted messages and files that wait for you, or that you sent and that wait for someone else, with their sender, recipient, time and size, and for a message the device on each side.
 - The reports you send, and those others here send about you, until 90 days after your admin handled them, also when you have left by then.
-- About the admin: their user name, when they were added, their password only as a salted hash, their authenticator secret, their unused recovery codes only as hashes, how many wrong codes were just entered, and whether they chose light or dark.
+- About the admin: their user name, when they were added, their password only as a salted hash, their authenticator secret, their unused recovery codes only as hashes, how many wrong codes were just entered, and whether they chose light or dark. The browser they sign in with keeps two cookies of that server: one for the open session, and one for 180 days that marks it as a browser they signed in from, so that the wrong tries of others do not keep them out.
 - The partners your admin connected, and those of their people you may write to.
 - How long your organization's apps keep messages, and whether a removed person's app deletes them, as your admin chose.
 - A log of events, such as a device joining, a person being removed or a report arriving, with user names. It holds no message content and not who writes with whom. It holds the IP address of someone who connects in two cases only: where an admin sets up the server, signs in or changes their own sign-in, or someone tries to, and where the server turns connections away because one network, or all together, hold too many. Your organization decides how long the log is kept.
@@ -105,7 +105,7 @@ Your admin can remove one of your devices, or all of them with a new invite, so 
 
 ## What a partner's server receives
 
-Only if your admin lets you write with that partner: your address, your display name, your devices' public keys and certificates, which say when each device was added, and the encrypted messages and files you send to their people, with sender, recipient, time and size, and for a message the device on each side. If you leave, those partners receive a note, signed by your organization, with your address, display name and the day you left; their people's apps show it in their conversations with you for 90 days. A partner never hears of your reports, whom you block, which version of the app you use or when your devices last signed in. What a partner's server keeps is up to that organization.
+Only if your admin lets you write with that partner: your address, your display name, your devices' public keys and certificates, which say when each device was added, and the encrypted messages and files you send to their people, with sender, recipient, time and size, and for a message the device on each side. If you leave, those partners receive a note, signed by your organization, with your address, display name and the day you left; for 90 days they tell it to their people's apps, and an app that was told shows it in its conversation with you from then on. A partner never hears of your reports, whom you block, which version of the app you use or when your devices last signed in. What a partner's server keeps is up to that organization.
 
 ## Microsoft Store
 

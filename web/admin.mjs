@@ -631,7 +631,7 @@ function drawServer(u) {
 // known here tells it from the newest (S26).
 function olderList(u) {
   const known = u.latest === u.running ? `this server runs ${u.running}` : `${u.latest} is out`;
-  return `GitHub named ${u.older} as the latest release, but ${known}. Releases are never taken back, so someone may be keeping updates from this server.${u.newer ? ` If a later check says the same, install ${u.latest} with the install lines, which name the release.` : ''}`;
+  return `GitHub named ${u.older} as the latest release, but ${known}. Releases are never taken back, so someone may be keeping updates from this server.${u.newer ? ` If a later check says the same, upgrade by hand: on the server, run the install lines with V=${u.latest}, all but the last, then sudo sh install.sh --binary="mohurd_\${V}_linux_\${A}"` : ''}`;
 }
 
 const DAY = 24 * 3600 * 1000;
@@ -1422,8 +1422,13 @@ function domain() {
 
 // confirmAction asks before a change, saying what it does; items, when
 // given, list what follows from it. The button is red unless the change is
-// calm: one that takes nothing away.
+// calm: one that takes nothing away. A question that comes while another is open
+// is answered no, so the one on the page stays what the admin reads, and its
+// answer goes to nothing else (F27).
+let questionOpen = false;
 function confirmAction(title, text, yes, items = [], kind = 'danger') {
+  if (questionOpen) return Promise.resolve(false);
+  questionOpen = true;
   const d = $('confirm-dialog');
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = text;
@@ -1432,7 +1437,10 @@ function confirmAction(title, text, yes, items = [], kind = 'danger') {
   $('confirm-yes').textContent = yes;
   $('confirm-yes').className = kind;
   return new Promise((resolve) => {
-    d.onclose = () => resolve(d.returnValue === 'yes');
+    d.onclose = () => {
+      questionOpen = false;
+      resolve(d.returnValue === 'yes');
+    };
     d.returnValue = '';
     $('confirm-yes').value = 'yes';
     showDialog(d);
@@ -1583,7 +1591,6 @@ function wire() {
       signinStep(1);
       notice($('signin'), '');
       history.replaceState(null, '', wanted);
-      wanted = '/';
       await load();
     } catch (e) {
       notice($('signin'), e.message, 'bad');

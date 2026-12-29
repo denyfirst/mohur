@@ -24,7 +24,7 @@ func TestThePrivacyPageGivesTheNumbersThatHold(t *testing.T) {
 	// A number the page writes as a word; one that is not here has none on the
 	// page either.
 	word := func(n int) string {
-		w, ok := map[int]string{7: "seven", 11: "eleven", 20: "twenty"}[n]
+		w, ok := map[int]string{7: "seven", 10: "ten", 11: "eleven", 20: "twenty"}[n]
 		if !ok {
 			t.Errorf("the privacy page has no word for %d", n)
 		}
@@ -37,7 +37,9 @@ func TestThePrivacyPageGivesTheNumbersThatHold(t *testing.T) {
 		fmt.Sprintf("stays encrypted on your organization's server for %d days", days(proto.QueueLifetime)),
 		fmt.Sprintf("until %d days after your admin handled them", days(store.ReportKeep)),
 		fmt.Sprintf("up to the newest %d:", store.MaxRemoved),
-		fmt.Sprintf("in their conversations with you for %d days", days(LeftShown)),
+		fmt.Sprintf("for %d days they tell it to their people's apps", days(LeftShown)),
+		"at which you last added computers with a code, up to " + word(store.AddsPerDay) + ",",
+		fmt.Sprintf("and one for %d days that marks it as a browser", days(store.KnownLifetime)),
 		fmt.Sprintf("hides the rest and deletes that %d days later", heldDays),
 		"of which it keeps the newest " + word(backups.Keep) + ".",
 		"for up to " + word(days(backups.Keep*backups.Every)) + " days, also while no new copy can be made",

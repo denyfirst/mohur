@@ -365,8 +365,9 @@ func TestAccountCallsRefuseWhatIsNotThePage(t *testing.T) {
 	}
 }
 
-// The Account page's changes are limited by source, and a confirm's wrong
-// passwords count with the sign-in page's.
+// The Account page's changes are limited by source. Confirms are limited by
+// session, so the wrong sign-ins of others at the admin's address do not keep
+// the admin from one (S17).
 func TestAccountCallsAreLimitedBySource(t *testing.T) {
 	alpha, clock := accountLab(t)
 	var f failAnswer
@@ -384,10 +385,75 @@ func TestAccountCallsAreLimitedBySource(t *testing.T) {
 	for range 20 {
 		away.adminCall("signin", map[string]any{"username": "admin", "password": "not the admin password at all", "code": "123456"}, nil, 401)
 	}
-	alpha.adminCall("account/confirm", map[string]any{"password": adminPassword, "code": nextCode(alpha, clock)}, &f, 403)
-	if f.Error != "Refused. Wait a minute and try again." {
-		t.Fatalf("a confirm after 20 sign-ins in a minute: %q", f.Error)
-	}
-	clock.Add(time.Minute)
+	away.adminCall("signin", map[string]any{"username": "admin", "password": adminPassword, "code": nextCode(alpha, clock)}, nil, 403)
 	alpha.adminCall("account/confirm", map[string]any{"password": adminPassword, "code": nextCode(alpha, clock)}, nil, 200)
+
+	clock.Add(time.Minute)
+	other := alpha.browser()
+	other.signIn(nextCode(alpha, clock))
+	clock.Add(time.Minute)
+	// Ones the server could not save are no wrong tries, but count here.
+	alpha.st.SetDiskFull(true)
+	code := nextCode(alpha, clock)
+	for range 20 {
+		alpha.adminCall("account/confirm", map[string]any{"password": adminPassword, "code": code}, &f, 503)
+	}
+	alpha.adminCall("account/confirm", map[string]any{"password": adminPassword, "code": code}, &f, 403)
+	if f.Error != tooMany {
+		t.Fatalf("the 21st confirm in a minute: %q", f.Error)
+	}
+	alpha.st.SetDiskFull(false)
+	other.adminCall("account/confirm", map[string]any{"password": adminPassword, "code": code}, nil, 200)
+	alpha.adminCall("state", nil, nil, 200)
+}
+
+// A disk with no room is no wrong password: the admin hears that the server
+// could not save the sign-in, the log says why, and no confirm counts as a
+// wrong one. What is wrong is still refused for what it is, and the same
+// code signs in once there is room (F10).
+func TestAFullDiskIsNoWrongPassword(t *testing.T) {
+	alpha, clock := accountLab(t)
+	away := alpha.browser()
+	signIn := func(password, code string, want int) string {
+		t.Helper()
+		var f failAnswer
+		away.adminCall("signin", map[string]any{"username": "admin", "password": password, "code": code}, &f, want)
+		return f.Error
+	}
+	confirm := func(password, code string, want int) string {
+		t.Helper()
+		var f failAnswer
+		alpha.adminCall("account/confirm", map[string]any{"password": password, "code": code}, &f, want)
+		return f.Error
+	}
+	alpha.st.SetDiskFull(true)
+	code := nextCode(alpha, clock)
+	for range confirmMisses + 1 {
+		if got := signIn(adminPassword, code, 503); got != notChecked {
+			t.Fatalf("a sign-in: %q", got)
+		}
+		if got := confirm(adminPassword, code, 503); got != notChecked {
+			t.Fatalf("a confirm: %q", got)
+		}
+	}
+	if got := signIn("not the admin password at all", code, 401); got != notAccepted {
+		t.Fatalf("a wrong password on a full disk: %q", got)
+	}
+	if got := confirm("not the admin password at all", code, 403); got != "That password is not right." {
+		t.Fatalf("a wrong password in a confirm on a full disk: %q", got)
+	}
+	logs := alpha.logs.String()
+	for msg, n := range map[string]int{`msg="admin sign-in could not be checked" admin=admin from=127.0.0.1 err=`: confirmMisses + 1,
+		`msg="admin confirm could not be checked" admin=admin from=127.0.0.1 err=`: confirmMisses + 1,
+		`msg="admin sign-in refused"`: 1, `msg="admin confirm refused"`: 1} {
+		if got := strings.Count(logs, msg); got != n {
+			t.Errorf("%d of %s in the log, want %d", got, msg, n)
+		}
+	}
+	if strings.Contains(logs, adminPassword) || strings.Contains(logs, code) {
+		t.Error("the log keeps what was typed")
+	}
+	alpha.st.SetDiskFull(false)
+	confirm(adminPassword, code, 200)
+	signIn(adminPassword, nextCode(alpha, clock), 200)
 }

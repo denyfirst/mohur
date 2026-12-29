@@ -86,25 +86,34 @@ func PasswordOK(p string) bool {
 	return utf8.ValidString(p) && len(p) <= 1024 && utf8.RuneCountInString(p) >= MinPassword
 }
 
-// hashSlots is how many password checks run at once. Each takes 64 MiB, and
-// sign-ins from anywhere must not take the server's memory (C172).
-const hashSlots = 2
+// Two password checks run at once, as each takes 64 MiB, and sign-ins from
+// anywhere must not take the server's memory (C172). One place is for
+// whoever asks. The other is kept for those who already proved something,
+// such as a reset code or a browser the admin signed in from before, so that
+// tries from many addresses cannot keep the admin out (F11).
 
 // hashWait is the longest a password check waits for a slot.
 const hashWait = 10 * time.Second
 
-// passwordKey is the key a password is kept as, made in a hashing slot.
-// Argon2id: 64 MiB, three passes, four lanes, 128-bit salt, 256-bit output,
-// the parameters Keybash uses.
-func (s *Store) passwordKey(ctx context.Context, password string, salt []byte) ([]byte, error) {
+// passwordKey is the key a password is kept as, made in a hashing slot;
+// proved opens the one kept for those who proved something. Argon2id: 64 MiB,
+// three passes, four lanes, 128-bit salt, 256-bit output, the parameters
+// Keybash uses.
+func (s *Store) passwordKey(ctx context.Context, password string, salt []byte, proved bool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, hashWait)
 	defer cancel()
+	kept := s.hashingKept
+	if !proved {
+		kept = nil // never ready
+	}
 	select {
 	case s.hashing <- struct{}{}:
+		defer func() { <-s.hashing }()
+	case kept <- struct{}{}:
+		defer func() { <-kept }()
 	case <-ctx.Done():
 		return nil, ErrBusy
 	}
-	defer func() { <-s.hashing }()
 	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 4, 32), nil
 }
 
@@ -271,7 +280,7 @@ func (s *Store) FinishSetup(in Setup) ([]string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	sum, err := s.passwordKey(context.Background(), in.Password, salt)
+	sum, err := s.passwordKey(context.Background(), in.Password, salt, true)
 	if err != nil {
 		return nil, err
 	}
@@ -395,8 +404,19 @@ type SignedIn struct {
 // to the right password says more than ErrRefused: ErrWrongCode,
 // ErrCodeUsed, *CodeWaitError or *ClockOffError.
 func (s *Store) SignIn(ctx context.Context, username, password, code string) (SignedIn, error) {
+	return s.signIn(ctx, username, password, code, false)
+}
+
+// SignInKnown is SignIn for someone who is signed in already, or in a browser
+// the admin signed in from before (BrowserName). It takes the same password
+// and code, and waits behind nobody else's tries.
+func (s *Store) SignInKnown(ctx context.Context, username, password, code string) (SignedIn, error) {
+	return s.signIn(ctx, username, password, code, true)
+}
+
+func (s *Store) signIn(ctx context.Context, username, password, code string, known bool) (SignedIn, error) {
 	var a Admin
-	mustReset, known := false, false
+	mustReset, found := false, false
 	err := s.db.View(func(tx *bolt.Tx) error {
 		// After a restore, no credential is checked until a reset, whatever
 		// the name: the copy's may be ones replaced or spent since.
@@ -408,25 +428,25 @@ func (s *Store) SignIn(ctx context.Context, username, password, code string) (Si
 			mustReset = mustReset || x.MustReset
 		}
 		a, err = get[Admin](tx, bucketAdmins, username)
-		known = err == nil
+		found = err == nil
 		return nil
 	})
 	if err != nil {
 		return SignedIn{}, err
 	}
 	salt := a.Salt
-	if mustReset || !known {
+	if mustReset || !found {
 		// The same work as a real check, so the time taken tells no names.
 		salt = make([]byte, 16)
 	}
-	sum, err := s.passwordKey(ctx, password, salt)
+	sum, err := s.passwordKey(ctx, password, salt, known)
 	if err != nil {
 		return SignedIn{}, err
 	}
 	if mustReset {
 		return SignedIn{}, ErrMustReset
 	}
-	if !known || subtle.ConstantTimeCompare(sum, a.Sum) != 1 {
+	if !found || subtle.ConstantTimeCompare(sum, a.Sum) != 1 {
 		return SignedIn{}, ErrRefused
 	}
 

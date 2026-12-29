@@ -189,17 +189,15 @@ func TestNoAccountChangeBeforeAResetAfterARestore(t *testing.T) {
 func TestANewPasswordWaitsForAHashingSlot(t *testing.T) {
 	now := time.Now()
 	s, _, _ := adminWithSeed(t, &now)
-	for range cap(s.hashing) {
-		s.hashing <- struct{}{}
-	}
+	s.hashing <- struct{}{}
+	s.hashingKept <- struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := s.SetPassword(ctx, "admin", newPassword); !errors.Is(err, ErrBusy) {
 		t.Fatalf("with every slot taken: %v", err)
 	}
-	for range cap(s.hashing) {
-		<-s.hashing
-	}
+	<-s.hashing
+	<-s.hashingKept
 	if err := s.SetPassword(context.Background(), "admin", newPassword); err != nil {
 		t.Fatal(err)
 	}

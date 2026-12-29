@@ -458,8 +458,31 @@ func TestALinkCodeRunsOutOrIsCancelled(t *testing.T) {
 	}
 }
 
+// An invite has tries of its own, so nobody at the same address keeps the one
+// it was made for from joining (S17).
+func TestAnInviteHasTriesOfItsOwn(t *testing.T) {
+	l := newLab(t)
+	alpha := l.start("alpha.e2e.test")
+	clock := &testClock{t: time.Now()}
+	alpha.srv.SetClock(clock.Now)
+	alpha.st.SetClock(clock.Now)
+	invite := alpha.invite("aylin", "Aylin")
+	for range 10 {
+		alpha.join("alpha.e2e.test/"+store.RandomCode(15), 403)
+	}
+	alpha.join("alpha.e2e.test/"+store.RandomCode(15), 400)
+	alpha.join(invite, 200)
+	// Used, it is still known, and has nine more.
+	for range 9 {
+		alpha.join(invite, 403)
+	}
+	alpha.join(invite, 400)
+}
+
 // Making codes, spending them and reading what became of them are each
-// limited, so no one can try codes or make the server hold many.
+// limited, so no one can try codes or make the server hold many. A code this
+// server made has tries of its own, so nobody at the same address keeps a new
+// computer from being added (S17).
 func TestLinkCodesAreLimited(t *testing.T) {
 	l := newLab(t)
 	alpha := l.start("alpha.e2e.test")
@@ -481,17 +504,84 @@ func TestLinkCodesAreLimited(t *testing.T) {
 	for range 10 {
 		pc.ask("alpha.e2e.test/"+store.RandomCode(15), 403)
 	}
+	wrong := "alpha.e2e.test/" + store.RandomCode(15)
+	pc.ask(wrong, 400)
+	for range 10 {
+		pc.ask(code, 200)
+	}
 	pc.ask(code, 400)
 	for range 60 {
-		pc.result("alpha.e2e.test/"+store.RandomCode(15), 403)
+		pc.result(wrong, 403)
+	}
+	pc.result(wrong, 400)
+	for range 60 {
+		if state, _ := pc.result(code, 200); state != "waiting" {
+			t.Fatalf("the code's own computer hears %q", state)
+		}
 	}
 	pc.result(code, 400)
 	clock.Add(time.Minute)
 	aylin.signIn(200)
 	pc.ask(code, 200)
+	pc.ask(wrong, 403)
 	if state, _ := pc.result(code, 200); state != "waiting" {
 		t.Fatalf("after a minute: %q", state)
 	}
+}
+
+// Someone who cannot add another computer hears so before a code is made, and
+// why: they used every number, or added as many as one can in a day (F31, F32).
+func TestNoCodeForSomeoneWhoCanAddNone(t *testing.T) {
+	l := newLab(t)
+	alpha := l.start("alpha.e2e.test")
+	clock := &testClock{t: time.Now()}
+	alpha.srv.SetClock(clock.Now)
+	alpha.st.SetClock(clock.Now)
+	aylin := alpha.join(alpha.invite("aylin", "Aylin"), 200)
+	add := func(after time.Duration) {
+		t.Helper()
+		clock.Add(after)
+		aylin.signIn(200)
+		aylin.remove(aylin.addDevice().id, 200)
+	}
+	refused := func(path string, in map[string]any, words string) {
+		t.Helper()
+		if status, why := aylin.raw("POST", path, in); status != 409 || !strings.Contains(why, words) {
+			t.Fatalf("%s: %d %q", path, status, why)
+		}
+	}
+	const tomorrow = "You added 10 computers in the last day, the most one person can. Add the next one tomorrow."
+	for range store.AddsPerDay - 1 {
+		add(time.Second)
+	}
+	// One that waits to be approved when the day's last is added.
+	code, link := aylin.showCode(200)
+	pc := newComputer(alpha, "DESKTOP-7Q2")
+	pc.ask(code, 200)
+	add(time.Second)
+	refused("/api/v1/devices/link/approve", map[string]any{"link": link, "sig": aylin.approval(link, pc)}, tomorrow)
+	refused("/api/v1/devices/link", map[string]any{}, tomorrow)
+	if got := aylin.devices(); len(got.Devices) != 1 {
+		t.Fatalf("%d devices", len(got.Devices))
+	}
+	if n := strings.Count(alpha.logs.String(), `msg="a computer was not added: this person added as many as one can in a day" person=aylin`); n != 2 {
+		t.Fatalf("logged %d times", n)
+	}
+	clock.Add(24 * time.Hour)
+	aylin.signIn(200)
+	aylin.showCode(200)
+
+	for {
+		p, err := alpha.st.Person("aylin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.NextDevice > proto.MaxDeviceID {
+			break
+		}
+		add(3 * time.Hour)
+	}
+	refused("/api/v1/devices/link", map[string]any{}, "Every device number for you is used, so no more computers can be added.")
 }
 
 // A person removes a device from any of theirs, that one too, and the admin

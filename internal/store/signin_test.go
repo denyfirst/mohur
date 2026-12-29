@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/denyfirst/mohur/internal/proto"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -220,13 +222,11 @@ func TestPasswordChecksWaitOutsideTheDatabase(t *testing.T) {
 	now := time.Now()
 	s, seed, _ := adminWithSeed(t, &now)
 	now = now.Add(time.Minute)
-	for range hashSlots {
-		s.hashing <- struct{}{}
-	}
+	s.hashing <- struct{}{}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	if _, err := s.SignIn(ctx, "admin", signInPassword, TOTP(seed, now)); !errors.Is(err, ErrBusy) {
-		t.Fatalf("every slot taken: %v", err)
+		t.Fatalf("the slot taken: %v", err)
 	}
 
 	code := TOTP(seed, now)
@@ -246,11 +246,111 @@ func TestPasswordChecksWaitOutsideTheDatabase(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("a write waited for a sign-in's password check")
 	}
-	for range hashSlots {
-		<-s.hashing
-	}
+	<-s.hashing
 	if err := <-done; err != nil {
-		t.Fatalf("the sign-in once a slot was free: %v", err)
+		t.Fatalf("the sign-in once the slot was free: %v", err)
+	}
+}
+
+// One place for a password check is kept for those who proved something first:
+// a browser the admin signed in from, a session, a setup or a reset code. The
+// tries of others leave it free, and it is one place only, as each check takes
+// 64 MiB (C172, F11).
+func TestAPlaceIsKeptForThoseWhoProvedSomething(t *testing.T) {
+	now := time.Now()
+	s, seed, _ := adminWithSeed(t, &now)
+	soon := func() context.Context {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	s.hashing <- struct{}{}
+	now = now.Add(time.Minute)
+	if _, err := s.SignInKnown(soon(), "admin", signInPassword, TOTP(seed, now)); err != nil {
+		t.Fatalf("a known browser, with the place for everyone taken: %v", err)
+	}
+	if err := s.SetPassword(soon(), "admin", "another long enough password"); err != nil {
+		t.Fatalf("a new password in a session: %v", err)
+	}
+	if _, err := s.SignInKnown(soon(), "admin", signInPassword, TOTP(seed, now.Add(30*time.Second))); !errors.Is(err, ErrRefused) || told(err) {
+		t.Fatalf("a wrong password from a known browser: %v", err)
+	}
+	s.hashingKept <- struct{}{}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := s.SignInKnown(ctx, "admin", signInPassword, "000000"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("both places taken: %v", err)
+	}
+	<-s.hashing
+	if _, err := s.SignIn(soon(), "admin", signInPassword, "000000"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("anyone, with their place free again: %v", err)
+	}
+	<-s.hashingKept
+	if len(s.hashing)+len(s.hashingKept) != 0 {
+		t.Fatal("a check kept its place")
+	}
+}
+
+// A browser the admin signed in from is known by a token that this server
+// made for that name and that password, until it ends (S17).
+func TestABrowserIsKnownByItsToken(t *testing.T) {
+	now := time.Now()
+	s, _, _ := adminWithSeed(t, &now)
+	token, other := s.KnownBrowser("admin"), s.KnownBrowser("admin")
+	name := s.BrowserName("admin", token)
+	if name == "" || strings.Contains(name, "admin") || s.BrowserName("admin", other) == name || token == other {
+		t.Fatalf("two browsers: %q and %q", name, s.BrowserName("admin", other))
+	}
+	if s.KnownBrowser("nobody") != "" || s.BrowserName("nobody", token) != "" || s.BrowserName("", token) != "" {
+		t.Fatal("a browser is known for someone who is no admin")
+	}
+	raw, err := proto.UnB64(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range raw {
+		b := bytes.Clone(raw)
+		b[i] ^= 1
+		if s.BrowserName("admin", proto.B64(b)) != "" {
+			t.Fatalf("byte %d changed, and it is known", i)
+		}
+	}
+	for _, bad := range []string{"", "x", token + "A", token[:len(token)-4], proto.B64(raw[:24]), proto.B64(append(bytes.Clone(raw), 0)), token + "="} {
+		if s.BrowserName("admin", bad) != "" {
+			t.Fatalf("%q is known", bad)
+		}
+	}
+	// One of another server, with the same name and password.
+	x, _, _ := adminWithSeed(t, &now)
+	if x.BrowserName("admin", token) != "" {
+		t.Fatal("a token of another server is known")
+	}
+	// One of another admin, even if both records held the same password hash.
+	if err := s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketAdmins)
+		return b.Put([]byte("second"), bytes.Clone(b.Get([]byte("admin"))))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if s.BrowserName("second", token) != "" || s.BrowserName("second", s.KnownBrowser("second")) == "" {
+		t.Fatal("a token of another admin is known, or none can be")
+	}
+
+	made := now
+	now = made.Add(KnownLifetime)
+	if s.BrowserName("admin", token) != name {
+		t.Fatal("it ended before its time")
+	}
+	now = made.Add(KnownLifetime + time.Second)
+	if s.BrowserName("admin", token) != "" {
+		t.Fatal("it outlasted its time")
+	}
+	now = made
+	if err := s.SetPassword(context.Background(), "admin", "another long enough password"); err != nil {
+		t.Fatal(err)
+	}
+	if s.BrowserName("admin", token) != "" || s.BrowserName("admin", s.KnownBrowser("admin")) == "" {
+		t.Fatal("a new password does not end the tokens before it, or no new one is made")
 	}
 }
 
@@ -259,9 +359,7 @@ func TestAPasswordReplacedMeanwhileIsRefused(t *testing.T) {
 	now := time.Now()
 	s, seed, _ := adminWithSeed(t, &now)
 	now = now.Add(time.Minute)
-	for range hashSlots {
-		s.hashing <- struct{}{}
-	}
+	s.hashing <- struct{}{}
 	done := make(chan error, 1)
 	go func() {
 		_, err := s.SignIn(context.Background(), "admin", signInPassword, TOTP(seed, now))
@@ -278,9 +376,7 @@ func TestAPasswordReplacedMeanwhileIsRefused(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for range hashSlots {
-		<-s.hashing
-	}
+	<-s.hashing
 	if err := <-done; !errors.Is(err, ErrRefused) || told(err) {
 		t.Fatalf("the old password: %v", err)
 	}

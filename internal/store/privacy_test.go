@@ -23,6 +23,7 @@ func TestThePrivacyPageTellsWhatIsKeptOfAPerson(t *testing.T) {
 	const (
 		device  = "for each of your devices: its number and name, when it was added and from which of your devices, the version of the Mohur app on it, the day it last signed in (the date in UTC, not the time), its public keys and its certificate"
 		removed = "For each device removed from your account, up to the newest 100: its number, its public sign-in key and when it was removed, so that it can be told; and, when another of your devices removed it, which one, and both names until you leave"
+		added   = "The times at which you last added computers with a code, up to ten"
 		left    = "The server keeps, for good, your user name, your display name, the day you left, which admin removed you, which partners you could write with then and whether your app was to delete your conversations"
 		leftKey = "It also keeps, for good, the number and public sign-in key of each device you had, and for one removed before you left, the day and which of your devices removed it"
 		invited = "Until your invite would end: whom it is for, which of your devices joined with it, and the invite itself only as a hash"
@@ -36,7 +37,7 @@ func TestThePrivacyPageTellsWhatIsKeptOfAPerson(t *testing.T) {
 		told map[string]string
 	}{
 		{Person{}, map[string]string{"Username": "About you: your user name and display name", "Name": "About you: your user name and display name",
-			"State": invited, "Created": invited, "InviteExpires": invited, "NextDevice": device, "First": device, "Devices": device, "Removed": removed}},
+			"State": invited, "Created": invited, "InviteExpires": invited, "NextDevice": device, "First": device, "Devices": device, "Removed": removed, "Added": added}},
 		{Device{}, map[string]string{"ID": device, "Label": device, "Cert": device, "RegistrationID": device, "SignedPreKey": device, "KyberPreKey": device,
 			"PreKeys": device, "Joined": device, "AddedBy": device, "App": device, "Seen": device}},
 		{GoneDevice{}, map[string]string{"ID": removed, "AuthKey": leftKey, "Removed": leftKey, "By": leftKey, "Label": removed, "ByLabel": removed}},

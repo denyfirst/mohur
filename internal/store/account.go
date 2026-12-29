@@ -23,7 +23,7 @@ func (s *Store) SetPassword(ctx context.Context, username, password string) erro
 	if _, err := rand.Read(salt); err != nil {
 		return err
 	}
-	sum, err := s.passwordKey(ctx, password, salt)
+	sum, err := s.passwordKey(ctx, password, salt, true)
 	if err != nil {
 		return err
 	}

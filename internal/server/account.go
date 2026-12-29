@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/denyfirst/mohur/internal/proto"
 	"github.com/denyfirst/mohur/internal/store"
 )
 
@@ -46,7 +47,7 @@ func (s *Server) own(h func(http.ResponseWriter, *http.Request, [32]byte, adminS
 func (s *Server) fresh(h func(http.ResponseWriter, *http.Request, [32]byte, adminSession)) http.HandlerFunc {
 	return s.own(func(w http.ResponseWriter, r *http.Request, key [32]byte, a adminSession) {
 		if !s.allow(r, "account", 20) {
-			fail(w, http.StatusForbidden, "Refused. Wait a minute and try again.")
+			fail(w, http.StatusForbidden, tooMany)
 			return
 		}
 		if !s.now().Before(a.fresh) {
@@ -65,14 +66,20 @@ func (s *Server) accountConfirm(w http.ResponseWriter, r *http.Request, key [32]
 		Password string `json:"password"`
 		Code     string `json:"code"`
 	}
-	// Wrong passwords here count with the sign-in page's, by source.
-	if !s.allow(r, "signin", 20) || readJSON(r, 4<<10, &in) != nil {
-		fail(w, http.StatusForbidden, "Refused. Wait a minute and try again.")
+	// Counted for this session, which confirmMisses wrong ones end, so nobody
+	// else at the admin's address can use its tries up (S17).
+	if readJSON(r, 4<<10, &in) != nil || !s.allowFor(r, "confirm", proto.B64(key[:]), 20) {
+		fail(w, http.StatusForbidden, tooMany)
 		return
 	}
-	got, err := s.st.SignIn(r.Context(), a.username, in.Password, strings.TrimSpace(in.Code))
+	got, err := s.st.SignInKnown(r.Context(), a.username, in.Password, strings.TrimSpace(in.Code))
 	if errors.Is(err, store.ErrBusy) {
 		fail(w, http.StatusServiceUnavailable, "The server is busy with other sign-ins. Try again in a minute.")
+		return
+	}
+	if err != nil && !errors.Is(err, store.ErrRefused) && !errors.Is(err, store.ErrMustReset) {
+		s.log.Warn("admin confirm could not be checked", "admin", a.username, "from", sourceHost(r), "err", err)
+		fail(w, http.StatusServiceUnavailable, notChecked)
 		return
 	}
 	if err != nil {
@@ -189,6 +196,8 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request, key [32
 		return
 	}
 	n := s.endOtherSessions(a.username, key, func(x *adminSession) { x.codeFails = 0 })
+	// The mark this browser had ended with the old password.
+	s.markBrowser(w, a.username)
 	s.log.Info("admin changed the password", "admin", a.username, "from", sourceHost(r), "otherSessionsEnded", n)
 	writeJSON(w, http.StatusOK, map[string]any{"ended": n})
 }

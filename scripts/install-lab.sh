@@ -159,6 +159,19 @@ expect_refusal 'mohurd-short does not run on this server, so nothing was changed
 test "$(sudo sha256sum /usr/local/bin/mohurd)" = "${installed}" || fail 'a program that does not run replaced the one that does'
 sudo test ! -e /usr/local/bin/mohurd.new || fail 'the program that does not run was left beside the one that does'
 sudo systemctl is-active --quiet mohurd.service || fail 'mohurd stopped for a refused program'
+# Both down: each is named, not only the first.
+sudo mv /etc/mohur/instance.key /etc/mohur/instance.away
+sudo mv /etc/mohur/gamma.key /etc/mohur/gamma.away
+if sudo sh scripts/install.sh --binary="${work}/mohurd-v0.0.2" > "${work}/out" 2>&1; then cat "${work}/out" >&2; fail 'two services that did not come back were called upgraded'; fi
+for unit in mohurd.service mohurd-gamma.service; do
+  grep -q "^v0.0.2 is installed, and ${unit} did not start with it; its log is above.* start it with systemctl start ${unit}$" "${work}/out" \
+    || { cat "${work}/out" >&2; fail "the upgrade did not say that ${unit} is down"; }
+done
+sudo mv /etc/mohur/instance.away /etc/mohur/instance.key
+sudo mv /etc/mohur/gamma.away /etc/mohur/gamma.key
+sudo systemctl reset-failed mohurd.service mohurd-gamma.service 2>/dev/null || true
+sudo systemctl restart mohurd.service mohurd-gamma.service
+wait_https
 sudo mv /etc/mohur/gamma.key /etc/mohur/gamma.away
 if sudo sh scripts/install.sh --binary="${work}/mohurd-v0.0.2" > "${work}/out" 2>&1; then cat "${work}/out" >&2; fail 'a service that did not come back was called upgraded'; fi
 grep -q '^v0.0.2 is installed, and mohurd-gamma.service did not start with it; its log is above. Mohur does not go back to an older release: put that right, and start it with systemctl start mohurd-gamma.service$' "${work}/out" \

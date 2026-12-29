@@ -42,6 +42,40 @@ type Person struct {
 	// a new invite, so each of them alone can be told so: the most recent
 	// MaxRemoved, oldest first.
 	Removed []GoneDevice `json:"removed,omitempty"`
+	// Added is when the person's computers of the last day were added with a
+	// code, removed ones too: at most AddsPerDay (F32).
+	Added []int64 `json:"added,omitempty"`
+}
+
+// AddsPerDay is how many computers one person can add with codes in a day. No
+// one needs as many, and each takes one of the person's numbers for good:
+// whoever holds a computer that was left unlocked could use them all up in
+// minutes, and New device would have none to give (F32).
+const AddsPerDay = 10
+
+// addedLately returns the times in Added within a day of now, on either side,
+// as the clock may have been set back since.
+func (p *Person) addedLately(now int64) []int64 {
+	const day = 24 * 3600
+	var out []int64
+	for _, at := range p.Added {
+		if at > now-day && at < now+day {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
+// mayAdd says why the person can add no computer now, or nil: they used every
+// number, or added AddsPerDay in the last day.
+func (p *Person) mayAdd(now int64) error {
+	if p.NextDevice > proto.MaxDeviceID {
+		return ErrNoNumbers
+	}
+	if len(p.addedLately(now)) >= AddsPerDay {
+		return ErrManyAdded
+	}
+	return nil
 }
 
 // MaxRemoved bounds the removed devices kept for one person: enough to tell
@@ -185,6 +219,9 @@ var ErrPartners = errors.New("a partner cannot be chosen")
 // invite, and not with a link code.
 var ErrNoNumbers = errors.New("every device number is used")
 
+// ErrManyAdded means a person added AddsPerDay computers in the last day.
+var ErrManyAdded = errors.New("the person added the most computers one can in a day")
+
 // MaxPreKeys bounds the one-time prekeys a device may keep on the server.
 const MaxPreKeys = 200
 
@@ -317,6 +354,21 @@ func isInvite(tx *bolt.Tx, k string, now int64) bool {
 	return err == nil && in.Device == 0 && in.Expires > now
 }
 
+// CodeName returns the name an invite or a link code is kept under, whether it
+// still works or not, or "" for a code this server never made or has
+// forgotten. The name is a hash: the code itself is not kept.
+func (s *Store) CodeName(code string) string {
+	k := inviteKey(code)
+	name := ""
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		if tx.Bucket(bucketInvites).Get([]byte(k)) != nil || tx.Bucket(bucketLinks).Get([]byte(k)) != nil {
+			name = k
+		}
+		return nil
+	})
+	return name
+}
+
 func dropInvites(tx *bolt.Tx, username string) error {
 	return dropInvitesWhere(tx, func(in invite) bool { return in.Username == username })
 }
@@ -423,8 +475,8 @@ func newDevice(p *Person, domain string, j Join, now time.Time, sign func(*proto
 
 // AddDevice certifies one more device for an active person, approved by
 // another of their devices. It is refused when the approving device is not
-// theirs, when the person already has proto.MaxDevices, or when the new
-// device's keys are one of theirs already. People add devices with link codes
+// theirs, when the person already has proto.MaxDevices, when they can add none
+// now (mayAdd), or when the new device's keys are one of theirs already. People add devices with link codes
 // (ApproveLink); this is the step that does it.
 func (s *Store) AddDevice(username string, by uint32, j Join, sign func(*proto.DeviceCert)) (Device, error) {
 	now := s.now()
@@ -448,11 +500,12 @@ func addDevice(tx *bolt.Tx, domain, username string, by uint32, j Join, now time
 	if !canAdd(p, by, j) {
 		return Device{}, ErrRefused
 	}
-	if p.NextDevice > proto.MaxDeviceID {
-		return Device{}, ErrNoNumbers
+	if err := p.mayAdd(now.Unix()); err != nil {
+		return Device{}, err
 	}
 	d := newDevice(&p, domain, j, now, sign)
 	d.AddedBy = by
+	p.Added = append(p.addedLately(now.Unix()), now.Unix())
 	p.Devices = append(p.Devices, d)
 	return d, put(tx, bucketPeople, username, p)
 }
@@ -527,7 +580,8 @@ func (s *Store) ResetDevice(username string) (string, Person, error) {
 		for len(p.Devices) > 0 {
 			p.remove(p.Devices[0].ID, now, 0)
 		}
-		p.State = Invited
+		// Who used up the day's computers may be who took this one.
+		p.State, p.Added = Invited, nil
 		if q := tx.Bucket(bucketQueue); q.Bucket([]byte(username)) != nil {
 			if err := q.DeleteBucket([]byte(username)); err != nil {
 				return err

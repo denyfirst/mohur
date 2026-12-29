@@ -184,7 +184,11 @@ func TestTwoDevicesRemovingEachOtherLeaveOne(t *testing.T) {
 	l := newLab(t)
 	alpha := l.start("alpha.e2e.test")
 	aylin := alpha.join(alpha.invite("aylin", "Aylin"), 200)
-	for range 12 {
+	for round := range 12 {
+		if round == store.AddsPerDay {
+			// Later on the next day, when more can be added.
+			alpha.st.SetClock(func() time.Time { return time.Now().Add(25 * time.Hour) })
+		}
 		other := aylin.addDevice()
 		ds := []*device{aylin, other}
 		codes := make([]int, 2)

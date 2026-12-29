@@ -46,9 +46,11 @@ type Server struct {
 	setupSeed map[[32]byte]pendingSeed // setup or reset code hash -> seed offered
 	waiters   map[string][]chan struct{}
 	limits    limiter
-	spends    limiter          // one-time prekey budgets
-	retries   map[string]retry // partners whose held mail waits for its next try
-	serving   map[string]bool  // partners whose held mail is being sent now
+	// proved is limits for those who prove who they are (allowFor).
+	proved  limiter
+	spends  limiter          // one-time prekey budgets
+	retries map[string]retry // partners whose held mail waits for its next try
+	serving map[string]bool  // partners whose held mail is being sent now
 	// behind holds, for each partner that takes mail while files for it wait,
 	// the conversations with mail that waits; other mail for it goes at once.
 	// since is, while a partner's held mail is being sent, the conversations of
@@ -60,6 +62,9 @@ type Server struct {
 	challengeKey            [32]byte
 	signedNow, signedBefore map[string]bool
 	signedSince             time.Time
+	// pastCheck holds the one place for the app sign-ins of addresses that
+	// send more than an office does (checkSignIn).
+	pastCheck chan struct{}
 	// directory changes whenever who can write to whom may have changed:
 	// people, partners or a partner's people. Apps read it with their mail.
 	directory int64
@@ -140,8 +145,8 @@ func New(st *store.Store, disc *discover.Verifier, log *slog.Logger) *Server {
 	s := &Server{st: st, disc: disc, log: log,
 		admins: map[[32]byte]adminSession{}, clients: map[[32]byte]clientSession{},
 		setupSeed: map[[32]byte]pendingSeed{}, waiters: map[string][]chan struct{}{},
-		limits: limiter{windows: map[string]*window{}}, spends: newSpends(), retries: map[string]retry{}, serving: map[string]bool{}, behind: map[string]map[conversation]bool{}, since: map[string]map[conversation]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, rests: map[string]time.Time{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
-	s.stopping = make(chan struct{})
+		limits: limiter{windows: map[string]*window{}}, proved: limiter{windows: map[string]*window{}, fullLog: "the limit table of those who prove who they are is full: new ones are refused until windows end"}, spends: newSpends(), retries: map[string]retry{}, serving: map[string]bool{}, behind: map[string]map[conversation]bool{}, since: map[string]map[conversation]bool{}, dirs: map[string]*dirRead{}, refreshes: map[string]*partnerRefresh{}, rests: map[string]time.Time{}, owedNext: map[string]retry{}, clocks: map[string]int64{}, paying: map[string]bool{}, directory: time.Now().Unix()}
+	s.stopping, s.pastCheck = make(chan struct{}), make(chan struct{}, 1)
 	s.olderBy = map[string]bool{}
 	s.appMail, s.fedMail, s.asks = mailRoom("apps"), mailRoom("partners"), personRoom()
 	s.reqIdle = sync.NewCond(&s.reqMu)
@@ -332,6 +337,7 @@ func (s *Server) expireSessions() {
 		}
 	}
 	s.limits.drop(now)
+	s.proved.drop(now)
 	s.spends.drop(now)
 	for k, r := range s.refreshes {
 		if !r.running && time.Since(r.began) > time.Duration(s.changedGap.Load()) {

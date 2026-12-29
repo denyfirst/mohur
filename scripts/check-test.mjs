@@ -36,6 +36,12 @@ const refusing = (name) => (dir) => {
   return { PATH: at + path.delimiter + process.env.PATH };
 };
 
+// onlyTest leaves this one test of the app, or none: all of them take a minute.
+const onlyTest = (dir, kept) => {
+  const at = path.join(dir, 'client', 'test');
+  for (const name of fs.readdirSync(at)) if (name.endsWith('.test.mjs') && name !== kept) fs.rmSync(path.join(at, name));
+};
+
 const faults = {
   base: [
     ['a Go that go.mod does not name', swap('go.mod', '\ngo 1.27.5\n', '\ngo 1.27.4\n'), 'this is go1.27.5, and go.mod names go1.27.4'],
@@ -48,6 +54,7 @@ const faults = {
     ['a page script that does not parse', add('client/src/renderer/half.mjs', 'export const half = {\n'), 'reading client/src/renderer/half.mjs failed'],
     ['an admin page script that does not parse', add('web/half.mjs', 'export const half = {\n'), 'reading web/half.mjs failed'],
     ['a pinned version nobody looks at', swap('client/package.json', '"electron": "45.8.2"', '"electron": "^45.8.2"'), 'reading the pinned versions failed'],
+    ['a release job that can write and runs the tests', swap('.github/workflows/build-release.yml', '    permissions:\n      contents: write\n    steps:\n', '    permissions:\n      contents: write\n    steps:\n      - run: go test ./...\n'), 'reading the release workflow failed'],
     ['a go.mod that go mod tidy would change', swap('go.mod', 'golang.org/x/text v0.45.0 // indirect', 'golang.org/x/text v0.45.0'), 'go mod tidy: go.mod or go.sum is not as it leaves them'],
     ['a package that is linked and must not be', (dir) => {
       fs.appendFileSync(path.join(dir, 'go.mod'), '\nrequire golang.org/x/crypto/openpgp v0.1.0\n\nreplace golang.org/x/crypto/openpgp => ./pgp\n');
@@ -62,11 +69,14 @@ const faults = {
   ],
   app: [
     ['a word against a package of the app', refusing('npm'), 'npm audit failed'],
-    // The other tests are taken out here: they take a minute.
     ['a test of the app that fails', (dir) => {
-      const at = path.join(dir, 'client', 'test');
-      for (const name of fs.readdirSync(at)) if (name.endsWith('.test.mjs')) fs.rmSync(path.join(at, name));
-      fs.writeFileSync(path.join(at, 'fault.test.mjs'), "import { test } from 'node:test';\ntest('fault', () => { throw new Error('planted'); });\n");
+      onlyTest(dir, '');
+      add('client/test/fault.test.mjs', "import { test } from 'node:test';\ntest('fault', () => { throw new Error('planted'); });\n")(dir);
+    }, 'a test of the app failed'],
+    // A page that no test opened must not look tested.
+    ['a machine without a browser for the pages', (dir) => {
+      onlyTest(dir, 'window-page.test.mjs');
+      return { MOHUR_BROWSER: path.join(dir, 'no-browser') };
     }, 'a test of the app failed'],
   ],
   analysis: [

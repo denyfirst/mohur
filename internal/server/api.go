@@ -137,8 +137,13 @@ func checkKeys(identity, auth string, signed, kyber proto.PreKey, prekeys []prot
 
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	var in joinRequest
-	if !s.allow(r, "join", 10) || readJSON(r, 64<<10, &in) != nil {
-		fail(w, http.StatusBadRequest, "Refused. Wait a minute and try again.")
+	if readJSON(r, 64<<10, &in) != nil {
+		fail(w, http.StatusBadRequest, tooMany)
+		return
+	}
+	domain, code, found := strings.Cut(strings.TrimSpace(in.Invite), "/")
+	if !s.allowFor(r, "join", s.st.CodeName(code), 10) {
+		fail(w, http.StatusBadRequest, tooMany)
 		return
 	}
 	// Joining only checks the version; the sign-in that follows records it.
@@ -150,7 +155,6 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "This server is not set up yet.")
 		return
 	}
-	domain, code, found := strings.Cut(strings.TrimSpace(in.Invite), "/")
 	j, ok := in.join(code)
 	if !found || domain != o.Domain || !ok {
 		fail(w, http.StatusBadRequest, "That invite is not for this organization.")
@@ -184,7 +188,9 @@ func (s *Server) sessionChallenge(w http.ResponseWriter, r *http.Request) {
 		Address string `json:"address"`
 		Device  uint32 `json:"device"`
 	}
-	if !s.allow(r, "session", appSignInPerMinute) || readJSON(r, 4<<10, &in) != nil {
+	// No limit of its own: it keeps nothing and costs less than the request
+	// itself, and one shared by an address would lock an office out (S17).
+	if readJSON(r, 4<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
@@ -197,6 +203,50 @@ func (s *Server) sessionChallenge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"nonce": s.challenge(user, in.Device, s.now().Add(challengeLife).Unix())})
 }
 
+// checkSignIn finds the key that a sign-in must prove, says whether it did,
+// and what the app is told then: a device of p here now, or one that is gone,
+// taken from someone still here or had by someone when they left. Any other is
+// checked against a key nobody holds, so every sign-in takes one signature
+// check, and every one that proves no key hears the same (S13).
+//
+// past says that more than an office sends came from its address, so someone
+// there may be doing it on purpose. A right signature signs in all the same
+// (S17), but these are checked one at a time, so that all of them together
+// take little of the server.
+func (s *Server) checkSignIn(ctx context.Context, past bool, user, domain, address string, device uint32, nonce, sig string) (p store.Person, left *store.Departure, gone *store.GoneDevice, proved bool, err error) {
+	if past {
+		ctx, stop := context.WithTimeout(ctx, pastCheckWait)
+		defer stop()
+		select {
+		case s.pastCheck <- struct{}{}:
+			defer func() { <-s.pastCheck }()
+		case <-ctx.Done():
+			return p, nil, nil, false, ctx.Err()
+		}
+	}
+	key := nobodysKey
+	p, err = s.st.Person(user)
+	switch {
+	case err == nil && p.Device(device) != nil:
+		key = p.Device(device).Cert.AuthKey
+	case err == nil:
+		if gone = p.Gone(device); gone != nil {
+			key = gone.AuthKey
+		}
+	case errors.Is(err, store.ErrNotFound):
+		d, err := s.st.Departure(user)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return p, nil, nil, false, err
+		}
+		if gone = d.GoneDevice(device); gone != nil {
+			left, key = &d, gone.AuthKey
+		}
+	default:
+		return p, nil, nil, false, err
+	}
+	return p, left, gone, sessionSigned(key, domain, address, device, nonce, sig), nil
+}
+
 func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Address string `json:"address"`
@@ -204,7 +254,7 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 		Nonce   string `json:"nonce"`
 		Sig     string `json:"sig"`
 	}
-	if !s.allow(r, "session", appSignInPerMinute) || readJSON(r, 4<<10, &in) != nil {
+	if readJSON(r, 4<<10, &in) != nil {
 		fail(w, http.StatusBadRequest, "Refused.")
 		return
 	}
@@ -226,41 +276,12 @@ func (s *Server) sessionCreate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "Refused.")
 		return
 	}
-	p, err := s.st.Person(user)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	past := !s.allow(r, "session", appSignInPerMinute)
+	p, left, gone, proved, err := s.checkSignIn(r.Context(), past, user, domain, in.Address, in.Device, in.Nonce, in.Sig)
+	if err != nil {
 		fail(w, http.StatusServiceUnavailable, cannotCheck)
 		return
 	}
-	// The key this sign-in must prove, and what it hears once it does: a
-	// device here now, one taken from someone still here, or one someone had
-	// when they left. Any other is checked against a key nobody holds, so
-	// every sign-in takes one signature check, and every one that proves no
-	// key hears the same (S13).
-	var (
-		dev  *store.Device
-		gone *store.GoneDevice
-		left *store.Departure
-		key  = nobodysKey
-	)
-	switch {
-	case err == nil && p.Device(in.Device) != nil:
-		dev = p.Device(in.Device)
-		key = dev.Cert.AuthKey
-	case err == nil:
-		if gone = p.Gone(in.Device); gone != nil {
-			key = gone.AuthKey
-		}
-	default:
-		d, err := s.st.Departure(user)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			fail(w, http.StatusServiceUnavailable, cannotCheck)
-			return
-		}
-		if gone = d.GoneDevice(in.Device); gone != nil {
-			left, key = &d, gone.AuthKey
-		}
-	}
-	proved := sessionSigned(key, domain, in.Address, in.Device, in.Nonce, in.Sig)
 	if old && (!proved || gone == nil || appOlder(app, firstToldApp)) {
 		s.askToUpdate(w)
 		return
@@ -663,7 +684,7 @@ const freshPerMinute = 6
 // the list is built shows as a newer version with the next mail.
 func (s *Server) contacts(w http.ResponseWriter, r *http.Request, c clientSession) {
 	version := s.directoryVersion()
-	fresh := r.URL.Query().Get("fresh") == "1" && s.allow(r, "fresh|"+c.user, freshPerMinute)
+	fresh := r.URL.Query().Get("fresh") == "1" && s.allowFor(r, "fresh", c.user, freshPerMinute)
 	o, _, _ := s.org()
 	people := s.localPeople()
 	// People who left, here and at partners, each signed by their own

@@ -103,6 +103,8 @@ func TestResetLetsTheAdminBackIn(t *testing.T) {
 	other.adminCall("people", nil, nil, 200)
 }
 
+// Tries with reset codes are limited by source. The right code has tries of its
+// own, so nobody at the same address keeps the admin from it (S17).
 func TestResetAttemptsAreLimited(t *testing.T) {
 	l := newLab(t)
 	alpha := l.start("alpha.e2e.test")
@@ -116,13 +118,42 @@ func TestResetAttemptsAreLimited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var refused failAnswer
-	away.adminCall("reset/start", map[string]any{"code": code}, &refused, 403)
-	if !strings.Contains(refused.Error, "Wait a minute") {
-		t.Fatalf("the eleventh attempt in a minute: %q", refused.Error)
+	refused := func(code string) string {
+		t.Helper()
+		var f failAnswer
+		away.adminCall("reset/start", map[string]any{"code": code}, &f, 403)
+		return f.Error
+	}
+	if got := refused(store.RandomCode(15)); got != tooMany {
+		t.Fatalf("the eleventh wrong code in a minute: %q", got)
+	}
+	for range 10 {
+		away.adminCall("reset/start", map[string]any{"code": code}, nil, 200)
+	}
+	if got := refused(code); got != tooMany {
+		t.Fatalf("the right code for the eleventh time: %q", got)
 	}
 	clock.Add(time.Minute)
-	away.adminCall("reset/start", map[string]any{"code": code}, nil, 200)
+	var start resetStartAnswer
+	away.adminCall("reset/start", map[string]any{"code": code}, &start, 200)
+	for i := range 10 {
+		if got := refused(store.RandomCode(15)); got == tooMany {
+			t.Fatalf("wrong code %d a minute later: %q", i+1, got)
+		}
+	}
+	// The last step counts the same way.
+	finish := func(code string) string {
+		t.Helper()
+		var f failAnswer
+		away.adminCall("reset/finish", map[string]any{"code": code, "username": "admin", "password": "a brand new admin password", "totp": wrongTOTP(start.Seed)}, &f, 403)
+		return f.Error
+	}
+	if got := finish(store.RandomCode(15)); got != tooMany {
+		t.Fatalf("the last step with a wrong code: %q", got)
+	}
+	if got := finish(code); got == tooMany || got == "" {
+		t.Fatalf("the last step with the right code: %q", got)
+	}
 }
 
 // wrongTOTP returns a six-digit code the seed does not show now or around now.

@@ -53,7 +53,11 @@ real change happened. Prefer removing a feature to adding a step.
   CI's log is public, so it names a test that fails and not the input.
 - Run `scripts/check.ps1 -Analysis` before a commit. CI runs the same script.
   It takes Go, Node and four tools in the versions CI has, and says how to get
-  one that is missing or another version.
+  one that is missing or another version. The app window and the admin pages
+  are tested in the Chrome, Edge or Chromium of the machine, without a window;
+  `MOHUR_BROWSER` names one that lies elsewhere. A page that changes how it
+  behaves gets its test in `client/test/admin-page.test.mjs` or
+  `window-page.test.mjs`.
 - CI adds the race detector, random input for the fuzz tests, an install on
   Linux, the release built on two systems, the Windows package, and the tests
   of the scripts: after a change to a script, run the test beside it, which
