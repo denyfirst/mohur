@@ -88,8 +88,10 @@ jobs:
           ./scripts/check.ps1 -Only base
 
       - name: Run the Go tests with the race detector
+        # The limit is for a test that hangs. It counts for each package, and the
+        # server's takes up to five minutes here when nothing does.
         run: |
-          go test -race -shuffle=on -count=1 -timeout=5m ./...
+          go test -race -shuffle=on -count=1 -timeout=10m ./...
 
       - name: Install the app's packages
         env:

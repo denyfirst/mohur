@@ -97,7 +97,7 @@ assert.ok(Object.hasOwn(faults, part) && process.argv.length === 3, 'say base, a
 // CI has the race detector everywhere.
 const jobs = fs.readFileSync(path.join(root, ci), 'utf8');
 for (const name of Object.keys(faults)) assert.ok(jobs.includes(`\n          ./scripts/check.ps1 -Only ${name}\n`), `no job of CI runs the part ${name}`);
-assert.ok(jobs.includes('\n          go test -race -shuffle=on -count=1 -timeout=5m ./...\n'), 'no job of CI runs the Go tests');
+assert.ok(jobs.includes('\n          go test -race -shuffle=on -count=1 -timeout=10m ./...\n'), 'no job of CI runs the Go tests');
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'mohur-check-'));
 // The Go that go.mod names, also where a fault names another.

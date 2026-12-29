@@ -94,7 +94,7 @@ function Test-Base {
 }
 
 function Test-Go {
-    go test -shuffle=on -count=1 -timeout=5m ./...
+    go test -shuffle=on -count=1 -timeout=10m ./...
     Confirm-Passed 'a Go test'
 }
 
