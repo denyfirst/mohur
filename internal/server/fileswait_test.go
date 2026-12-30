@@ -282,7 +282,7 @@ func TestFilesGoForAsLongAsTheyMove(t *testing.T) {
 	alpha, beta, aylin, murad, kamran, samir, clock := filesLab(t)
 	const size, files = 6 << 20, 3
 	way := through(t, beta, alpha)
-	beta.srv.fileQuiet.Store(int64(time.Second))
+	beta.srv.fileQuiet.Store(int64(2 * time.Second))
 	alpha.gate.Store(gateCut)
 	var toAylin []string
 	for i := range files {
@@ -293,7 +293,7 @@ func TestFilesGoForAsLongAsTheyMove(t *testing.T) {
 	samir.say(murad, early, 200)
 	alpha.gate.Store(gateOpen)
 
-	way.rate.Store(4 << 20) // a second and a half for each file: longer than one may stand still
+	way.rate.Store(5 << 19) // 2.4 seconds for each file: longer than one may stand still
 	clock.Add(retryMost)
 	round := make(chan struct{})
 	go func() { defer close(round); beta.srv.deliverHeld(context.Background()) }()
@@ -345,6 +345,9 @@ func TestAFileThatStandsStillIsGivenUp(t *testing.T) {
 	if got := inboxBodies(t, murad); !slices.Equal(got, []string{text}) {
 		t.Fatalf("murad has %d", len(got))
 	}
+	// They go now, in the time a server gives them: a busy computer may take
+	// longer than the time above to put one on its disk and say so.
+	beta.srv.fileQuiet.Store(int64(fileQuiet))
 	clock.Add(retryMost)
 	beta.srv.deliverHeld(ctx)
 	if a, m := inboxBodies(t, aylin), inboxBodies(t, murad); !slices.Equal(a, []string{first}) || !slices.Equal(m, []string{text, second}) {
@@ -356,7 +359,7 @@ func TestAFileThatStandsStillIsGivenUp(t *testing.T) {
 // round.
 func TestOneFileThatDoesNotGoEndsTheFilesOfARound(t *testing.T) {
 	alpha, beta, aylin, murad, kamran, _, clock := filesLab(t)
-	beta.srv.fileQuiet.Store(int64(300 * time.Millisecond))
+	beta.srv.fileQuiet.Store(int64(2 * time.Second))
 	alpha.gate.Store(gateCut)
 	kamran.say(aylin, randomB64(64, 0), 200, kamran.upload(aylin.address, []byte("one")))
 	kamran.say(murad, randomB64(64, 0), 200, kamran.upload(murad.address, []byte("two")))
@@ -376,15 +379,16 @@ func TestOneFileThatDoesNotGoEndsTheFilesOfARound(t *testing.T) {
 	alpha.answer.Store(&silent)
 	clock.Add(retryMost)
 	beta.srv.deliverHeld(context.Background())
+	if n := asked.Load(); n != 1 || !beta.srv.onlyFilesWait(alpha.domain) {
+		t.Fatalf("%d files were tried, only files wait: %v", n, beta.srv.onlyFilesWait(alpha.domain))
+	}
 	// Given up before any of it was sent, which is after five seconds when the
 	// partner does not ask for it.
 	if d := <-stood; d > 4*time.Second {
 		t.Fatalf("a file the partner says nothing about stood for %v", d)
 	}
-	if n := asked.Load(); n != 1 || !beta.srv.onlyFilesWait(alpha.domain) {
-		t.Fatalf("%d files were tried, only files wait: %v", n, beta.srv.onlyFilesWait(alpha.domain))
-	}
 	alpha.answer.Store(nil)
+	beta.srv.fileQuiet.Store(int64(fileQuiet))
 	clock.Add(retryMost)
 	beta.srv.deliverHeld(context.Background())
 	if a, m := len(inboxBodies(t, aylin)), len(inboxBodies(t, murad)); a != 1 || m != 1 {
