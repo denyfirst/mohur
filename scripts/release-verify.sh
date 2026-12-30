@@ -28,7 +28,7 @@ refuse() {
 [ -f "${release}/BUILD" ] || refuse "the release does not say how it was built: it has no BUILD."
 
 # 1. The signature, with the identity and purpose denyfirst signs releases for.
-if ! said=$(ssh-keygen -Y verify -f "${signers}" -I releases@denyfirst.dev -n file \
+if ! said=$(ssh-keygen -Y verify -f "${signers}" -I releases@denyfirst.dev -n mohur-release@denyfirst.dev \
 	-s "${release}/SHA256SUMS.sig" <"${release}/SHA256SUMS" 2>&1); then
 	echo "${said}" >&2
 	refuse "SHA256SUMS is not signed by denyfirst's release key."

@@ -1405,7 +1405,7 @@ well; a list that names no `mohurd` for Linux is no release of Mohur, whatever
 its signature.
 
 A signature also says what it is for. Up to v0.3.0 every denyfirst product
-signs its list for the same purpose, `file`, and servers up to v0.2.0 take
+signed its list for the same purpose, `file`, and servers up to v0.2.0 take
 nothing else. After v0.3.0 Mohur's are signed for
 `mohur-release@denyfirst.dev`, which no other product's check takes and no
 other product's list carries. A server from v0.3.0 on reads each list only
@@ -1413,8 +1413,8 @@ when it is signed for what its version is signed for (`updates.Namespace`), so
 a list signed for `file` never makes a release after v0.3.0. A server older
 than v0.3.0 cannot check the releases after it: it says that the list does not
 verify, and is upgraded by hand with `install.sh`, straight to the latest.
-`release.ps1` refuses to sign a release for the purpose that servers would not
-take it with, and a test holds every place that names the purpose equal.
+`release.ps1` signs for Mohur's own purpose alone and no number up to v0.3.0,
+and a test holds every place that names the purpose equal.
 
 The upgrade installs the latest release, straight from any older one, and only
 when it is newer and its hash is on the verified list; it renames it into

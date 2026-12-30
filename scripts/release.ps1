@@ -52,12 +52,11 @@ Set-StrictMode -Version Latest
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 # What the signature is for: a list signed for anything else is none that a
-# server or the install lines take. Fixed, not a parameter. Every server up to
-# v0.2.0 takes only "file"; those after it take a release after LastShared only
-# when it is signed for mohur-release@denyfirst.dev (internal/updates). So this
-# line, and the other places a test holds it equal to, change once LastShared
-# is out, and not before.
-$Namespace = 'file'
+# server or the install lines take. Fixed, not a parameter; a test holds the
+# other places that name it equal. Releases up to LastShared were signed for
+# "file", as every denyfirst product's were, and servers take those numbers in
+# no other way (internal/updates). So none of them is signed here again.
+$Namespace = 'mohur-release@denyfirst.dev'
 $LastShared = [version]'0.3.0'
 # cmd, used below, looks for a program in the current folder before PATH, and
 # the current folder is the checkout.
@@ -113,8 +112,8 @@ try {
   $sums = Join-Path $dist 'SHA256SUMS'
   if (-not $AllowedSigners) { $AllowedSigners = Join-Path $root '.allowed_signers' }
   if (-not (Test-Path $SigningKey)) { throw "There is no signing key at $SigningKey. Nothing was signed." }
-  if ((([version]($Tag -replace '^v|-rc[0-9]+$')) -gt $LastShared) -ne ($Namespace -cne 'file')) {
-    throw "No server would take $Tag signed for `"$Namespace`": releases up to v$LastShared are signed for `"file`", and those after it for mohur-release@denyfirst.dev. Nothing was signed."
+  if ([version]($Tag -replace '^v|-rc[0-9]+$') -le $LastShared) {
+    throw "No server would take $Tag signed for ${Namespace}: releases up to v$LastShared are signed for `"file`". Nothing was signed."
   }
 
   # The rebuild is of what is checked out, so that has to be the tag.

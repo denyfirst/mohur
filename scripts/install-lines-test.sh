@@ -96,7 +96,7 @@ release() {
 }
 sign() {
 	rm -f "${rel}/SHA256SUMS.sig"
-	ssh-keygen -q -Y sign -f "${1:-${tmp}/key}" -n "${2:-file}" "${rel}/SHA256SUMS" 2>/dev/null
+	ssh-keygen -q -Y sign -f "${1:-${tmp}/key}" -n "${2:-mohur-release@denyfirst.dev}" "${rel}/SHA256SUMS" 2>/dev/null
 }
 
 if [ "${install}" = yes ]; then
@@ -155,7 +155,7 @@ wrong() {
 release
 sign
 lines
-if ! grep -q '^Good "file" signature for releases@denyfirst.dev' "${tmp}/out" ||
+if ! grep -q '^Good "mohur-release@denyfirst.dev" signature for releases@denyfirst.dev' "${tmp}/out" ||
 	! grep -qx 'install.sh: OK' "${tmp}/out" || ! grep -qx "${binary}: OK" "${tmp}/out" ||
 	grep -q '^STOP' "${tmp}/out"; then
 	wrong 'a good release did not verify'
@@ -175,7 +175,7 @@ lines
 front=''
 if [ "$(find "${tmp}/flaky" -name '*.tried' | wc -l | tr -d ' ')" != 4 ] || ! grep -q '^curl: (35)' "${tmp}/out"; then
 	wrong 'the stand-in for a dropping connection was not used'
-elif ! grep -q '^Good "file" signature for releases@denyfirst.dev' "${tmp}/out" || grep -q '^STOP' "${tmp}/out" ||
+elif ! grep -q '^Good "mohur-release@denyfirst.dev" signature for releases@denyfirst.dev' "${tmp}/out" || grep -q '^STOP' "${tmp}/out" ||
 	[ "$(handed)" != "install.sh ${binary} " ] ||
 	! cmp -s "${tmp}/stub/files/install.sh" "${build}/install.sh" ||
 	! cmp -s "${tmp}/stub/files/${binary}" "${build}/${binary}"; then
@@ -231,7 +231,7 @@ stops 'a list signed by another key'
 release
 stops 'no signature'
 
-for purpose in git porch-release@denyfirst.dev; do
+for purpose in file git porch-release@denyfirst.dev; do
 	release
 	sign "${tmp}/key" "${purpose}"
 	stops "a list that denyfirst's key signed for ${purpose}"

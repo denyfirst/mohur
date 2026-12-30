@@ -58,28 +58,19 @@ would verify. So the server remembers the newest release a verified list has
 named, says on the Server page when GitHub names an older one, and never calls
 what GitHub names more than that.
 
-The release key signs denyfirst's other products too, until now with the same
-purpose, `file`. What tells their lists apart is the names on them: a server
-reads a list only when it names `mohurd_vX.Y.Z_linux_...`, and the install
-lines require this release's program and `install.sh` on lines of their own.
+The release key signs denyfirst's other products too, so Mohur's lists are
+signed for a purpose of their own, `mohur-release@denyfirst.dev`: the signature
+alone says which product a list is for. The names on it are looked at besides.
+A server reads a list only when it names `mohurd_vX.Y.Z_linux_...`, and the
+install lines require this release's program and `install.sh` on lines of their
+own. A test holds every place that names the purpose equal.
 
-### The change to a purpose of our own
-
-Every release after v0.3.0 is signed for `mohur-release@denyfirst.dev`, so a
-list says by its signature alone which product it is for. It takes two
-releases, because servers up to v0.2.0 take only `file`:
-
-1. **v0.3.0, or a release before it, is still signed for `file`.** Its servers
-   know both, and take a release after v0.3.0 only in the new purpose.
-2. **Once v0.3.0 is out, and before the release after it,** a pull request
-   writes `mohur-release@denyfirst.dev` in place of `file` in `release.ps1`,
-   `release-verify.sh`, `.allowed_signers`, the install lines and this page. A
-   test names each place that still differs, and `release.ps1` refuses to sign
-   a release after v0.3.0 until then. That release's notes say that a server
-   older than v0.3.0 no longer sees updates and warns that the list does not
-   verify, and how to upgrade it by hand, straight to the latest: the install
-   lines without the last one, and then `sudo sh install.sh --binary=...`, as
-   [INSTALL.md](INSTALL.md) says under Updates.
+Releases up to v0.3.0 were signed for `file`, as every product's were then, and
+servers up to v0.2.0 take nothing else. v0.3.0 knows both, and takes a release
+after itself only in the new purpose. A server older than v0.3.0 sees no
+release after it, warns that the list does not verify, and is upgraded by hand,
+straight to the latest, as [INSTALL.md](INSTALL.md) says under Updates. The
+notes of v0.4.0, the first release after v0.3.0, say so.
 
 ## Before the first time
 
@@ -98,8 +89,9 @@ releases, because servers up to v0.2.0 take only `file`:
 
 Once before the first release, and after any change to `release.ps1`,
 `release-build.ps1`, `signed.ps1`, `release-ready.ps1` or
-`build-release.yml`, on a tag that is not a release. A `-rc` tag that was
-used stays used: the next dry run takes the next free number in every line.
+`build-release.yml`, on a tag that is not a release: the coming one's name with
+`-rc1`. A `-rc` tag that was used stays used: the next dry run takes the next
+free number in every line. `release.ps1` signs no number up to v0.3.0 again.
 
 ```powershell
 git checkout main
@@ -242,11 +234,12 @@ workflow does; it fetches `main` for its keys and its history, and runs
 nothing that `main` holds.
 
 It asks for the key's passphrase only after every check has passed. It must
-end with `Good "file" signature for releases@denyfirst.dev` and `Signed`.
-Anything else stops it with the reason and signs nothing. Do not work around
-it. The signature is at `.work\signed\v0.1.0\SHA256SUMS.sig`. Only
-`release.ps1` writes there, and it empties the directory before it starts, so
-a signature made for another tag or run cannot be uploaded.
+end with `Good "mohur-release@denyfirst.dev" signature for
+releases@denyfirst.dev` and `Signed`. Anything else stops it with the reason
+and signs nothing. Do not work around it. The signature is at
+`.work\signed\v0.1.0\SHA256SUMS.sig`. Only `release.ps1` writes there, and it
+empties the directory before it starts, so a signature made for another tag or
+run cannot be uploaded.
 
 ### Publish
 

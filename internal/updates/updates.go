@@ -48,15 +48,15 @@ import (
 const ReleaseKey = "AAAAC3NzaC1lZDI1NTE5AAAAIDD7Ie9zRf76RynH052/Abkv5k2nzosQd2DihyQMixVR"
 
 // ReleaseNamespace is what Mohur's releases are signed for after LastShared.
-// Until then every denyfirst product signs its list for "file", with the same
-// key, so a good signature says only that denyfirst signed some list; this
+// Until then every denyfirst product signed its list for "file", with the same
+// key, so a good signature said only that denyfirst signed some list; this
 // says that the list is Mohur's.
 const ReleaseNamespace = "mohur-release@denyfirst.dev"
 
 // LastShared is the last release that is signed for "file". Every server up to
-// v0.2.0 takes nothing else, so this one still has to be, and it is the first
-// to read what comes after. release.ps1 refuses to sign a release for the
-// other of the two (a test holds the versions equal).
+// v0.2.0 takes nothing else, so this one still had to be, and it is the first
+// to read what comes after. release.ps1 signs no number up to it any more (a
+// test holds the versions equal).
 const LastShared = "v0.3.0"
 
 // Namespace is what release v is signed for. What is no release name gets the

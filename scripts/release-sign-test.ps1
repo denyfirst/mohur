@@ -1,9 +1,10 @@
 # Shows that release.ps1 signs a draft only when it holds exactly the files the
 # tag builds here, and leaves no signature behind otherwise. GitHub is a
 # stand-in, a gh function that serves a directory as the draft, and throwaway
-# keys sign. For the run it tags HEAD v0.0.0-rc0 in this checkout, a commit
-# beside HEAD v0.0.0-rc1, and HEAD v0.0.0-rc2 by a stranger; the tags are
-# removed again. Main is a stand-in too: a commit after HEAD that trusts the
+# keys sign. For the run it tags HEAD v9999.0.0-rc0 in this checkout, a commit
+# beside HEAD v9999.0.0-rc1, and HEAD v9999.0.0-rc2 by a stranger, a number no
+# release has, after the last one signed for "file"; the tags are removed again.
+# Main is a stand-in too: a commit after HEAD that trusts the
 # throwaway key. It needs a checkout with nothing in it that git ignores but
 # .work, as release.ps1 does: a worktree of its own.
 # Each stop of release.ps1 has a case here that fails once that stop alone is
@@ -16,9 +17,10 @@ param([string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
-$tag = 'v0.0.0-rc0'
-$other = 'v0.0.0-rc1'
-$strange = 'v0.0.0-rc2'
+$tag = 'v9999.0.0-rc0'
+$other = 'v9999.0.0-rc1'
+$strange = 'v9999.0.0-rc2'
+$purpose = 'mohur-release@denyfirst.dev'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mohur-sign-' + [guid]::NewGuid())
 $release = Join-Path $PSScriptRoot 'release.ps1'
 $signedDir = Join-Path $root '.work/signed'
@@ -66,9 +68,9 @@ function Get-Sha([string]$path) { (Get-FileHash -Algorithm SHA256 $path).Hash.To
 # bytes arrive unchanged; checked here on its own.
 function Test-Signature([string]$signers, [string]$list) {
   if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-    Invoke-Program { cmd /c "ssh-keygen -Y verify -f `"$signers`" -I releases@denyfirst.dev -n file -s `"$list.sig`" < `"$list`"" } | Out-Host
+    Invoke-Program { cmd /c "ssh-keygen -Y verify -f `"$signers`" -I releases@denyfirst.dev -n $purpose -s `"$list.sig`" < `"$list`"" } | Out-Host
   } else {
-    Invoke-Program { sh -c "ssh-keygen -Y verify -f '$signers' -I releases@denyfirst.dev -n file -s '$list.sig' < '$list'" } | Out-Host
+    Invoke-Program { sh -c "ssh-keygen -Y verify -f '$signers' -I releases@denyfirst.dev -n $purpose -s '$list.sig' < '$list'" } | Out-Host
   }
   return ($LASTEXITCODE -eq 0)
 }
@@ -132,8 +134,8 @@ try {
 
   $signers = "$tmp/signers"
   $strangers = "$tmp/strangers"
-  Write-Lf $signers ('releases@denyfirst.dev namespaces="file" ' + (Get-Content "$tmp/key.pub") + "`n")
-  Write-Lf $strangers ('releases@denyfirst.dev namespaces="file" ' + (Get-Content "$tmp/stranger.pub") + "`n")
+  Write-Lf $signers ("releases@denyfirst.dev namespaces=`"$purpose`" " + (Get-Content "$tmp/key.pub") + "`n")
+  Write-Lf $strangers ("releases@denyfirst.dev namespaces=`"$purpose`" " + (Get-Content "$tmp/stranger.pub") + "`n")
 
   # The draft a faithful build-release.yml would stage: this tag, built here.
   $built = Join-Path $root ".work/release/$tag"
@@ -224,11 +226,11 @@ try {
       Set = { $d = New-Draft more; Set-Record $d ($record + $runner + "tag v0.0.1`n"); $global:MohurDraft = $d } }
     'published' = @{ Why = 'a release that is already published'; Refuse = 'is already published'
       Set = { $global:MohurDraft = New-Draft published; $global:MohurIsDraft = 'false' } }
-    'purpose'   = @{ Why = 'a release that servers take only when it is signed for Mohur alone'; Refuse = 'No server would take v0.3.1-rc0 signed for "file"'; Tag = 'v0.3.1-rc0'
+    'purpose'   = @{ Why = 'a number that servers take only when it is signed for "file"'; Refuse = "No server would take v0.3.0-rc0 signed for $purpose"; Tag = 'v0.3.0-rc0'
       Set = { $global:MohurDraft = New-Draft purpose } }
     'nokey'     = @{ Why = 'a machine without the release key'; Refuse = "There is no signing key at $tmp/none"; Key = "$tmp/none"
       Set = { $global:MohurDraft = New-Draft nokey } }
-    'notag'     = @{ Why = 'a tag that is not here'; Refuse = 'There is no tag v0.0.0-rc9 here'; Tag = 'v0.0.0-rc9'
+    'notag'     = @{ Why = 'a tag that is not here'; Refuse = 'There is no tag v9999.0.0-rc9 here'; Tag = 'v9999.0.0-rc9'
       Set = { $global:MohurDraft = New-Draft notag } }
     'mute'      = @{ Why = 'a git that cannot say what is changed'; Refuse = 'git could not say whether the checkout has changes'
       Set = { $global:MohurDraft = New-Draft mute; Set-Shell @{ TMP = "$tmp/none"; TEMP = "$tmp/none"; TMPDIR = "$tmp/none" } } }
