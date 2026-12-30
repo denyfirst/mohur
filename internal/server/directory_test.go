@@ -157,7 +157,9 @@ func each(n int, v int64) []int64 {
 func TestContactsDoNotWaitForPartnersThatCannotBeReached(t *testing.T) {
 	_, alpha, partners, aylin, murad, clock := partnersLab(t, "beta.e2e.test", "delta.e2e.test", "gamma.e2e.test")
 	want := kamrans(partners)
-	fast, ask := 500*time.Millisecond, testDirWait+time.Second
+	// A read that waits for a partner that hangs takes testDirWait at least,
+	// so one that ends sooner waited for none.
+	fast, ask := testDirWait, testDirWait+time.Second
 
 	if got := within(t, aylin, false, ask); !slices.Equal(got, want) {
 		t.Fatalf("first read: %v", got)

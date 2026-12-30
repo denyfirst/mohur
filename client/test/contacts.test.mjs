@@ -108,13 +108,13 @@ test('partners\' DNS is looked up at once, for at most DNS_WAIT, and holds up no
   // While the lookups run, the queue is free: something queued now runs
   // before the read ends.
   const start = Date.now();
-  const read = e.syncContacts();
+  let ended = false;
+  const read = e.syncContacts().finally(() => { ended = true; });
   await sleep(50);
   await e.serial(async () => {});
-  const queued = Date.now() - start;
+  assert.equal(ended, false, 'something queued during the read waited for its end');
   await read;
   const took = Date.now() - start;
-  assert.ok(queued < 200, `something queued during the read ran after ${queued} ms`);
   // The read ends with DNS_WAIT, beta still hanging.
   assert.ok(took >= 380 && took < 1500, `the read took ${took} ms`);
   assert.deepEqual(looked, { 'beta.example': 1, 'gamma.example': 1, 'delta.example': 1 });
@@ -272,11 +272,12 @@ test('a lookup that runs is not started again, and its late answer is kept', { t
   answer(txtOf(beta));
   await sleep(10);
   // The late answer is kept: the next read needs no lookup, and does not
-  // wait for one.
+  // wait for one, which would take all of DNS_WAIT.
   e.net.txt = async () => { looked.again = true; return never(); };
+  Engine.DNS_WAIT = 5000;
   const start = Date.now();
   await e.syncContacts();
-  assert.ok(Date.now() - start < 250, 'the read waited for DNS');
+  assert.ok(Date.now() - start < 4000, 'the read waited for DNS');
   assert.equal(looked.again, undefined);
   assert.equal(e.vault.data.orgs['beta.example'].blocked, false);
 });
