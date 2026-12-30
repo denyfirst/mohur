@@ -102,29 +102,29 @@ func TestWhatAListKeepsIsNotCheckedAgain(t *testing.T) {
 }
 
 // One bad device ends the check of its person, so nothing after it is
-// checked. It is told by what it costs: a thousand people whose first device
-// is bad cost what a thousand devices do, not five thousand.
+// checked: people whose first device is bad cost what they would with that
+// device alone. The cost is counted in allocations, which each check of a
+// certificate makes and which, unlike its time, a busy computer does not
+// change.
 func TestABadDeviceEndsTheCheckOfItsPerson(t *testing.T) {
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	c := store.Connection{Domain: "beta.e2e.test", Key: proto.B64(pub)}
-	first, last := listed(1000, proto.MaxDevices, key), listed(1000, proto.MaxDevices, key)
-	for i := range first {
-		first[i].Devices[0].Issued = 2
-		last[i].Devices[proto.MaxDevices-1].Issued = 2
-	}
-	cost := func(list []proto.Person) time.Duration {
-		best := time.Hour
-		for range 3 {
-			began := time.Now()
+	// cost is what 100 people cost with so many devices, of which one is bad.
+	cost := func(devices, bad int) float64 {
+		list := listed(100, devices, key)
+		for i := range list {
+			list[i].Devices[bad].Issued = 2
+		}
+		return testing.AllocsPerRun(5, func() {
 			if got := checkDirectory(c, list, nil); len(got) != 0 {
 				t.Fatalf("%d kept", len(got))
 			}
-			best = min(best, time.Since(began))
-		}
-		return best
+		})
 	}
-	if a, b := cost(first), cost(last); 2*a > b {
-		t.Fatalf("a bad first device cost %v, a bad last one %v", a, b)
+	alone, first, last := cost(1, 0), cost(proto.MaxDevices, 0), cost(proto.MaxDevices, proto.MaxDevices-1)
+	// Whatever else runs in this process may add a little.
+	if first > 1.5*alone || last < 3*alone {
+		t.Fatalf("a bad device cost %v alone, %v before four others, %v after them", alone, first, last)
 	}
 }
 
