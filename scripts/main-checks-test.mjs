@@ -190,6 +190,9 @@ class Hub {
       child.stderr.on('data', (data) => { err += data; });
       child.on('error', fail);
       child.on('close', (code) => done({ code, out: out.replaceAll('\r\n', '\n'), err }));
+      // One that ends before it has read its input is told by what it said and
+      // how it ended, as any other is.
+      child.stdin.on('error', () => {});
       child.stdin.end(input);
     });
   }
@@ -351,6 +354,11 @@ add('on one commit: its own checks alone, and only those of the commit GitHub\'s
   hub.main = old;
   assert.equal(await hub.says(now), 'main|is on another commit');
   assert.equal(await hub.says(old), 'green');
+});
+add('a program that ends without reading its input is heard all the same', async (hub) => {
+  // More than a pipe holds, so the end always comes before all of it is written.
+  const { code, out } = await hub.start('sh', ['-c', 'echo said; exit 3'], 'x'.repeat(1 << 22));
+  assert.deepEqual([code, out], [3, 'said\n']);
 });
 add('words it does not know', async (hub) => {
   hub.passed();
