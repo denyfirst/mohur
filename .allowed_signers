@@ -1,8 +1,12 @@
-# Keys trusted to sign denyfirst releases, Mohur's among them.
+# The key trusted to sign Mohur's releases, and what it signs them for. It also
+# signs denyfirst's other products, but none of them for this purpose.
 #
 # Anyone can check a release with it:
 #   ssh-keygen -Y verify -f .allowed_signers -I releases@denyfirst.dev \
-#              -n file -s SHA256SUMS.sig < SHA256SUMS
+#              -n mohur-release@denyfirst.dev -s SHA256SUMS.sig < SHA256SUMS
+#
+# Releases up to v0.3.0 were signed for "file". This file as it is at their tag
+# checks them.
 #
 # mohurd carries the same key compiled in (internal/updates.ReleaseKey; a test
 # holds the two equal) and believes a release list only if this key signed it.
@@ -11,4 +15,4 @@
 # copy: signing happens on the maintainer's machine. If that ever changes,
 # this file changes with it, and its history is the record of when.
 
-releases@denyfirst.dev namespaces="file" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDD7Ie9zRf76RynH052/Abkv5k2nzosQd2DihyQMixVR denyfirst releases
+releases@denyfirst.dev namespaces="mohur-release@denyfirst.dev" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDD7Ie9zRf76RynH052/Abkv5k2nzosQd2DihyQMixVR denyfirst releases

@@ -26,6 +26,19 @@ OQAAAECuOvTv1nFosnvG7GSO7ZYlmMW9jItG2frbwH4H0k/9e64mpplxdHtgqaDOrzIxzN
 IEHgm4rSnP6FFK6szPBiYO
 -----END SSH SIGNATURE-----
 `
+
+	// The same with another such key, for what Mohur's releases are signed for:
+	//
+	//	ssh-keygen -Y sign -f testkey -n mohur-release@denyfirst.dev msg
+	releaseKey     = "AAAAC3NzaC1lZDI1NTE5AAAAIOnUVswKxrEPDVe7yOkUGqVcLcE+Nvq+WW5FKfn6mQZS"
+	releaseMessage = "mohurd_v0.4.0_linux_amd64 test\n"
+	releaseSig     = `-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg6dRWzArGsQ8NV7vI6RQapVwtwT
+42+r5ZbkUp+fqZBlIAAAAbbW9odXItcmVsZWFzZUBkZW55Zmlyc3QuZGV2AAAAAAAAAAZz
+aGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5AAAAQK/GAgDj2ojQDnKWrQGiju1sTHlqPz1Rzo
+JNxLEQjQCYQQiPRV83gJjj0g1BIo8ZPHkDzWwr52A8feyzAbUAqAA=
+-----END SSH SIGNATURE-----
+`
 )
 
 func str(b []byte, v []byte) []byte {
@@ -129,6 +142,18 @@ func TestSignatureFromSSHKeygenVerifies(t *testing.T) {
 	other, _ := ParseKey(base64.StdEncoding.EncodeToString(keyBlob(pub)))
 	if Verify(other, "file", []byte(vectorMessage), []byte(vectorSig)) == nil {
 		t.Fatal("another key verified ssh-keygen's signature")
+	}
+	release, err := ParseKey(releaseKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(release, "mohur-release@denyfirst.dev", []byte(releaseMessage), []byte(releaseSig)); err != nil {
+		t.Fatalf("ssh-keygen's signature of a release: %v", err)
+	}
+	for _, other := range []string{"file", "porch-release@denyfirst.dev"} {
+		if Verify(release, other, []byte(releaseMessage), []byte(releaseSig)) == nil {
+			t.Fatalf("a signature for Mohur's releases verified for %s", other)
+		}
 	}
 }
 

@@ -6,7 +6,7 @@
 // Anyone can check the same signature without Mohur:
 //
 //	ssh-keygen -Y verify -f .allowed_signers -I releases@denyfirst.dev \
-//	           -n file -s SHA256SUMS.sig < SHA256SUMS
+//	           -n mohur-release@denyfirst.dev -s SHA256SUMS.sig < SHA256SUMS
 package sshsig
 
 import (

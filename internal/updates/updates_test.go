@@ -196,9 +196,9 @@ func TestEachReleaseIsReadOnlyWhenSignedForItsPurpose(t *testing.T) {
 	}
 }
 
-// What the next release is signed for is written in several places, and one
-// that is left behind signs a release nobody can check, or checks for the
-// wrong thing. They all say the same, and it is one the server reads.
+// What a release is signed for is written in several places, and one that
+// differs signs a release nobody can check, or checks for the wrong thing. They
+// all say what the server reads after LastShared.
 func TestEveryPlaceNamesTheSamePurpose(t *testing.T) {
 	read := func(name string) string {
 		raw, err := os.ReadFile(filepath.Join("..", "..", name))
@@ -216,7 +216,7 @@ func TestEveryPlaceNamesTheSamePurpose(t *testing.T) {
 			signers = strings.TrimSuffix(strings.TrimPrefix(f[1], `namespaces="`), `"`)
 		}
 	}
-	if signers != "file" && signers != ReleaseNamespace {
+	if signers != ReleaseNamespace {
 		t.Fatalf(".allowed_signers trusts the key for %q", signers)
 	}
 	for _, place := range []struct {
@@ -225,6 +225,7 @@ func TestEveryPlaceNamesTheSamePurpose(t *testing.T) {
 	}{
 		{".allowed_signers", `-n (\S+) -s SHA256SUMS`, 1},
 		{"scripts/release.ps1", `(?m)^\$Namespace = '([^']*)'`, 1},
+		{"internal/sshsig/sshsig.go", `-n (\S+) -s SHA256SUMS`, 1},
 		{"scripts/release-verify.sh", `-I releases@denyfirst\.dev -n (\S+)`, 1},
 		{"docs/INSTALL.md", `-n (\S+) -s SHA256SUMS`, 1},
 		{"docs/INSTALL.md", `echo 'releases@denyfirst\.dev namespaces="([^"]*)" ssh-ed25519 `, 1},
@@ -236,8 +237,8 @@ func TestEveryPlaceNamesTheSamePurpose(t *testing.T) {
 			t.Errorf("%s names a purpose %d time(s) as %s, want %d", place.file, len(found), place.pattern, place.times)
 		}
 		for _, m := range found {
-			if m[1] != signers {
-				t.Errorf("%s says %q, .allowed_signers %q", place.file, m[1], signers)
+			if m[1] != ReleaseNamespace {
+				t.Errorf("%s says %q, the server takes %q", place.file, m[1], ReleaseNamespace)
 			}
 		}
 	}

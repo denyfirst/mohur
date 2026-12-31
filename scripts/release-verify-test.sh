@@ -11,7 +11,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
 ssh-keygen -q -t ed25519 -N '' -C test -f "${tmp}/key"
 ssh-keygen -q -t ed25519 -N '' -C other -f "${tmp}/other"
-printf 'releases@denyfirst.dev namespaces="file" %s\n' "$(cat "${tmp}/key.pub")" >"${tmp}/signers"
+printf 'releases@denyfirst.dev namespaces="mohur-release@denyfirst.dev" %s\n' "$(cat "${tmp}/key.pub")" >"${tmp}/signers"
 rel="${tmp}/release"
 amd64=$(cd "${build}" && ls mohurd_*_linux_amd64)
 arm64=$(cd "${build}" && ls mohurd_*_linux_arm64)
@@ -19,7 +19,7 @@ arm64=$(cd "${build}" && ls mohurd_*_linux_arm64)
 
 # A fresh copy of the build as a release, with the three lines the workflow
 # adds to BUILD, signed with the given key and purpose (the test key, for
-# files, by default).
+# Mohur's releases, by default).
 runner() { printf 'goroot /home/runner/sdk/go\nrunner Linux X64\nworkflow 4711\n'; }
 release() {
 	rm -rf "${rel}"
@@ -30,7 +30,7 @@ release() {
 }
 sign() {
 	rm -f "${rel}/SHA256SUMS.sig"
-	ssh-keygen -q -Y sign -f "${1:-${tmp}/key}" -n "${2:-file}" "${rel}/SHA256SUMS" 2>/dev/null
+	ssh-keygen -q -Y sign -f "${1:-${tmp}/key}" -n "${2:-mohur-release@denyfirst.dev}" "${rel}/SHA256SUMS" 2>/dev/null
 }
 # The list as release-build.ps1 writes it, for files changed after the build.
 relist() {
@@ -61,8 +61,10 @@ expect refused "no signature"
 release; sign "${tmp}/other"
 expect refused "signed by a key that is not denyfirst's"
 
-release; sign "${tmp}/key" git
-expect refused "signed by denyfirst's key for something other than files"
+for purpose in file git porch-release@denyfirst.dev; do
+	release; sign "${tmp}/key" "${purpose}"
+	expect refused "signed by denyfirst's key for ${purpose}"
+done
 
 release; sign; printf 'x' | dd of="${rel}/${amd64}" bs=1 seek=4096 conv=notrunc 2>/dev/null
 expect refused "a file changed after signing"

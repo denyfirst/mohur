@@ -84,23 +84,27 @@ SERVER=mohur.example.com
 A=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 mkdir -p ~/"mohur-${V}" && cd ~/"mohur-${V}"
 for f in "mohurd_${V}_linux_${A}" install.sh SHA256SUMS SHA256SUMS.sig; do for try in 1 2 3; do curl -fsSLO "https://github.com/denyfirst/mohur/releases/download/${V}/${f}" && break; sleep 2; done; done
-echo 'releases@denyfirst.dev namespaces="file" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDD7Ie9zRf76RynH052/Abkv5k2nzosQd2DihyQMixVR' > allowed_signers
-ssh-keygen -Y verify -f allowed_signers -I releases@denyfirst.dev -n file -s SHA256SUMS.sig < SHA256SUMS && awk -v f="mohurd_${V}_linux_${A}" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " $2 { n[$2]++ } END { exit !(n[f] == 1 && n["install.sh"] == 1) }' SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && test -f install.sh && test -f "mohurd_${V}_linux_${A}" || { rm -f "mohurd_${V}_linux_${A}" install.sh; echo 'STOP: the download failed or did not verify, and was removed'; }
+echo 'releases@denyfirst.dev namespaces="mohur-release@denyfirst.dev" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDD7Ie9zRf76RynH052/Abkv5k2nzosQd2DihyQMixVR' > allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I releases@denyfirst.dev -n mohur-release@denyfirst.dev -s SHA256SUMS.sig < SHA256SUMS && awk -v f="mohurd_${V}_linux_${A}" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " $2 { n[$2]++ } END { exit !(n[f] == 1 && n["install.sh"] == 1) }' SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && test -f install.sh && test -f "mohurd_${V}_linux_${A}" || { rm -f "mohurd_${V}_linux_${A}" install.sh; echo 'STOP: the download failed or did not verify, and was removed'; }
 rm -f allowed_signers SHA256SUMS SHA256SUMS.sig
 sudo sh install.sh --binary="mohurd_${V}_linux_${A}" --server="${SERVER}"
 ```
 
-The check has to print `Good "file" signature for releases@denyfirst.dev with
-ED25519 key SHA256:ut6bginhZ4lZINMSXNDv3vJ6fyvmDHhtnoBJH0/Nr9Y`, then
-`install.sh: OK` and `mohurd_…: OK`. Otherwise it prints `STOP` and removes
-what it downloaded, so the last line has nothing to install. Each line is safe
-to paste on its own: one runs whether or not the one before it worked.
+The check has to print `Good "mohur-release@denyfirst.dev" signature for
+releases@denyfirst.dev with ED25519 key
+SHA256:ut6bginhZ4lZINMSXNDv3vJ6fyvmDHhtnoBJH0/Nr9Y`, then `install.sh: OK` and
+`mohurd_…: OK`. Otherwise it prints `STOP` and removes what it downloaded, so
+the last line has nothing to install. Each line is safe to paste on its own:
+one runs whether or not the one before it worked.
 
 Each file is tried up to three times, so a dropped connection is not the end:
 a `curl:` error above a good check is a try that was repeated. `STOP` with
 `curl:` errors above it means a download kept failing, or `V` names no
 release; check `V` and paste the lines again.
-`STOP` without them means a file is not what the release's signed list says.
+`STOP` without them means a file is not what the release's signed list says,
+or that `V` is v0.3.0 or older. Those were signed in another way, which
+[the page of v0.3.0](https://github.com/denyfirst/mohur/blob/v0.3.0/docs/INSTALL.md)
+checks.
 
 The key is written out rather than fetched: a key fetched from GitHub comes
 from the same place as the release, and whoever could replace one could
@@ -216,9 +220,11 @@ that starts it once that is put right. Releases up to v0.2.0 do not check this y
 and their `mohurd upgrade` still puts the program it replaced back when a
 service does not come back.
 
-When GitHub goes on naming an older release, upgrade by hand to the one the
-page knows. On the server, run the install lines with that release as `V`,
-all but the last, and then
+Upgrade by hand when GitHub goes on naming an older release, to the one the
+page knows, and on a server older than v0.3.0, to the latest. Such a server
+cannot check the releases after v0.3.0: it says that the release list does not
+verify, and not to update. On the server, run the install lines with that
+release as `V`, all but the last, and then
 
 ```sh
 sudo sh install.sh --binary="mohurd_${V}_linux_${A}"

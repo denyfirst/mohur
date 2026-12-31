@@ -1,6 +1,6 @@
 # Status
 
-27 December 2026. v0.3.0 is released; no users yet.
+30 December 2026. v0.3.0 is released; no users yet.
 
 ## Works, with tests
 
@@ -753,8 +753,8 @@
   the machine takes what the build downloads from Go's checksum database. The
   release check accepts a signed release
   that its tag builds and refuses one with no signature, signed by another
-  key or for something other than files, with a file changed after signing,
-  with an unlisted or a missing file, whose signed list is not what the
+  key or for something other than Mohur's releases, with a file changed after
+  signing, with an unlisted or a missing file, whose signed list is not what the
   tag builds, or whose `BUILD` is missing, names another tag, commit, Go or
   build script, or holds anything more. The release holds the install script on
   its signed list. The install lines in INSTALL.md are run as pasted against a
@@ -792,10 +792,12 @@
   fetched; a download that broke off; and a signing that fails or leaves
   nothing. Nothing `main` holds
   runs there, and no script of the checkout before it was compared. It runs in
-  Windows PowerShell and on Linux. It refuses to sign a release after v0.3.0
-  for `file`. A server reads a list only when it is signed for the purpose of
-  the release it names: `file` up to v0.3.0, Mohur's own after it, never
-  another product's.
+  Windows PowerShell and on Linux. It signs for Mohur alone, and no number up to
+  v0.3.0, which servers take only when signed for `file`. A server reads a list
+  only when it is signed for the purpose of the release it names: `file` up to
+  v0.3.0, Mohur's own after it, never another product's. A signature that
+  `ssh-keygen` made for that purpose is read, and every script and page that
+  names it says the same.
   Release tags, in a throwaway repository with throwaway keys: taken when
   signed by a key `main` lists, under their own name, on `main`; refused with
   a name that is none (a line break or another script's digits in it), as a
@@ -1021,6 +1023,19 @@
   other. The install lines of v0.3.0 put it on one of the machines anew, and
   pasted again they changed nothing. The certificates were the lab's own, not
   from Let's Encrypt.
+- The upgrade from v0.3.0, on 30 December 2026: three organizations on one
+  virtual machine, on the released program, with the app of that release. One
+  got the code of v0.4.0 while mail, a file, invites, a partner's request, a
+  report and a message typed while its server was down waited, then a second
+  one; the third stayed. The program was put in place by hand, as before.
+  Everything was kept, and what waited arrived once. Apps and servers of both
+  releases wrote to each other, and partners of both asked, accepted, declined,
+  cancelled, disconnected and connected again, also when both asked at once.
+  v0.3.0 refused the data that the new server had opened and changed nothing.
+  The copy that v0.3.0 had made was put back; whoever had joined since was gone
+  then, and there again, without a new invite, once that was undone. A copy cut
+  short was refused. A profile made in the window of app 0.3.0 opened in the new
+  one with its whole conversation.
 
 ## Tried on real servers
 
@@ -1045,8 +1060,6 @@
 
 ## Not yet
 
-- Releases signed for Mohur alone. The server reads them already; the first is
-  the one after v0.3.0, as `docs/RELEASING.md` says.
 - A proxy in front of the server.
 - A Microsoft Store listing. The Windows package (MSIX) builds and installs;
   see [packaging/windows](../packaging/windows/README.md). Updates will come
