@@ -1,6 +1,6 @@
 # Status
 
-30 December 2026. v0.3.0 is released; no users yet.
+1 January 2027. v0.4.0 is released; no users yet.
 
 ## Works, with tests
 
@@ -1036,6 +1036,22 @@
   then, and there again, without a new invite, once that was undone. A copy cut
   short was refused. A profile made in the window of app 0.3.0 opened in the new
   one with its whole conversation.
+- v0.4.0 as released, on 1 January 2027: one virtual machine got v0.3.0 and
+  another v0.2.0, each with the install lines of that release, and two people
+  on each wrote to each other with the app of that time. On the first **Check
+  now** showed v0.4.0, and `sudo mohurd upgrade` took it there. On the second
+  both said that the release list does not verify, and not to update, and
+  changed nothing; the lines for an upgrade by hand took it straight to v0.4.0.
+  What ran then was the published file. The admins signed in as before, the
+  organizations' keys and people were the same, and what had waited arrived in
+  the apps of before. App 0.4.0 opened the conversations of both older ones.
+  Then the two organizations connected and wrote to each other. The install
+  lines of v0.4.0 put it on one of the machines anew, and pasted again they
+  changed nothing. The certificates were the lab's own, not from Let's Encrypt.
+  The servers that these machines had before were put back and upgraded too.
+  There `sudo mohurd upgrade` said at first that GitHub could not be reached:
+  the name server there answers some questions only after seven to twelve
+  seconds. Nothing was changed, and run again it went through.
 
 ## Tried on real servers
 
@@ -1055,8 +1071,9 @@
   admin saw the person's two devices on the People page. Then one admin
   removed an added computer and the other person removed theirs, and both
   removed apps deleted their keys and conversations.
-- On 27 December 2026 `sudo mohurd upgrade` took both from v0.2.0 to v0.3.0.
-  Their public pages answer, with their certificates and the new version.
+- On 27 December 2026 `sudo mohurd upgrade` took both from v0.2.0 to v0.3.0,
+  and on 1 January 2027 from v0.3.0 to v0.4.0. Each time their public pages
+  answered afterwards, with their certificates and the new version.
 
 ## Not yet
 
