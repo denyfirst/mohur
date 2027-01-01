@@ -53,7 +53,7 @@ const faults = {
     ['a Go file out of form', add('internal/store/form.go', 'package store\n\n  var form = 1\n'), 'gofmt would change: internal'],
     ['a page script that does not parse', add('client/src/renderer/half.mjs', 'export const half = {\n'), 'reading client/src/renderer/half.mjs failed'],
     ['an admin page script that does not parse', add('web/half.mjs', 'export const half = {\n'), 'reading web/half.mjs failed'],
-    ['a pinned version nobody looks at', swap('client/package.json', '"electron": "45.8.2"', '"electron": "^45.8.2"'), 'reading the pinned versions failed'],
+    ['a pinned version nobody looks at', swap('client/package.json', '"electron": "45.8.3"', '"electron": "^45.8.3"'), 'reading the pinned versions failed'],
     ['a release job that can write and runs the tests', swap('.github/workflows/build-release.yml', '    permissions:\n      contents: write\n    steps:\n', '    permissions:\n      contents: write\n    steps:\n      - run: go test ./...\n'), 'reading the release workflow failed'],
     ['a go.mod that go mod tidy would change', swap('go.mod', 'golang.org/x/text v0.45.0 // indirect', 'golang.org/x/text v0.45.0'), 'go mod tidy: go.mod or go.sum is not as it leaves them'],
     ['a package that is linked and must not be', (dir) => {
