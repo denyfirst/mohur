@@ -1418,7 +1418,11 @@ and a test holds every place that names the purpose equal.
 
 The upgrade installs the latest release, straight from any older one, and only
 when it is newer and its hash is on the verified list; it renames it into
-place and restarts every running `mohurd` unit. Nothing older is kept or put
+place and restarts every running `mohurd` unit. It asks GitHub up to three
+times for the list and for the program, only when GitHub could not be reached:
+what does not verify ends it at once. A check asks once. Both look GitHub's
+names up as whole names, never below the server's own domain, and say when it
+is the server's name server that gave nothing. Nothing older is kept or put
 back: when a unit does not come up, it says so, with the `journalctl` line
 that shows why. The desktop app is updated by the Microsoft Store and has no
 update code.

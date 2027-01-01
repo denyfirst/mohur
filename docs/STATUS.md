@@ -578,8 +578,10 @@
   newer and its hash is on the list, restarts only mohurd units, each of them
   also when one before it fails, and keeps
   nothing older: every service that does not come up is named with the line
-  that shows why; the admin calls refuse other sites, signed-out browsers
-  and malformed choices.
+  that shows why. It asks three times when GitHub cannot be reached, never
+  again for what does not verify, and says when it is the server's own name
+  server that gave nothing, as the Server page does; the admin calls refuse
+  other sites, signed-out browsers and malformed choices.
   Never an older release: the database keeps the newest release that
   opened it, by number (v0.10.0 after v0.9.9), and an older release refuses
   it before writing anything; restore refuses a copy of data a newer
@@ -1052,6 +1054,11 @@
   There `sudo mohurd upgrade` said at first that GitHub could not be reached:
   the name server there answers some questions only after seven to twelve
   seconds. Nothing was changed, and run again it went through.
+- The upgrade's tries, after v0.4.0, on 1 January 2027, on the same machines:
+  with a name server that stayed silent the command asked three times, named
+  it and changed nothing, in 40 seconds; with one that came back meanwhile it
+  went on by itself and installed the release. Nothing was changed either when
+  the name server refused, when it gave a private address, and after Ctrl+C.
 
 ## Tried on real servers
 

@@ -74,7 +74,9 @@ const Releases = "https://github.com/denyfirst/mohur/releases/"
 const (
 	maxSums     = 16 << 10
 	maxBinary   = 64 << 20
-	timeout     = 30 * time.Second
+	timeout     = 30 * time.Second // for a list and its signature
+	fileTimeout = 5 * time.Minute  // for a program
+	nameTimeout = 12 * time.Second // for one name: a list needs two of them
 	maxRedirect = 5
 	userAgent   = "mohurd"
 )
@@ -93,6 +95,24 @@ var (
 	ErrNotVerified = errors.New("the release list GitHub served does not verify with denyfirst's release key: do not update")
 	ErrUnreadable  = errors.New("the release list could not be read")
 )
+
+// noName is ErrUnreachable when the reason is not GitHub but what this server
+// asks for names, which its operator can look at. The host is one of
+// allowedHosts.
+type noName struct {
+	host string
+	late bool
+}
+
+func (e *noName) Error() string {
+	did := "gave no public address for "
+	if e.late {
+		did = "did not answer in time when asked for "
+	}
+	return ErrUnreachable.Error() + ": this server's name server " + did + e.host
+}
+
+func (e *noName) Unwrap() error { return ErrUnreachable }
 
 // artifact is a release file whose name carries the version, matched whole.
 var artifact = regexp.MustCompile(`^mohurd_(v\d{1,4}\.\d{1,4}\.\d{1,4})_linux_(amd64|arm64)$`)
@@ -162,7 +182,7 @@ func (c *Checker) File(ctx context.Context, r Release, name string) ([]byte, err
 	if !ok {
 		return nil, ErrUnreadable
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 	data, err := fetch(ctx, c.http(), c.base()+"download/"+r.Version+"/"+name, maxBinary)
 	if err != nil {
@@ -258,6 +278,10 @@ func ReadList(sums []byte) (Release, error) {
 type publicDialer struct {
 	lookup func(ctx context.Context, host string) ([]net.IPAddr, error)
 	dial   func(ctx context.Context, network, addr string) (net.Conn, error)
+	// wait is how long a name may take; zero is nameTimeout. It is shorter
+	// than what the caller has, so that a name that gets no answer is called
+	// that.
+	wait time.Duration
 }
 
 func (d publicDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -265,20 +289,40 @@ func (d publicDialer) DialContext(ctx context.Context, network, addr string) (ne
 	if err != nil || port != "443" {
 		return nil, ErrUnreachable
 	}
-	ips, err := d.lookup(ctx, host)
+	ips, err := d.addresses(ctx, host)
 	if err != nil {
-		return nil, ErrUnreachable
+		var de *net.DNSError
+		return nil, &noName{host: host, late: errors.As(err, &de) && de.IsTimeout}
 	}
 	for _, ip := range ips {
 		if discover.Public(ip.IP) {
 			return d.dial(ctx, network, net.JoinHostPort(ip.IP.String(), port))
 		}
 	}
-	return nil, ErrUnreachable
+	return nil, &noName{host: host}
+}
+
+// addresses asks for host as the whole name it is. Without the dot at its end
+// a name that got no answer is asked for once more below the domain this
+// server is in, which takes as long again and is no name of GitHub's.
+func (d publicDialer) addresses(ctx context.Context, host string) ([]net.IPAddr, error) {
+	wait := d.wait
+	if wait <= 0 {
+		wait = nameTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if net.ParseIP(host) == nil {
+		host = strings.TrimSuffix(host, ".") + "."
+	}
+	return d.lookup(ctx, host)
 }
 
 func newClient(roots *x509.CertPool) *http.Client {
-	d := publicDialer{lookup: net.DefaultResolver.LookupIPAddr, dial: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}
+	return clientOver(publicDialer{lookup: net.DefaultResolver.LookupIPAddr, dial: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}, roots)
+}
+
+func clientOver(d publicDialer, roots *x509.CertPool) *http.Client {
 	return &http.Client{
 		Timeout:       10 * time.Minute,
 		CheckRedirect: checkRedirect,
@@ -288,7 +332,9 @@ func newClient(roots *x509.CertPool) *http.Client {
 			TLSClientConfig:     &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 10 * time.Second,
 			MaxIdleConnsPerHost: 1,
-			IdleConnTimeout:     5 * time.Second,
+			// Kept while a list is fetched, so that its signature needs no
+			// name looked up again, which a slow name server makes too long.
+			IdleConnTimeout: timeout,
 		},
 	}
 }
@@ -316,6 +362,10 @@ func fetch(ctx context.Context, client *http.Client, raw string, limit int64) ([
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := client.Do(req)
 	if err != nil {
+		var name *noName
+		if errors.As(err, &name) {
+			return nil, name
+		}
 		return nil, ErrUnreachable
 	}
 	defer resp.Body.Close()
@@ -323,7 +373,9 @@ func fetch(ctx context.Context, client *http.Client, raw string, limit int64) ([
 		return nil, ErrUnreachable
 	}
 	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, io.LimitReader(resp.Body, limit+1)); err != nil {
+	// A connection that is given up at its end can close as one that said all
+	// it had. What was read then may be half a file, which is no bad one.
+	if _, err := io.Copy(&buf, io.LimitReader(resp.Body, limit+1)); err != nil || ctx.Err() != nil {
 		return nil, ErrUnreachable
 	}
 	if int64(buf.Len()) > limit {

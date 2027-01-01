@@ -211,6 +211,12 @@ file's hash, replaces the program and restarts every running `mohurd`
 service. It goes straight to the latest release: from 1 to 3, not through
 2. Data, keys and settings stay as they are.
 
+When GitHub cannot be reached, it asks again, three times in all, and then
+ends with nothing changed. When the reason is the server's own name server, it
+says so, and `getent hosts github.com` on the server shows what that gives. A
+list or a program that does not verify is never asked for again: the command
+ends at once. Ctrl+C while it asks ends it too, with nothing changed.
+
 Mohur never goes back to an older release. The data keeps the newest release
 that opened it, and an older one refuses to start on it, saying which release
 to install instead. So nothing older is kept or put back. Every service is
