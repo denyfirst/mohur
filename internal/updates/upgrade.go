@@ -36,16 +36,61 @@ type Upgrader struct {
 	// Settle is how long to wait after a restart before asking; zero is two
 	// seconds.
 	Settle time.Duration
+	// Pause is how long to wait before asking GitHub again; zero is five
+	// seconds.
+	Pause time.Duration
 
 	Out io.Writer
+
+	within time.Duration // replaces fileTimeout in tests
 }
+
+// tries is how often each of the two downloads is asked for.
+const tries = 3
 
 // ErrUpToDate means there is nothing newer to install.
 var ErrUpToDate = errors.New("up to date")
 
+// errStopped is for an operator who pressed Ctrl+C before anything was
+// replaced.
+var errStopped = errors.New("stopped; nothing was installed")
+
 func (u *Upgrader) say(format string, args ...any) {
 	if u.Out != nil {
 		fmt.Fprintf(u.Out, format+"\n", args...)
+	}
+}
+
+// try downloads with get, and again when GitHub could not be reached: a name
+// that got its answer too late, or a connection that broke, is often there the
+// next time. Every other answer stands. What does not verify is not asked for
+// until it does.
+func (u *Upgrader) try(ctx context.Context, get func(context.Context) error) error {
+	pause := u.Pause
+	if pause <= 0 {
+		pause = 5 * time.Second
+	}
+	for n := 1; ; n++ {
+		err := get(ctx)
+		if !errors.Is(err, ErrUnreachable) {
+			return err
+		}
+		if n < tries && ctx.Err() == nil {
+			u.say("%v. Trying again in a moment, %d of %d…", err, n+1, tries)
+			select {
+			case <-ctx.Done():
+			case <-time.After(pause):
+				continue
+			}
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return errStopped
+		}
+		var name *noName
+		if errors.As(err, &name) {
+			return fmt.Errorf("%w. Nothing was installed. See what getent hosts %s gives on this server, and run the upgrade again once that is a public address", err, name.host)
+		}
+		return fmt.Errorf("%w. Nothing was installed. Run the upgrade again later", err)
 	}
 }
 
@@ -56,7 +101,11 @@ func (u *Upgrader) say(format string, args ...any) {
 // to see why.
 func (u *Upgrader) Run(ctx context.Context) error {
 	u.say("Asking GitHub for the latest signed release list…")
-	r, err := u.Checker.Latest(ctx)
+	var r Release
+	err := u.try(ctx, func(ctx context.Context) (err error) {
+		r, err = u.Checker.Latest(ctx)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -77,7 +126,19 @@ func (u *Upgrader) Run(ctx context.Context) error {
 		return fmt.Errorf("release %s has no build for %s", r.Version, u.Arch)
 	}
 	u.say("Downloading %s and checking it against the signed list…", name)
-	data, err := u.Checker.File(ctx, r, name)
+	var data []byte
+	// All tries together get the time of one, so a link too slow for the
+	// program does not keep the operator three times as long.
+	within := u.within
+	if within <= 0 {
+		within = fileTimeout
+	}
+	fileCtx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	err = u.try(fileCtx, func(ctx context.Context) (err error) {
+		data, err = u.Checker.File(ctx, r, name)
+		return err
+	})
 	if err != nil {
 		return err
 	}

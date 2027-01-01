@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -360,6 +362,112 @@ func TestChecksReachOnlyPublicAddressesOnPort443(t *testing.T) {
 	}
 }
 
+// A name is asked for as the whole name it is, and only so long that a name
+// server which gives no answer is what the message names.
+func TestANameServerThatGivesNothingIsNamed(t *testing.T) {
+	_, priv := newKey(t)
+	pub := priv.Public().(ed25519.PublicKey)
+	// A name server on this machine that says nothing, or answers each question
+	// with an error.
+	server := func(rcode byte) *net.Resolver {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pc.Close() })
+		go func() {
+			buf := make([]byte, 1500)
+			for {
+				n, from, err := pc.ReadFrom(buf)
+				if err != nil {
+					return
+				}
+				if rcode == 0 || n < 12 {
+					continue
+				}
+				buf[2] |= 0x80
+				buf[3] = buf[3]&0xf0 | rcode
+				_, _ = pc.WriteTo(buf[:n], from)
+			}
+		}()
+		return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "udp", pc.LocalAddr().String())
+		}}
+	}
+	private := func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.IPv4(192, 168, 1, 1)}}, nil
+	}
+	none := func(context.Context, string) ([]net.IPAddr, error) { return nil, nil }
+	late := "GitHub could not be reached: this server's name server did not answer in time when asked for github.com"
+	nothing := "GitHub could not be reached: this server's name server gave no public address for github.com"
+	for _, c := range []struct {
+		name   string
+		lookup func(context.Context, string) ([]net.IPAddr, error)
+		want   string
+	}{
+		{"no answer", server(0).LookupIPAddr, late},
+		{"an answer that it failed", server(2).LookupIPAddr, nothing},
+		{"no such name", server(3).LookupIPAddr, nothing},
+		{"private addresses only", private, nothing},
+		{"no address", none, nothing},
+	} {
+		d := publicDialer{wait: 200 * time.Millisecond, lookup: c.lookup, dial: func(context.Context, string, string) (net.Conn, error) {
+			t.Errorf("%s: dialed", c.name)
+			return nil, errors.New("not dialing in a test")
+		}}
+		if c.want == nothing {
+			d.wait = 10 * time.Second
+		}
+		s := &Service{Checker: &Checker{Client: clientOver(d, nil), Key: sshsigtest.KeyText(pub)}, Settings: &memSettings{}, Running: "v0.1.0"}
+		if _, err := s.Checker.Latest(context.Background()); !errors.Is(err, ErrUnreachable) || err.Error() != c.want {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		// The admin page is told the same, and that it is no bad list.
+		if st := s.CheckNow(context.Background()); st.Error != c.want || st.Tampered {
+			t.Errorf("%s: the page is told %+v", c.name, st)
+		}
+	}
+	// What breaks after the name was answered is not put on the name server.
+	d := publicDialer{lookup: func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.IPv4(140, 82, 121, 4)}}, nil
+	}, dial: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("refused") }}
+	c := &Checker{Client: clientOver(d, nil), Key: sshsigtest.KeyText(pub)}
+	if _, err := c.Latest(context.Background()); err != ErrUnreachable {
+		t.Errorf("a refused connection: %v", err)
+	}
+}
+
+func TestANameIsAskedForWholeAndForALimitedTime(t *testing.T) {
+	for host, want := range map[string]string{"github.com": "github.com.", "github.com.": "github.com.", "127.0.0.1": "127.0.0.1", "::1": "::1"} {
+		var asked string
+		var left time.Duration
+		d := publicDialer{lookup: func(ctx context.Context, name string) ([]net.IPAddr, error) {
+			asked = name
+			if end, ok := ctx.Deadline(); ok {
+				left = time.Until(end)
+			}
+			return nil, nil
+		}}
+		_, _ = d.DialContext(context.Background(), "tcp", net.JoinHostPort(host, "443"))
+		if asked != want {
+			t.Errorf("%s: asked for %q, want %q", host, asked, want)
+		}
+		if left <= 0 || left > nameTimeout {
+			t.Errorf("%s: a name may take %v", host, left)
+		}
+	}
+	// A list needs two names, GitHub's and the one it is sent on to, and the
+	// time to read it.
+	if 2*nameTimeout >= timeout {
+		t.Errorf("two names may take %v of the %v a list has", 2*nameTimeout, timeout)
+	}
+	// It needs no third: GitHub's connection is still there for the signature
+	// when the other name took its time.
+	if kept := newClient(nil).Transport.(*http.Transport).IdleConnTimeout; kept <= nameTimeout {
+		t.Errorf("a connection is kept for %v, and a name may take %v", kept, nameTimeout)
+	}
+}
+
 type memSettings struct {
 	mu     sync.Mutex
 	on     bool
@@ -644,6 +752,7 @@ type upgrade struct {
 	// refused do not restart, and go on as they are; down do not come back.
 	refused, down []string
 	said          strings.Builder
+	pause, within time.Duration
 }
 
 func newUpgrade(t *testing.T) *upgrade {
@@ -655,7 +764,15 @@ func newUpgrade(t *testing.T) *upgrade {
 }
 
 func (u *upgrade) run(c *Checker, running, arch string) error {
-	up := &Upgrader{Checker: c, Running: running, Exe: u.exe, Arch: arch, Settle: time.Millisecond, Out: &u.said,
+	return u.runIn(context.Background(), c, running, arch)
+}
+
+func (u *upgrade) runIn(ctx context.Context, c *Checker, running, arch string) error {
+	pause := u.pause
+	if pause == 0 {
+		pause = time.Millisecond
+	}
+	up := &Upgrader{Checker: c, Running: running, Exe: u.exe, Arch: arch, Settle: time.Millisecond, Pause: pause, within: u.within, Out: &u.said,
 		Units: func() ([]string, error) { return u.units, nil },
 		Restart: func(unit string) error {
 			u.restarted = append(u.restarted, unit)
@@ -665,7 +782,7 @@ func (u *upgrade) run(c *Checker, running, arch string) error {
 			return nil
 		},
 		Active: func(unit string) bool { return u.active && !slices.Contains(u.down, unit) }}
-	return up.Run(context.Background())
+	return up.Run(ctx)
 }
 
 func (u *upgrade) binary(t *testing.T) string {
@@ -763,6 +880,247 @@ func TestUpgradeRefusesAnythingItCannotVerify(t *testing.T) {
 		if _, err := os.Stat(u.exe + ".new"); !os.IsNotExist(err) {
 			t.Errorf("%s: a partial download was left", tc.name)
 		}
+	}
+}
+
+// failing answers the first n requests for path as how says, and everything
+// else as h does.
+func (h *host) failing(path string, n int, how string) {
+	next := h.srv.Config.Handler
+	h.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		fail := r.URL.Path == path && h.hits[path] < n
+		if fail {
+			h.hits[path]++
+		}
+		h.mu.Unlock()
+		switch {
+		case !fail:
+			next.ServeHTTP(w, r)
+		case how == "busy":
+			http.Error(w, "try later", http.StatusServiceUnavailable)
+		case how == "cut":
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte("half"))
+		case how == "broken":
+			panic(http.ErrAbortHandler)
+		case how == "stalled":
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}
+	})
+}
+
+const (
+	listPath  = "/latest/download/SHA256SUMS"
+	sigPath   = "/latest/download/SHA256SUMS.sig"
+	buildPath = "/download/v0.2.0/mohurd_v0.2.0_linux_amd64"
+)
+
+// A download that GitHub does not give is asked for three times, and a build
+// that came at last is checked like any other.
+func TestAnUpgradeAsksAgainWhenGitHubDoesNotAnswer(t *testing.T) {
+	for _, path := range []string{listPath, sigPath, buildPath} {
+		for _, how := range []string{"busy", "cut", "broken"} {
+			for fails := 1; fails <= tries; fails++ {
+				t.Run(fmt.Sprintf("%s %s %d", path[strings.LastIndex(path, "/")+1:], how, fails), func(t *testing.T) {
+					h := newHost(t)
+					pub, priv := newKey(t)
+					h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": []byte("new build")})
+					h.failing(path, fails, how)
+					// A connection of its own for each request: net/http asks
+					// once more by itself when one that it kept is broken.
+					h.srv.Client().Transport.(*http.Transport).DisableKeepAlives = true
+					u := newUpgrade(t)
+					err := u.run(h.checker(pub), "v0.1.0", "amd64")
+					asked := min(fails+1, tries)
+					if n := h.hit(path); n != asked {
+						t.Errorf("asked %d times, want %d", n, asked)
+					}
+					for n := 2; n <= tries; n++ {
+						if got := strings.Contains(u.said.String(), fmt.Sprintf("Trying again in a moment, %d of 3…", n)); got != (n <= asked) {
+							t.Errorf("said to try for the %d. time: %v in\n%s", n, got, &u.said)
+						}
+					}
+					if fails < tries {
+						if err != nil || u.binary(t) != "new build" || !slices.Equal(u.restarted, u.units) {
+							t.Errorf("%v, binary %q, restarted %v", err, u.binary(t), u.restarted)
+						}
+						return
+					}
+					if !errors.Is(err, ErrUnreachable) || err.Error() != "GitHub could not be reached. Nothing was installed. Run the upgrade again later" {
+						t.Errorf("after the last try: %v", err)
+					}
+					if u.binary(t) != "old build" || len(u.restarted) != 0 {
+						t.Errorf("binary %q, restarted %v", u.binary(t), u.restarted)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A check is asked for by someone who can press again, and runs once a day
+// otherwise, so it asks GitHub once.
+func TestACheckAsksOnce(t *testing.T) {
+	h := newHost(t)
+	pub, priv := newKey(t)
+	h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": {1}})
+	h.failing(listPath, tries, "busy")
+	s := &Service{Checker: h.checker(pub), Settings: &memSettings{}, Running: "v0.1.0"}
+	if st := s.CheckNow(context.Background()); st.Error != ErrUnreachable.Error() || h.hit(listPath) != 1 {
+		t.Fatalf("asked %d times: %+v", h.hit(listPath), st)
+	}
+}
+
+// What does not verify, or cannot be read, is not asked for again: another
+// answer would not make the first one good.
+func TestAnUpgradeDoesNotAskAgainForWhatDoesNotVerify(t *testing.T) {
+	good := map[string][]byte{"mohurd_v0.2.0_linux_amd64": []byte("new build")}
+	for _, c := range []struct {
+		name  string
+		setup func(h *host, priv, other ed25519.PrivateKey)
+		asked map[string]int
+		want  error
+	}{
+		{"a list signed by another key", func(h *host, _, other ed25519.PrivateKey) { h.publish(other, "v0.2.0", good) },
+			map[string]int{listPath: 1, sigPath: 1, buildPath: 0}, ErrNotVerified},
+		{"a list that cannot be read", func(h *host, priv, _ ed25519.PrivateKey) {
+			h.set(listPath, []byte("no list\n"))
+			h.set(sigPath, sshsigtest.Sign(priv, "file", []byte("no list\n")))
+		}, map[string]int{listPath: 1, sigPath: 1, buildPath: 0}, ErrUnreadable},
+		{"a build that differs from the list", func(h *host, priv, _ ed25519.PrivateKey) {
+			h.publish(priv, "v0.2.0", good)
+			h.set(buildPath, []byte("swapped build"))
+		}, map[string]int{listPath: 1, sigPath: 1, buildPath: 1}, ErrNotVerified},
+		// Also when it is what comes after a try that got no answer.
+		{"a build that differs, at the second try", func(h *host, priv, _ ed25519.PrivateKey) {
+			h.publish(priv, "v0.2.0", good)
+			h.set(buildPath, []byte("swapped build"))
+			h.failing(buildPath, 1, "busy")
+		}, map[string]int{listPath: 1, sigPath: 1, buildPath: 2}, ErrNotVerified},
+	} {
+		h := newHost(t)
+		pub, priv := newKey(t)
+		_, other := newKey(t)
+		c.setup(h, priv, other)
+		u := newUpgrade(t)
+		if err := u.run(h.checker(pub), "v0.1.0", "amd64"); err != c.want || u.binary(t) != "old build" || len(u.restarted) != 0 {
+			t.Errorf("%s: %v, binary %q, restarted %v", c.name, err, u.binary(t), u.restarted)
+		}
+		for path, want := range c.asked {
+			if n := h.hit(path); n != want {
+				t.Errorf("%s: %s was asked for %d times, want %d", c.name, path, n, want)
+			}
+		}
+	}
+}
+
+// Ctrl+C ends an upgrade at once, while it waits for GitHub or for the next
+// try, and says that nothing was installed.
+func TestAnUpgradeCanBeStoppedWhileItTries(t *testing.T) {
+	for _, how := range []string{"busy", "stalled"} {
+		for _, path := range []string{listPath, buildPath} {
+			h := newHost(t)
+			pub, priv := newKey(t)
+			h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": []byte("new build")})
+			h.failing(path, tries, how)
+			u := newUpgrade(t)
+			u.pause = time.Hour
+			ctx, stop := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- u.runIn(ctx, h.checker(pub), "v0.1.0", "amd64") }()
+			for end := time.Now().Add(10 * time.Second); h.hit(path) == 0; time.Sleep(time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("%s %s: never asked", how, path)
+				}
+			}
+			stop()
+			select {
+			case err := <-done:
+				if err != errStopped {
+					t.Errorf("%s %s: %v", how, path, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s %s: went on after it was stopped", how, path)
+			}
+			if n := h.hit(path); n != 1 || u.binary(t) != "old build" || len(u.restarted) != 0 {
+				t.Errorf("%s %s: asked %d times, binary %q, restarted %v", how, path, n, u.binary(t), u.restarted)
+			}
+			if how == "stalled" && strings.Contains(u.said.String(), "Trying again") {
+				t.Errorf("%s %s: said to try again after it was stopped:\n%s", how, path, &u.said)
+			}
+		}
+	}
+}
+
+type tripper func(*http.Request) (*http.Response, error)
+
+func (f tripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type reader func([]byte) (int, error)
+
+func (f reader) Read(b []byte) (int, error) { return f(b) }
+
+// What was read when the time was up, or the operator stopped, may be half a
+// file. It is never called a bad one, also when it ends as a whole one does.
+func TestHalfAnAnswerIsNoBadList(t *testing.T) {
+	pub, _ := newKey(t)
+	ctx, stop := context.WithCancel(context.Background())
+	c := &Checker{Key: sshsigtest.KeyText(pub), Client: &http.Client{Transport: tripper(func(r *http.Request) (*http.Response, error) {
+		body := reader(func([]byte) (int, error) { stop(); return 0, io.EOF })
+		if strings.HasSuffix(r.URL.Path, ".sig") {
+			t.Error("the signature was asked for after the end")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body), Request: r}, nil
+	})}}
+	if _, err := c.Latest(ctx); err != ErrUnreachable {
+		t.Fatalf("half a list: %v", err)
+	}
+}
+
+// All tries of the program have the time of one.
+func TestTheTriesOfAProgramShareItsTime(t *testing.T) {
+	h := newHost(t)
+	pub, priv := newKey(t)
+	h.publish(priv, "v0.2.0", map[string][]byte{"mohurd_v0.2.0_linux_amd64": []byte("new build")})
+	h.failing(buildPath, tries, "stalled")
+	u := newUpgrade(t)
+	u.within = 300 * time.Millisecond
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- u.runIn(ctx, h.checker(pub), "v0.1.0", "amd64") }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrUnreachable) || !strings.HasSuffix(err.Error(), "Run the upgrade again later") || h.hit(buildPath) > 1 || u.binary(t) != "old build" {
+			t.Fatalf("%v, asked %d times, binary %q", err, h.hit(buildPath), u.binary(t))
+		}
+	case <-time.After(20 * time.Second):
+		stop()
+		t.Fatalf("went on after its time, asked %d times", h.hit(buildPath))
+	}
+}
+
+// When it is the name that gets no answer, the operator is told so, with the
+// line that shows what the name server gives.
+func TestAnUpgradeNamesTheNameServer(t *testing.T) {
+	pub, _ := newKey(t)
+	var asked atomic.Int32
+	d := publicDialer{wait: 20 * time.Millisecond, lookup: func(ctx context.Context, _ string) ([]net.IPAddr, error) {
+		asked.Add(1)
+		<-ctx.Done()
+		return nil, &net.DNSError{Err: "i/o timeout", IsTimeout: true}
+	}}
+	u := newUpgrade(t)
+	err := u.run(&Checker{Client: clientOver(d, nil), Key: sshsigtest.KeyText(pub)}, "v0.1.0", "amd64")
+	want := "GitHub could not be reached: this server's name server did not answer in time when asked for github.com. Nothing was installed. See what getent hosts github.com gives on this server, and run the upgrade again once that is a public address"
+	if err == nil || err.Error() != want || !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("%v", err)
+	}
+	if asked.Load() != tries || u.binary(t) != "old build" || !strings.Contains(u.said.String(), "when asked for github.com. Trying again in a moment, 2 of 3…") {
+		t.Fatalf("asked %d times, binary %q, said\n%s", asked.Load(), u.binary(t), &u.said)
 	}
 }
 
