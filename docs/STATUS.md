@@ -1,6 +1,6 @@
 # Status
 
-1 January 2027. v0.4.0 is released; no users yet.
+2 January 2027. v0.4.0 is released; no users yet.
 
 ## Works, with tests
 
@@ -93,7 +93,9 @@
   a lost acknowledgement loses no receipt), one that cannot go to one person
   holding up no one else's and saying why when it is refused, a large file
   going up or coming down while mail goes on, unread counts that
-  survive a restart, a Refresh button for the contact list, blocking a
+  survive a restart, a Refresh button for the contact list, deleting a message
+  or a file for oneself on all of one's computers, with the mouse or the keys,
+  while the other person keeps theirs and is not told, blocking a
   person on all of one's computers and reporting someone to one's own admin, the
   privacy page and terms of use shown in the app (joining accepts them),
   crash reports that stay on the computer and go right after a crash of the
@@ -109,7 +111,7 @@
   Several devices: **Your devices** lists them and adds a computer with a
   code, and both computers show the same six-digit number before **Add**;
   a message goes to every device of the recipient and, as sent, to the
-  sender's other devices, with its file; reads and blocks pass between a
+  sender's other devices, with its file; reads, deleted messages and blocks pass between a
   person's devices; a computer added to one's account shows as a notice on
   the other devices, not on the one where the person pressed Add, with
   **Remove it**, and partners see one line that a device was added; a removed computer deletes its keys and conversations. One that

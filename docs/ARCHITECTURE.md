@@ -475,11 +475,12 @@ while it lasts.
   message. The request's address holds device numbers only, never who writes
   to whom. An app of version 0.2.0 asks for nothing and is answered as
   before, and a server of version 0.2.0 does not look at what is asked.
-- **Reads and blocks are passed on.** Messages read on one device, and
-  someone blocked or unblocked there, go to the person's other devices,
-  encrypted like messages, and so does the whole list of blocks now and then,
-  as "Blocking and reports" says. What another device passes on must name
-  someone else, and be one of those kinds; anything else is dropped.
+- **Reads, deleted messages and blocks are passed on.** Messages read or
+  deleted on one device, and someone blocked or unblocked there, go to the
+  person's other devices, encrypted like messages, and so does the whole list
+  of blocks now and then, as "Blocking and reports" says. What another device
+  passes on must name someone else, and be one of those kinds; anything else
+  is dropped.
 - **Additions are told of.** A device someone added shows as one line in
   the conversation with them, if there is one: "Aylin added a device. It was
   confirmed by alpha.denyfirst.dev." A device added to one's own account
@@ -1037,6 +1038,49 @@ is still the connection the request went for. Without that key the answer is
 the 403 anyone unknown gets, after the same checks as for a partner, so no
 one else learns whom this server was connected with. 410 is not used for it:
 deliver and keys answer 410 when a person left.
+
+## Deleting a message
+
+A person can delete a message or a file from all of their own computers, any
+one and at any time: **Delete for me**. The other person keeps theirs and is
+not told. Deleting for both sides is planned, and not built yet:
+[design/deleting.md](design/deleting.md) says how it is to work.
+
+- The message goes from this computer at once, also while it is offline, and
+  takes its key with it, if it is a file, and the kept copy of a file this
+  app sent. A conversation left empty goes too. No line stays.
+- The person's other devices hear of it in a message encrypted for them, as of
+  a block, which waits in the outbox until it can go. It names the other
+  person, whose message it was, and its id. Servers see only that something
+  passed between one person's devices.
+- A message that waits to be sent goes no more. One that is on its way at that
+  moment may still arrive. The question says so before.
+- It does not come back. A sender that got no answer sends a message again,
+  and a device may hear of the deleting before it gets the message. So each
+  device keeps which messages were deleted: with whom, from which side, the id
+  and when, and nothing of what they said. It keeps that for 31 days, as long
+  as mail can be on its way, by the same two clocks as the retention, and the
+  last 2,000 at most. A message that comes again in that time is dropped in
+  silence and gets no receipt.
+- Ids are the sender's choice, so the one a person deletes is known by its
+  side as well: an id used on both sides of a conversation deletes only the
+  one they chose.
+- A device the person no longer has, which may be a stolen one, deletes
+  nothing, as it unblocks no one. Nor does anyone else: the same message from
+  the other person is dropped as one of a kind the app does not know.
+- An app its organization removed deletes what it keeps, and tells no other.
+
+One of the person's devices that is off for more than 30 days never hears of
+it, since servers keep mail no longer, and one on Mohur 0.4.0 or older does
+not know what it is told. Both keep the message. What was saved, copied or
+photographed stays where it is, and so may an older copy of the encrypted
+vault, such as one Windows made.
+
+In the window a small bin stands beside a message while the pointer is on it
+or it has the focus; a right click and the Delete key do the same. The
+messages of a conversation are one stop for the Tab key, and the arrow keys,
+Home and End move among them. One question follows, with the message it is
+about and what stays, and Cancel has the focus.
 
 ## Blocking and reports
 

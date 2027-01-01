@@ -86,6 +86,9 @@ const MAX_GONE = 100;
 // What a removed device sent before is taken for this long after it went: mail
 // waits on servers for at most 30 days in all, and a day more is for clocks.
 const LATE = 31 * DAY;
+// Which messages a person deleted is kept for as long as one can still come,
+// of this many at most, the last ones.
+const DELETED_MOST = 2000;
 // A message whose sender this app cannot check now waits in the vault, in
 // the order it came, until it can: their organization's key is not
 // confirmed by its DNS record yet, or the list could not be read. At most
@@ -123,6 +126,8 @@ const UNLISTED_MOST = 200;
 // What the person hears of a message this computer could not save, and so did
 // not send.
 const UNSAVED = 'This computer could not save your message, so it was not sent. Check that its disk has room, and send it again.';
+// What they hear when it could not save that one was deleted.
+const UNDELETED = 'This computer could not save that, so it may be here again when Mohur starts next. Check that its disk has room.';
 // How many of a conversation's newest messages the window gets at first,
 // and how many more each time it asks for earlier ones.
 export const SHOWN = 300;
@@ -584,6 +589,7 @@ export class Engine extends EventEmitter {
         }
       }
       for (const w of Array.isArray(d.waiting) ? d.waiting : []) if (w && w.received > now) set(w, 'received', now);
+      for (const g of Array.isArray(d.deleted) ? d.deleted : []) if (g.at > now) set(g, 'at', now);
       for (const pin of Object.values(d.pins || {})) {
         for (const g of Object.values((pin && pin.gone) || {})) if (g.at > now) set(g, 'at', now);
         if (pin && pin.missing > now) set(pin, 'missing', now);
@@ -788,6 +794,7 @@ export class Engine extends EventEmitter {
     if (k.left) d.left = k.left;
     if (k.blocked) d.blocked = k.blocked;
     if (k.unblocked) d.unblocked = k.unblocked;
+    if (k.deleted) d.deleted = k.deleted;
     if (RETENTION_DAYS.includes(k.retention)) d.retention = k.retention;
     for (const [address, pin] of Object.entries(k.pins || {})) {
       if (address === was.me.address || Object.hasOwn(d.pins, address)) continue;
@@ -1198,7 +1205,7 @@ export class Engine extends EventEmitter {
     this.#renewKey = true;
     const d = this.vault.data;
     const held = days ? { held: { until: this.#latest() + days * DAY, convs: d.convs, left: d.left, blocked: d.blocked, unblocked: d.unblocked,
-      retention: d.retention, pins: d.pins, orgs: d.orgs } } : {};
+      deleted: d.deleted, retention: d.retention, pins: d.pins, orgs: d.orgs } } : {};
     const me = d.me;
     const own = d.orgs[me.domain];
     this.vault.data = {
@@ -1233,7 +1240,14 @@ export class Engine extends EventEmitter {
       gone = true;
     }
     const now = this.#earliest();
-    for (const at of this.#parts()) if (this.#pruneOld(at, now)) gone = true;
+    for (const at of this.#parts()) {
+      if (this.#pruneOld(at, now)) gone = true;
+      // What was deleted longer ago comes no more.
+      const last = Array.isArray(at.deleted) ? at.deleted.filter((g) => now - g.at <= LATE) : [];
+      if (!at.deleted || last.length === at.deleted.length) continue;
+      if (last.length) at.deleted = last; else delete at.deleted;
+      gone = true;
+    }
     return gone;
   }
 
@@ -1251,8 +1265,9 @@ export class Engine extends EventEmitter {
     }
     // What waits goes with its message; a receipt has none, only its time.
     // A block passed on is no message and stays, and so does a list of them,
-    // which has no time.
-    const waits = ({ to, payload }) => payload.kind === 'block' || (d.convs[to] || []).some((m) => m.dir === 'out' && m.id === payload.id)
+    // which has no time, and the word that a message was deleted: a computer
+    // that was off may get that message only now.
+    const waits = ({ to, payload }) => ['block', 'delete'].includes(payload.kind) || (d.convs[to] || []).some((m) => m.dir === 'out' && m.id === payload.id)
       || typeof payload.at !== 'number' || payload.at >= cutoff;
     const outbox = (d.outbox || []).filter(waits);
     if (d.outbox && outbox.length !== d.outbox.length) { d.outbox = outbox; gone = true; }
@@ -1727,6 +1742,86 @@ export class Engine extends EventEmitter {
     await this.api('POST', '/api/v1/report', { body: { about: address, reason, note } });
   }
 
+  // ── Deleting ──
+  //
+  // A person deletes a message for themself: it goes from this computer and,
+  // told as of a block, from their others. The other person keeps theirs, and
+  // is told nothing. Which message it was is kept a while, as it may still
+  // come: again, from a sender that got no answer, or for the first time, on
+  // a computer that hears of the deleting first.
+
+  // deleteForMe deletes a message in the conversation with address, one this
+  // person sent if mine is set, and reports whether it was there. One that
+  // waits to be sent goes no more.
+  //
+  // It changes what is kept at once, outside the serial queue, as #post does:
+  // the step in hand there may wait half a minute for an answer, and what
+  // someone wants gone is not to stay in sight for it. The others are told in
+  // turn.
+  async deleteForMe(address, id, mine) {
+    this.#person(address);
+    const d = this.vault.data;
+    const dir = mine ? 'out' : 'in';
+    if (!this.joined || !(own(d.convs, address) || []).some((m) => m.dir === dir && m.id === id)) return false;
+    const msg = this.#delete(address, dir, id);
+    const item = { to: this.me.address, payload: { v: 1, kind: 'delete', id: newId(), to: address, of: id, mine: dir === 'out', at: this.clock() } };
+    // An app its organization removed passes nothing on (C73).
+    if (!d.removed) d.outbox.push(item);
+    this.changed();
+    const saved = this.vault.save();
+    this.#saving.set(item, saved);
+    const stops = this.#stops;
+    this.serial(async () => {
+      await saved.catch(() => {});
+      if (this.#stops !== stops || !(this.vault.data.outbox || []).includes(item)) return;
+      await this.#first(item);
+    }).catch((e) => this.log('not passed on to your other devices: ' + e.message));
+    try {
+      await saved;
+    } catch (e) {
+      throw new Error(UNDELETED, { cause: e });
+    } finally {
+      this.#saving.delete(item);
+    }
+    // The copy of a file this app sent is of no use any more.
+    if (dir === 'out' && msg.kind === 'file') await this.#sweepSent();
+    return true;
+  }
+
+  // #delete takes a message out of the conversation with address, and out of
+  // the outbox, and returns it, if it was there. Either way it keeps which one
+  // it was.
+  #delete(address, dir, id) {
+    const d = this.vault.data;
+    const conv = own(d.convs, address);
+    const i = Array.isArray(conv) ? conv.findIndex((m) => m.dir === dir && m.id === id) : -1;
+    if (!this.#wasDeleted(address, dir, id)) {
+      d.deleted = [...(Array.isArray(d.deleted) ? d.deleted : []), { with: address, dir, id, at: this.#latest() }].slice(-DELETED_MOST);
+    }
+    if (i < 0) return null;
+    const [msg] = conv.splice(i, 1);
+    if (!conv.length) delete d.convs[address];
+    // What it took may be the room this computer had none of.
+    if (this.#full) this.#countKept();
+    if (dir === 'out') d.outbox = d.outbox.filter((item) => item.to !== address || item.payload.id !== id);
+    return msg;
+  }
+
+  #wasDeleted(address, dir, id) {
+    const { deleted } = this.vault.data;
+    return Array.isArray(deleted) && deleted.some((g) => g.id === id && g.dir === dir && g.with === address);
+  }
+
+  // #takeDelete takes the word of another of this person's devices that they
+  // deleted a message, {to, of, mine}, and reports whether it reads as one. A
+  // device the person no longer has, which may be a stolen one, deletes
+  // nothing.
+  #takeDelete(p, gone) {
+    if (typeof p.of !== 'string' || !ID.test(p.of) || typeof p.mine !== 'boolean') return false;
+    if (!gone) this.#delete(p.to, p.mine ? 'out' : 'in', p.of);
+    return true;
+  }
+
   // ── Read and unread ──
 
   // #see marks the messages from the other side as seen, up to the last one
@@ -1905,6 +2000,9 @@ export class Engine extends EventEmitter {
     if (!envs.length) return false;
     if (item.blobs) for (const env of envs) env.blobs = item.blobs;
     await this.vault.save();
+    // Asking for keys may take a while, and the person may have deleted it
+    // meanwhile.
+    if (!this.vault.data.outbox.includes(item)) throw new TakenOut();
     try {
       await this.api('POST', '/api/v1/send?' + asks, { body: { envelopes: envs } });
     } catch (e) {
@@ -2320,9 +2418,9 @@ export class Engine extends EventEmitter {
 
   // #fromOwn takes what another of this person's devices passed on, each
   // naming the other person in `to`: a copy of a message it sent there, the
-  // messages read there, or someone blocked or unblocked there; or the whole
-  // list of whom it blocked and unblocked, of which it takes each change that
-  // reads as one.
+  // messages read there, a message deleted there, or someone blocked or
+  // unblocked there; or the whole list of whom it blocked and unblocked, of
+  // which it takes each change that reads as one.
   #fromOwn(p, env) {
     const d = this.vault.data;
     const gone = this.#wentAt(env.from, env.fromDevice) !== null;
@@ -2344,7 +2442,7 @@ export class Engine extends EventEmitter {
       if (!Array.isArray(conv)) return;
       const named = new Set(p.ids.slice(0, MAX_IDS));
       this.#see(conv, (m) => named.has(m.id));
-    } else if (p.kind === 'block' && this.#takeBlock(p, gone)) {
+    } else if ((p.kind === 'block' && this.#takeBlock(p, gone)) || (p.kind === 'delete' && this.#takeDelete(p, gone))) {
       // Taken.
     } else {
       throw new Error('unknown payload');
@@ -2568,8 +2666,10 @@ export class Engine extends EventEmitter {
   // #store does, if there is room for it today and in all, and reports
   // whether it kept it. One that finds no room leaves a line there once a
   // day, if line is set: not for a stranger, nor for a copy from another of
-  // this person's devices.
+  // this person's devices. One the person deleted before it came, or that
+  // comes again since, is not kept, and nothing is said.
   #keep(sender, address, msg, line) {
+    if (this.#wasDeleted(address, msg.dir, msg.id)) return false;
     const size = sizeOf(msg);
     const { from, told } = this.#today();
     const { domain } = parseAddress(sender);

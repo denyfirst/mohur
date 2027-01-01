@@ -202,6 +202,33 @@ test('what is read or blocked on one computer is so on the others', async () => 
   assert.equal(blocked(desktop), false);
 });
 
+test('what is deleted for oneself on one computer goes from the others, and the partner keeps it', async () => {
+  const texts = (e, who) => convOf(e, who).map((m) => m.text);
+  await laptop.sendText(KAMRAN, 'for the wrong one');
+  await kamran.sendText(AYLIN, 'what was that');
+  for (const e of [laptop, desktop, kamran]) await e.pollOnce();
+  const kept = texts(kamran, AYLIN);
+  for (const e of [laptop, desktop]) assert.deepEqual(texts(e, KAMRAN).slice(-2), ['for the wrong one', 'what was that']);
+  // As with a block, no server is told what was deleted, nor in which
+  // conversation.
+  const asked = [];
+  const request = desktop.net.request;
+  desktop.net.request = (...args) => { asked.push(args); return request.apply(desktop.net, args); };
+  const [mine, theirs] = convOf(desktop, KAMRAN).slice(-2);
+  assert.equal(await desktop.deleteForMe(KAMRAN, mine.id, true), true);
+  assert.equal(await desktop.deleteForMe(KAMRAN, theirs.id, false), true);
+  await desktop.queue;
+  desktop.net.request = request;
+  assert.equal(asked.filter(([, url]) => new URL(url).pathname === '/api/v1/send').length, 2);
+  for (const [, url, opts] of asked) {
+    assert.ok(((opts.body && opts.body.envelopes) || []).every((env) => env.to === AYLIN));
+    for (const known of [KAMRAN.split('@')[0], mine.id, theirs.id]) assert.equal(JSON.stringify([url, opts.body]).includes(known), false);
+  }
+  for (const e of [laptop, kamran]) await e.pollOnce();
+  for (const e of [laptop, desktop]) assert.ok(!texts(e, KAMRAN).some((text) => ['for the wrong one', 'what was that'].includes(text)));
+  assert.deepEqual(texts(kamran, AYLIN), kept);
+});
+
 test('what another of one\'s devices passes on must name someone else, and be one of the kinds it passes on', async () => {
   const before = JSON.stringify(laptop.vault.data.convs);
   const blockedBefore = JSON.stringify(laptop.vault.data.blocked || {});
@@ -217,6 +244,8 @@ test('what another of one\'s devices passes on must name someone else, and be on
     'a block of oneself': { v: 1, kind: 'block', id: 'block-self-000000', to: AYLIN, on: true, at },
     'a block that says neither': { v: 1, kind: 'block', id: 'block-odd-0000000', to: KAMRAN, on: 'yes', at },
     'a file whose file is not attached': { v: 1, kind: 'file', id: 'file-no-blob-0000', at, to: KAMRAN, file: { blob: 'not-sent-with-it-000', name: 'x', type: 'x', size: 1, key: 'k', iv: 'i', sha256: 's' } },
+    'a deleting that says neither side': { v: 1, kind: 'delete', id: 'delete-odd-000000', to: KAMRAN, of: firstIn, at },
+    'a deleting in a conversation with oneself': { v: 1, kind: 'delete', id: 'delete-self-00000', to: AYLIN, of: firstIn, mine: false, at },
     'a receipt': { v: 1, kind: 'receipt', id: 'receipt-own-00000', ids: [], at, to: KAMRAN },
     'a kind it does not know': { v: 1, kind: 'wipe', id: 'unknown-kind-0000', at, to: KAMRAN },
   };
