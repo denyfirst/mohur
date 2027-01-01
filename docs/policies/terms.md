@@ -1,6 +1,6 @@
 # Mohur terms of use
 
-Last changed 20 December 2026.
+Last changed 2 January 2027.
 
 These terms are between you and denyfirst, who publish the Mohur app. You accept them when you join an organization in the app. Your organization may have rules of its own, and they apply as well.
 
@@ -24,7 +24,7 @@ Do not use Mohur to:
 - **Report them to your admin.** In the same menu, choose Report to your admin. Your admin sees your name, whom you reported, the reason and your note, never your messages.
 - **Your admin acts.** An admin can remove a person from their own organization, choose who may write with each partner, and disconnect a partner altogether.
 
-Messages are encrypted end to end, so no server can read them, and neither can denyfirst or Microsoft. Nobody can review a conversation unless someone in it shows it to them. denyfirst runs no server that you use and cannot remove anyone from an organization. If you believe an organization uses Mohur to break the law, contact that organization or the authorities. Problems with the app itself go to hello@denyfirst.dev.
+Messages are encrypted end to end, so no server can read them, and neither can denyfirst. What Windows itself may send to Microsoft after a crash is on the privacy page. Nobody can review a conversation unless someone in it shows it to them. denyfirst runs no server that you use and cannot remove anyone from an organization. If you believe an organization uses Mohur to break the law, contact that organization or the authorities. Problems with the app itself go to hello@denyfirst.dev.
 
 ## Your organization
 
@@ -32,11 +32,11 @@ Your organization's admin invites you, decides whom you may write to, and can re
 
 ## The software
 
-Mohur is free software under the [GNU Affero General Public License, version 3](https://github.com/denyfirst/mohur/blob/main/LICENSE). The licence governs the code. These terms govern using the app, and nothing in them limits your rights under the licence.
+Mohur is free software under the [GNU Affero General Public License, version 3](https://github.com/denyfirst/mohur/blob/main/LICENSE). The licence governs the code, and its sections 15 and 16 say how far denyfirst is responsible for it. These terms govern using the app, and nothing in them limits your rights under the licence.
 
-## No warranty
+## Your data is with you
 
-Mohur is offered as it is, without warranty of any kind. As far as the law allows, denyfirst is not liable for any loss from using it, including lost messages, a server that cannot be reached, or what other people send you. Your conversations live only on your computer, and Mohur makes no backup of them. Do not rely on Mohur for emergencies.
+Your conversations are on your computer. What waits for you is encrypted, on your organization's server, or on a partner's until it can be passed on. denyfirst has none of it, so we cannot read, restore or delete it for you. Mohur makes no backup of your conversations, and a file waits for you at most 30 days, so save the files you want to keep. In an emergency, call instead of writing.
 
 ## Changes
 
