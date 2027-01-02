@@ -27,7 +27,8 @@ const qr = ['1010', '0101', '1100', '0011'];
 // opened is the admin pages at a path. The admin is signed in unless admin is
 // empty. p.answers holds what the server says to each call, as a value or a
 // function of what was sent; p.calls is what was sent to change something.
-async function opened(t, at = '/', { state = {}, answers = {}, ...size } = {}) {
+// lettersLate is how many milliseconds the page's own letters take to come.
+async function opened(t, at = '/', { state = {}, answers = {}, lettersLate = 0, ...size } = {}) {
   const says = {
     state: { setup: false, admin: 'admin', look: '', recoveryLeft: 10, openReports: 0, org, ...state },
     people: [], 'people/left': [], partners: [], 'partners/choices': [], 'partners/access': { domain: 'beta.example', name: 'Beta', people: [] },
@@ -40,6 +41,7 @@ async function opened(t, at = '/', { state = {}, answers = {}, ...size } = {}) {
   const held = new Map();
   const site = await serve(async (req, url) => {
     if (!url.pathname.startsWith('/admin/api/')) {
+      if (url.pathname.endsWith('.woff2')) await new Promise((r) => { setTimeout(r, lettersLate); });
       if (url.pathname.startsWith('/assets/')) return path.join(web, path.basename(url.pathname));
       return [200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': policy }, fs.readFileSync(path.join(web, 'index.html'))];
     }
@@ -96,6 +98,12 @@ const holdsNone = async (p, secrets) => {
   for (const s of secrets) for (const spelt of [s, s.match(/.{1,4}/g).join(' '), s.match(/.{1,4}/g).join('-')]) assert.ok(!all.includes(spelt), `the page still holds ${spelt}`);
   assert.equal(await p.run(() => document.querySelectorAll('.qr rect').length), 0, 'a QR code is still drawn');
 };
+
+test('a page is looked at and pressed only once its own letters have come, as they move what stands on it', async (t) => {
+  const p = await opened(t, '/', { state: { setup: true }, lettersLate: 500 });
+  assert.deepEqual(await p.run(() => [...document.fonts].map((f) => f.status)), ['loaded']);
+  p.done();
+});
 
 test('an invite made before the domain record checks out says that no one can join with it yet (C18)', async (t) => {
   const p = await opened(t, '/people', { state: { org: { ...org, dnsChecked: 0 } } });

@@ -144,9 +144,13 @@ async function openPage(send, listeners, { first, with: given, width = 1280, hei
         await nap(25);
       }
     },
+    // go opens a page and waits for its own letters too. Until they come it is
+    // drawn with letters of this machine, and as they come everything moves: a
+    // button can be gone from where a press was about to find it.
     async go(url) {
       await ask('Page.navigate', { url });
       await page.until((to) => location.href.startsWith(to) && document.readyState === 'complete', new URL(url).origin);
+      await page.run(() => Promise.all([...document.fonts].map((f) => f.load())).then(() => true));
     },
     // seen tells whether someone can see what a selector finds.
     seen: (selector) => page.run((s) => {
