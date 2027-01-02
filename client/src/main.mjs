@@ -249,6 +249,7 @@ function wire() {
     if (opened) shell.showItemInFolder(target.filePath);
     return { marked, opened, folder: path.basename(folder) || folder };
   });
+  handle('delete-for-me', ({ address, id, mine } = {}) => engine.deleteForMe(str(address, 300), str(id, 64), mine === true));
   handle('refresh', () => engine.syncContacts(true));
   handle('read', (address) => engine.markRead(str(address, 300)));
   handle('block', (address) => engine.block(str(address, 300)));

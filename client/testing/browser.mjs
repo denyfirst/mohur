@@ -24,6 +24,9 @@ function browser() {
   return program;
 }
 
+// The keys the tests press, as Windows numbers them.
+const KEYS = { Tab: 9, Enter: 13, Escape: 27, End: 35, Home: 36, ArrowUp: 38, ArrowDown: 40, Delete: 46 };
+
 const nap = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 // within gives what a promise gives, or fails with what words says after
@@ -153,7 +156,14 @@ async function openPage(send, listeners, { first, with: given, width = 1280, hei
     text: (selector) => page.run((s) => document.querySelector(s).textContent, selector),
     // press clicks a button with the mouse, where someone would, and fails when
     // something else lies over it. times is 2 for a double click.
-    async press(selector, { words = '', times = 1 } = {}) {
+    async press(selector, { words = '', times = 1, button = 'left' } = {}) {
+      const at = await page.point(selector, words);
+      for (let n = 1; n <= times; n++) {
+        for (const type of ['mousePressed', 'mouseReleased']) await ask('Input.dispatchMouseEvent', { type, ...at, button, clickCount: n });
+      }
+    },
+    // point moves the mouse over what a selector finds, and says where that is.
+    async point(selector, words = '') {
       const at = await page.until((s, w) => {
         const e = [...document.querySelectorAll(s)].find((x) => x.textContent.includes(w) && x.checkVisibility());
         if (!e) return null;
@@ -163,9 +173,8 @@ async function openPage(send, listeners, { first, with: given, width = 1280, hei
         const top = document.elementFromPoint(x, y);
         return top && (e.contains(top) || top.contains(e)) ? { x, y } : null;
       }, selector, words);
-      for (let n = 1; n <= times; n++) {
-        for (const type of ['mousePressed', 'mouseReleased']) await ask('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: n });
-      }
+      await ask('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+      return at;
     },
     // type presses a field and puts text into it, in place of what is there.
     async type(selector, text) {
@@ -173,8 +182,12 @@ async function openPage(send, listeners, { first, with: given, width = 1280, hei
       await page.run((s) => document.querySelector(s).select(), selector);
       await ask('Input.insertText', { text });
     },
-    async key(key) {
-      for (const type of ['keyDown', 'keyUp']) await ask('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: { Escape: 27, Enter: 13 }[key] });
+    // key presses a key, with Shift held if that is set. Enter types a line end,
+    // without which it presses no button.
+    async key(key, { shift = false } = {}) {
+      for (const type of ['keyDown', 'keyUp']) {
+        await ask('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: KEYS[key], modifiers: shift ? 8 : 0, ...(key === 'Enter' && type === 'keyDown' ? { text: '\r' } : {}) });
+      }
     },
     async close() {
       listeners.delete(sessionId);

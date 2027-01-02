@@ -319,7 +319,10 @@ function drawConversation() {
   const box = $('messages');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const opened = drawnFor !== p.address;
-  if (opened) { drawnFor = p.address; drawn.clear(); fit(); }
+  if (opened) { drawnFor = p.address; drawn.clear(); reached = ''; fit(); }
+  // What had the focus here has it again once the conversation is drawn anew.
+  const held = document.activeElement?.closest('#messages .msg[data-key]');
+  const inside = held && document.activeElement !== held ? '[data-save]' : '';
   // The organization's choice of how long messages stay is said where they are.
   const kept = snap.retention ? ` ${snap.me.org} deletes messages on this computer after ${snap.retention === 365 ? 'a year' : snap.retention + ' days'}.` : '';
   box.replaceChildren(el('li', { class: 'e2e' }, icon('i-lock'),
@@ -382,10 +385,96 @@ function drawConversation() {
     const gone = msg.gone ? el('span', { class: 'from-gone' }, `From a device ${msg.dir === 'out' ? 'you' : first} no longer ${msg.dir === 'out' ? 'have' : 'has'}`) : null;
     // A message that was not sent, or waits, says why, where the app knows.
     const reason = msg.reason ? el('span', { class: 'why' }, msg.reason) : null;
-    box.append(el('li', { class: cls, 'data-status': msg.status || '' }, gone, body, meta(msg), reason));
+    const key = keyOf(msg);
+    const bin = el('button', { type: 'button', class: 'bin', title: 'Delete', 'aria-label': 'Delete', tabIndex: -1 }, icon('i-bin'));
+    bin.addEventListener('click', () => openDelete(key, false));
+    box.append(el('li', { class: cls, 'data-status': msg.status || '', 'data-key': key, tabIndex: -1 }, gone, body, meta(msg), reason, bin));
     if (msg === seen) box.append(el('li', { class: 'seen' }, `Read ${when(msg.readAt, Date.now())}`));
   });
+  reach(atKey(reached) || messagesShown().at(-1));
+  if (held) {
+    const again = atKey(held.dataset.key);
+    ((inside && again?.querySelector(inside)) || again)?.focus({ preventScroll: true });
+  }
   if (atBottom || opened) box.scrollTop = box.scrollHeight;
+}
+
+// ── One message among the others, and deleting it ──
+
+// The messages of a conversation are one stop for the Tab key, at the one
+// reached last or the newest; the arrow keys go from one to the next. Each is
+// known by who sent it and its id, as the other side chooses its ids.
+let reached = '';
+const keyOf = (msg) => `${msg.dir} ${msg.id}`;
+const messagesShown = () => [...document.querySelectorAll('#messages .msg[data-key]')];
+const atKey = (key) => messagesShown().find((li) => li.dataset.key === key);
+
+function reach(li) {
+  for (const other of document.querySelectorAll('#messages .msg[tabindex="0"]')) other.tabIndex = -1;
+  reached = li ? li.dataset.key : '';
+  if (li) li.tabIndex = 0;
+}
+
+function moveAmong(ev) {
+  const li = ev.target;
+  if (!li.matches('.msg[data-key]') || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+  const all = messagesShown();
+  const at = all.indexOf(li);
+  const to = { ArrowUp: all[at - 1], ArrowDown: all[at + 1], Home: all[0], End: all.at(-1) };
+  if (ev.key === 'Delete') openDelete(li.dataset.key, true);
+  else if (Object.hasOwn(to, ev.key)) to[ev.key]?.focus();
+  else return;
+  ev.preventDefault();
+}
+
+// The message the question is about, and where the focus goes afterwards: to
+// the message, or the one beside it once it went, for who came with the keys,
+// and to what they write for who came with the mouse.
+let deleting = null;
+
+function openDelete(key, keys) {
+  const p = snap.people.find((x) => x.address === current);
+  const msg = (snap.convs[current] || []).find((x) => keyOf(x) === key);
+  if (!p || !msg || $('delete-dialog').open) return;
+  const all = messagesShown();
+  const at = all.findIndex((li) => li.dataset.key === key);
+  deleting = { address: p.address, id: msg.id, mine: msg.dir === 'out', key, keys, beside: (all[at + 1] || all[at - 1])?.dataset.key };
+  const first = p.name.split(/\s+/)[0];
+  const file = msg.kind === 'file';
+  $('delete-title').textContent = `Delete this ${file ? 'file' : 'message'}?`;
+  $('delete-what').replaceChildren(...(file ? [fileIcon(msg.file.name), el('strong', {}, msg.file.name)] : [el('p', {}, msg.text)]));
+  // A removed app tells no other computer.
+  const from = snap.removed ? 'From this computer' : 'From your computers';
+  const rest = ['waiting', 'sending'].includes(msg.status) ? `${from}. Mohur stops sending it, unless it has gone already.`
+    : msg.status === 'failed' ? `${from}. It was not sent to ${first}.`
+    : `${from} only. ${first} keeps it and is not told.`;
+  $('delete-me-text').textContent = rest + (file ? ' A copy you saved stays where it is.' : '');
+  $('delete-me').disabled = false;
+  $('delete-dialog').showModal();
+}
+
+async function deleteForMe() {
+  const asked = deleting;
+  $('delete-me').disabled = true;
+  try {
+    await m.deleteForMe(asked.address, asked.id, asked.mine);
+  } catch (e) {
+    toast(e.message, 'bad');
+  }
+  await refresh().catch(() => {});
+  // Unless it was closed meanwhile, and is about another message now.
+  if (deleting === asked) $('delete-dialog').close();
+}
+
+function afterDelete() {
+  // The page hears of a question closed a moment later, and the next one may
+  // be open by then.
+  if (!deleting || $('delete-dialog').open) return;
+  const { key, keys, beside } = deleting;
+  deleting = null;
+  const li = keys && (atKey(key) || atKey(beside));
+  if (li) li.focus({ preventScroll: true });
+  else if (!$('composer').hidden) $('text').focus();
 }
 
 // What a file's Save button says, by message, and why a file was not saved:
@@ -1099,6 +1188,18 @@ function wire() {
   $('unblock').addEventListener('click', toggleBlock);
   $('report-form').addEventListener('submit', sendReport);
   $('report-cancel').addEventListener('click', () => $('report-dialog').close());
+  const messages = $('messages');
+  messages.addEventListener('keydown', moveAmong);
+  messages.addEventListener('focusin', (ev) => { const li = ev.target.closest('.msg[data-key]'); if (li) reach(li); });
+  // A right click on what is selected is about the selection.
+  messages.addEventListener('contextmenu', (ev) => {
+    const li = ev.target.closest('.msg[data-key]');
+    if (!li || !window.getSelection().isCollapsed) return;
+    ev.preventDefault();
+    openDelete(li.dataset.key, ev.button !== 2);
+  });
+  $('delete-me').addEventListener('click', deleteForMe);
+  $('delete-dialog').addEventListener('close', afterDelete);
   window.addEventListener('focus', markSeen);
   m.onUpdate(() => refresh().catch(() => {}));
 }

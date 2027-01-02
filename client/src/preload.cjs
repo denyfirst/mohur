@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('mohur', {
   sendPicked: (to, token) => call('send-picked', { to: String(to), token: String(token) }),
   cancelPicked: (token) => call('cancel-picked', { token: String(token) }),
   saveFile: (address, id) => call('save-file', { address: String(address), id: String(id) }),
+  deleteForMe: (address, id, mine) => call('delete-for-me', { address: String(address), id: String(id), mine: mine === true }),
   refresh: () => call('refresh'),
   read: (address) => call('read', String(address)),
   block: (address) => call('block', String(address)),

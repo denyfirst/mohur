@@ -1,6 +1,6 @@
 # Mohur privacy
 
-Last changed 29 December 2026.
+Last changed 2 January 2027.
 
 Mohur lets people at organizations that each run their own server write to each other, end to end encrypted. It is two programs: the Mohur app for Windows, and the Mohur server, `mohurd`, which each organization runs for itself. denyfirst writes both and publishes them as free software under the AGPL-3.0. denyfirst runs no Mohur server for you.
 
@@ -66,6 +66,7 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 
 - The app keeps your keys, your conversations, how far you have read them and whom you blocked in one encrypted file. Its key is protected by Windows for your Windows account.
 - Your organization may choose that the app deletes messages after a time: a year, 180, 90, 30 or 7 days after a message reached your computer, or after you wrote it. Messages that old still waiting to go out are deleted too. Every conversation then says how long messages stay. Your partners' people keep theirs as their own organization chooses.
+- You can delete any message or file from all of your own computers. The person you wrote with keeps theirs and is not told. So that it does not come back, the app keeps for up to 31 days which message it was, with whom and when you deleted it, and nothing of what it said. One of your computers that stays off for more than 30 days, or has an older Mohur, keeps the message. Files you saved stay where you saved them.
 - A file someone sends you stays encrypted on your organization's server for 30 days, and you can save it until then. A file you send stays encrypted in the app's folder on your computer for 30 days, so that you can save it again from the conversation; it goes sooner if its message does. Mohur keeps no copy of the files you save.
 - File names are shown without invisible and direction characters, so a name cannot pretend to be another kind of file. The icon for each file comes from its name alone; the app asks neither Windows nor the internet about it.
 - Files you save are marked as coming from the internet, as your browser marks what you download, so that Windows and Office take care when you open them. The mark says nothing about who sent the file.
@@ -77,7 +78,7 @@ The server asks GitHub for the latest release list only when an admin presses Ch
 ## What the app sends
 
 - **To your organization's server, when you join or add this computer to your account:** the invite or the code, this computer's name (your admin and your other devices see it as the device name), your public keys and the app's version number.
-- **To your organization's server, after that:** encrypted messages, files, and delivery and read receipts; for your other computers, if you have any, what you read and whom you block, encrypted the same way; requests for your contacts and their public keys, and to list, add or remove your computers; the reports you choose to send, and the app's version number each time it signs in.
+- **To your organization's server, after that:** encrypted messages, files, and delivery and read receipts; for your other computers, if you have any, what you read, what you delete and whom you block, encrypted the same way; requests for your contacts and their public keys, and to list, add or remove your computers; the reports you choose to send, and the app's version number each time it signs in.
 - **To the DNS servers your computer uses:** the names it looks up, which are your organization's and your partners' domains.
 
 ## What your organization's server keeps

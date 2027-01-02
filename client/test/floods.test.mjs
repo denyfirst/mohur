@@ -200,6 +200,26 @@ test('past 256 MiB of messages nothing more that comes is kept, a line and the w
   await s.N1.raw(aylin, 1, text(s, 'three'));
   await s.A.e.pollOnce();
   assert.deepEqual([s.A.texts(nigar), s.A.e.snapshot({ open: null }).full], [[FULL, 'in: three'], false]);
+
+  // A message the person deletes makes room at once.
+  const [old] = d.convs['old@alpha.example'] = [{ id: 'P'.repeat(22), dir: 'in', kind: 'text', text: 'x'.repeat(128 << 20), at: s.now - DAY, received: s.now - DAY }];
+  await s.N1.raw(aylin, 1, text(s, 'four'));
+  await s.A.e.pollOnce();
+  assert.equal(s.A.e.snapshot({ open: null }).full, true);
+  await s.A.e.deleteForMe('old@alpha.example', old.id, false);
+  assert.equal(s.A.e.snapshot({ open: null }).full, false);
+
+  // So does one they delete on another of their computers.
+  const other = s.add(aylin, 2);
+  await other.e.syncContacts();
+  await s.A.e.syncContacts();
+  d.convs['old@alpha.example'] = [{ ...old, id: 'R'.repeat(22) }];
+  await s.N1.raw(aylin, 1, text(s, 'five'));
+  await s.A.e.pollOnce();
+  assert.equal(s.A.e.snapshot({ open: null }).full, true);
+  await other.raw(aylin, 1, { v: 1, kind: 'delete', id: 'delete-word-00000', to: 'old@alpha.example', of: 'R'.repeat(22), mine: false, at: s.now });
+  await s.A.e.pollOnce();
+  assert.equal(s.A.e.snapshot({ open: null }).full, false);
 });
 
 // F6: each message that did not open left a line of its own, and no bound
